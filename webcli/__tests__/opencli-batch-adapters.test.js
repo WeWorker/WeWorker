@@ -62,6 +62,11 @@ describe('OpenCLI batch v2 contracts', () => {
         continue;
       }
       const original=inventory.find(c=>c.package===site&&c.name===command.id);
+      const nativeZhihuSafety = { 'prepare-article': 'write', 'publish-article': 'write', 'article-status': 'read' };
+      if (!original && site === 'zhihu.com' && Object.hasOwn(nativeZhihuSafety, command.id)) {
+        expect(command.safety, command.id).toBe(nativeZhihuSafety[command.id]);
+        continue;
+      }
       expect(original, command.id).toBeDefined();
       if(original.access==='write')expect(command.safety).toBe('write');
       for(const arg of original.args||[]) {
