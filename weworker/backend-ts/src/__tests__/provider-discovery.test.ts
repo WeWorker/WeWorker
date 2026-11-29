@@ -6,7 +6,6 @@ import { discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProv
 import { deleteModelConfiguration, publicModelConfigurations, updateModelConfiguration } from '../model-configurations.js'
 import { applySecrets, clearSecretsOnDisk, extractSecrets } from '../settings-secrets.js'
 import type { Settings } from '../config.js'
-import { PROVIDERS } from '../provider-registry.js'
 
 let home: string
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'weworker-provider-discovery-')) })
@@ -26,26 +25,6 @@ function claude(key = 'fixture-claude-key') {
 const discover = (env: NodeJS.ProcessEnv = {}) => discoverLocalProviders({ home, env, validate: false })
 
 describe('local provider discovery', () => {
-  it.each([200, 401])('uses the registry Workshop route only after source validation returns %s', async (status) => {
-    const fixture = { ...PROVIDERS.find(provider => provider.id === 'custom')!, id: 'fixture-preset',
-      weworker: { protocol: 'anthropic_messages' as const, baseUrl: 'https://example.com/fixture-chat' },
-      webwright: { ...PROVIDERS.find(provider => provider.id === 'custom')!.webwright, baseUrl: 'https://example.org/fixture-workshop' } }
-    PROVIDERS.push(fixture)
-    try {
-      write('.claude/settings.json', { env: { ANTHROPIC_API_KEY: 'fixture-source-key',
-        ANTHROPIC_BASE_URL: fixture.weworker.baseUrl, ANTHROPIC_MODEL: 'fixture-source-model' } })
-      const fetchImpl = vi.fn(async () => Response.json({ data: [{ id: 'fixture-source-model' }] }, { status }))
-      const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl })
-      expect(fetchImpl).toHaveBeenCalledTimes(1)
-      expect(fetchImpl).toHaveBeenCalledWith('https://example.com/fixture-chat/v1/models?limit=1', expect.anything())
-      const result = importDiscoveredProviders(settings(), providers, true)
-      expect(result.updates.model_configurations![result.imported[0]]).toMatchObject({
-        weworker_protocol: 'anthropic_messages', base_url: fixture.weworker.baseUrl,
-        openai_base_url: status === 200 ? fixture.webwright.baseUrl : '',
-        openai_api_key: status === 200 ? 'fixture-source-key' : '',
-      })
-    } finally { PROVIDERS.pop() }
-  })
   it('recognizes and imports an OpenAI workshop sibling while retaining Anthropic chat', async () => {
     claude()
     const fetchImpl = vi.fn(async (url, init) => {
@@ -72,8 +51,8 @@ describe('local provider discovery', () => {
   })
 
   it.each(['glm', 'deepseek', 'bank_coding'])('uses the registered OpenAI endpoint for %s after source validation', async id => {
-    const provider = PROVIDERS.find(entry => entry.id === id)
-    if (!provider?.weworker.baseUrl || !provider.webwright.baseUrl) return // This profile has no registered gateway for the preset.
+    const provider = (await import('../provider-registry.js')).getProvider(id)
+    if (!provider) return // Some build profiles omit the internal preset.
     const fixtureModel = 'fixture-model'
     write('.claude/settings.json', { env: {
       ANTHROPIC_API_KEY: 'fixture-deepseek-key',

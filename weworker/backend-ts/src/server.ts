@@ -85,7 +85,7 @@ import { resolveThinkingEffort } from './thinking-effort.js'
 import { buildProviderVisibility } from './provider-visibility.js'
 import { activateModelConfiguration, createModelConfiguration, getModelConfiguration, updateModelConfiguration, updatePresetConfiguration, publicModelConfigurations, buildModelConfigurationNames, renameModelConfiguration, deleteModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
 import { discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProviders } from './provider-discovery.js'
-import { automaticWorkshopUpdate, sharedOpenAiWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
+import { automaticWorkshopUpdate, sharedWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
 import { buildAnthropicAuthHeaders, isAnthropicAuthType } from './anthropic-auth.js'
 import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
 import { configuredModel } from './provider-config.js'
@@ -521,7 +521,8 @@ app.post('/settings/onboarding/complete', (req, res) => {
   const provider = typeof req.body?.provider === 'string' ? req.body.provider.trim() : ''
   const current = getSettings()
   const isPredefined = getProvider(provider)?.fixed === true
-  const isDiscovered = Boolean(getModelConfiguration(current, provider)?.external_source_id)
+  const savedConfiguration = getModelConfiguration(current, provider)
+  const isDiscovered = Boolean(savedConfiguration?.external_source_id)
   if (!isBuiltinProvider(provider) && !isPredefined && !isDiscovered) {
     res.status(400).json({ detail: '请选择免费模型、预定义供应商或本地识别的模型配置' })
     return
@@ -529,7 +530,7 @@ app.post('/settings/onboarding/complete', (req, res) => {
 
   try {
     let updates: Partial<Settings>
-    if (isDiscovered) {
+    if (isDiscovered || (isPredefined && savedConfiguration)) {
       updates = activateModelConfiguration(current, provider)
     } else if (isBuiltinProvider(provider)) {
       const builtin = getProvider(provider)
@@ -548,7 +549,7 @@ app.post('/settings/onboarding/complete', (req, res) => {
         : provider === 'bank_coding' ? current.model_bank_coding || ''
         : provider === 'glm' ? current.model_glm
           : current.model_deepseek)
-      if (provider === 'bank_coding' && !model?.trim()) throw new Error('请先选择并保存模型')
+      if (!model?.trim()) throw new Error('请先选择并保存模型')
       updates = {
         active_provider: provider,
         active_model_configuration: '',
@@ -722,7 +723,7 @@ async function detectLocalProviders() {
   return { ...buildSettingsResponse(settings), discovery: {
     imported: result.imported.length, existing: result.existing, issues: discovered.issues,
     merged: result.merged, updated: result.updated,
-    skipped: discovered.providers.filter(item => item.validation && !item.validation.ok).length,
+    skipped: discovered.providers.filter(item => item.validation?.ok === false || item.workshopUnavailable).length,
     names: result.imported.map(id => settings.model_configurations?.[id]?.name || '自定义配置'),
   } }
 }
@@ -737,7 +738,13 @@ app.post('/settings/provider/detect', async (_req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store')
     const discovered = await discoverLocalProviders()
-    res.json({ candidates: publicDiscoveredProviders(getSettings(), discovered.providers), issues: discovered.issues })
+    const current = getSettings()
+    const result = importDiscoveredProviders(current, discovered.providers.filter(item => item.presetWorkshop))
+    const changed = Object.keys(result.updates).length > 0
+    const settings = changed ? updateSettings(result.updates) : current
+    res.json({ candidates: publicDiscoveredProviders(settings, discovered.providers), issues: discovered.issues,
+      ...(changed ? { settings: buildSettingsResponse(settings) } : {}),
+    })
   } catch {
     res.status(500).json({ detail: '自动识别暂时失败，请稍后重试' })
   }
@@ -1091,7 +1098,7 @@ function resolveProviderAccess(body: ProviderRequestBody) {
   const anthropicUrl = body.base_url ?? configuration?.base_url ?? (settings.base_url_custom ||
     (provider.id === 'custom' && settings.active_provider === 'custom' && !settings.active_model_configuration ? settings.base_url : ''))
   const sharedWorkshop = provider.id === 'custom' && isOpenAiProtocol(weworkerProtocol)
-  const sharedAddress = sharedWorkshop ? sharedOpenAiWorkshopAddress({ base_url: anthropicUrl || '', base_url_is_full: anthropicFullUrl, weworker_protocol: weworkerProtocol }) : undefined
+  const sharedAddress = sharedWorkshop ? sharedWorkshopAddress(anthropicUrl, anthropicFullUrl, weworkerProtocol) : undefined
   const openaiFullUrl = provider.id === 'custom' && (sharedWorkshop ? sharedAddress?.openai_base_url_is_full === true
     : body.openai_base_url_is_full ?? (configuration ? configuration.openai_base_url_is_full ?? false : settings.openai_base_url_is_full_custom ?? false))
   if (typeof openaiFullUrl !== 'boolean') throw new Error('使用完整 URL 必须为布尔值')
@@ -3484,10 +3491,9 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   let generationWork: ReturnType<typeof explorationConversation>
   try {
     generationWork = explorationConversation(workId)
-    settings = resolveWorkModelSettings(workId, getSettings(), generationWork ?? null)
+    settings = resolveWorkModelSettings(workId, getSettings(), generationWork)
   }
   catch (error) { res.status(400).json({ detail: error instanceof Error ? error.message : '会话模型无效' }); return }
-  // Conversations owned by a dedicated agent run as that agent (its skills and tool limits).
   const dedicatedAgent = findAgentByWorkId(workId)
   let dedicatedAgentOptions: ReturnType<typeof buildDesktopAgentTurnOptions> | undefined
   if (dedicatedAgent) {
@@ -3665,7 +3671,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   let directRoute: DirectRouteOutcome = { status: 'skipped', reason: dedicatedAgent ? 'dedicated_agent'
     : retryCompaction === true ? 'retry_compaction'
     : desktopPermission.channelPermissionMode === 'ask' ? 'ask_permission' : 'no_text' }
-  if (!dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim() && !generationWork) {
+  if (!generationWork && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()) {
     const routed = await tryRoutedTurn({
       message,
       // A hint is never authority: the compiled server-side template must reconstruct
@@ -3690,7 +3696,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
       return
     }
   } else {
-    const reason = generationWork ? 'workshop_generation' : dedicatedAgent ? 'dedicated_agent'
+    const reason = dedicatedAgent ? 'dedicated_agent'
       : desktopPermission.channelPermissionMode === 'ask' ? 'permission_requires_confirmation'
       : retryCompaction === true ? 'compaction_retry' : 'empty_message'
     appendWorkLog(workId, 'route_diagnostic', { phase: 'route_skipped', reason, fallback: 'llm' }, turnId)
