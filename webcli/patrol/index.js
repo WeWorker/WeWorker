@@ -128,13 +128,13 @@ export function extractParsedError(parsed, { max = 200 } = {}) {
 }
 
 /**
- * 从本站结果行收集基线候选：只收「连通 ok + 有样本 + parsed 非 null」的行
- * （uncovered 未跑、连通失败与坏 JSON 无从建形状）。条目为首跑自建（fixture 优先
- * 是后续子项目的注入点，本期未接）。
+ * 从本站结果行收集基线候选：只收「**通过** + 有样本 + parsed 非 null」的行。
+ * 基线代表健康响应的形状——失败命令(含返回结构化错误的)绝不能入基线,
+ * 否则错误形状会被当成"正常",之后 diff 永远测不出真退化。
  */
 export function collectBaselineEntries(rows, { now = null } = {}) {
   return rows
-    .filter((row) => row.verdict !== 'uncovered' && row.parsed != null && row.sampleSource)
+    .filter((row) => row.verdict === 'pass' && row.parsed != null && row.sampleSource)
     .map((row) => ({
       tool: row.tool,
       entry: buildBaseline({ tool: row.tool, parsed: row.parsed, sampleSource: row.sampleSource, updatedAt: now, updatedBy: 'patrol' }),
@@ -303,20 +303,27 @@ async function main() {
 
   const runId = `patrol-${Date.now()}`
   const startedAt = new Date().toISOString()
-  // 跨 adapter 并发 ≤ concurrency;同 adapter 内命令严格串行(每站一条串行链)
-  const stationResults = await runWithConcurrency(targetIds, options.concurrency, async (adapterId) => {
-    const stationStartedAt = new Date().toISOString()
-    const { rows, baselineUpdate } = await patrolAdapter({ adapterId, samples, options, env, ensureLogin, now: stationStartedAt })
-    return { adapterId, rows, baselineUpdate }
-  })
   const rows = []
   const baselineUpdates = []
-  for (const station of stationResults) {
-    rows.push(...station.rows)
-    if (station.baselineUpdate && planChanged(station.baselineUpdate.plan)) {
-      baselineUpdates.push({ adapterId: station.adapterId, ...station.baselineUpdate })
-    }
+  // 增量落盘:每完成一站就把已有行写入 runs/<runId>.json——停止/中断不丢已完成站,
+  // 工作台的「继续」据此计算剩余站点。最终报告与 latest.json 仍在收尾时由 persistRun 写。
+  const runFile = join(patrolStateDir({}), 'runs', `${runId}.json`)
+  const persistIncremental = () => {
+    try {
+      mkdirSync(path.dirname(runFile), { recursive: true })
+      writeFileSync(runFile, JSON.stringify(rows, null, 2) + '\n')
+    } catch { /* 落盘失败不阻塞巡检 */ }
   }
+  // 跨 adapter 并发 ≤ concurrency;同 adapter 内命令严格串行(每站一条串行链)
+  await runWithConcurrency(targetIds, options.concurrency, async (adapterId) => {
+    const stationStartedAt = new Date().toISOString()
+    const { rows: adapterRows, baselineUpdate } = await patrolAdapter({ adapterId, samples, options, env, ensureLogin, now: stationStartedAt })
+    rows.push(...adapterRows)
+    if (baselineUpdate && planChanged(baselineUpdate.plan)) {
+      baselineUpdates.push({ adapterId, ...baselineUpdate })
+    }
+    persistIncremental()
+  })
   const finishedAt = new Date().toISOString()
 
   const previousReport = loadPreviousReport()

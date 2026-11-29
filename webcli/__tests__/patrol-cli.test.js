@@ -120,24 +120,24 @@ describe('extractParsedError', () => {
 describe('collectBaselineEntries', () => {
   const parsed = { status: 'ok', items: ['x'] }
 
-  it('只收「连通 ok + 有样本 + parsed 非 null」的行，用首跑自建条目', () => {
+  it('只收「通过(pass) + 有样本 + parsed 非 null」的行，用首跑自建条目', () => {
     const rows = [
       { tool: 'a.ok', verdict: 'pass', kind: null, parsed, sampleSource: 'f#1' },
+      // 失败行(含返回结构化错误的)绝不能入基线——错误形状会被当成"正常"
       { tool: 'a.changed', verdict: 'failed', kind: 'site_changed', parsed, sampleSource: 'f#2' },
       { tool: 'a.uncovered', verdict: 'uncovered', kind: 'needs-sample', parsed: null, sampleSource: null },
       { tool: 'a.connfail', verdict: 'failed', kind: 'error', parsed: null, sampleSource: 'f#3' },
       { tool: 'a.badjson', verdict: 'pass', kind: null, parsed: null, sampleSource: 'f#4' },
     ]
     const entries = collectBaselineEntries(rows, { now: '2026-11-27T00:00:00Z' })
-    expect(entries.map((e) => e.tool)).toEqual(['a.ok', 'a.changed'])
-    for (const { tool, entry } of entries) {
-      expect(entry.source).toBe('first-run')
-      expect(entry.shape).toEqual(extractShape(parsed))
-      expect(entry.requiredNonEmpty).toEqual(['status', 'items'])
-      expect(entry.sampleSource).toBe(`f#${tool === 'a.ok' ? 1 : 2}`)
-      expect(entry.updatedAt).toBe('2026-11-27T00:00:00Z')
-      expect(entry.updatedBy).toBe('patrol')
-    }
+    expect(entries.map((e) => e.tool)).toEqual(['a.ok'])
+    const [{ tool, entry }] = entries
+    expect(entry.source).toBe('first-run')
+    expect(entry.shape).toEqual(extractShape(parsed))
+    expect(entry.requiredNonEmpty).toEqual(['status', 'items'])
+    expect(entry.sampleSource).toBe('f#1')
+    expect(entry.updatedAt).toBe('2026-11-27T00:00:00Z')
+    expect(entry.updatedBy).toBe('patrol')
   })
 })
 
