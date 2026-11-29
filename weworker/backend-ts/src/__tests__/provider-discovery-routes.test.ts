@@ -6,6 +6,7 @@ import { importDiscoveredProviders, publicDiscoveredProviders } from '../provide
 import { activateModelConfiguration, getModelConfiguration, publicModelConfigurations, savedModelConfigurationKey } from '../model-configurations.js'
 import { getProvider } from '../provider-registry.js'
 import { isBuiltinProvider } from '../builtin-provider.js'
+import { configuredModel } from '../provider-config.js'
 import type { Settings } from '../config.js'
 
 const source = fs.readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
@@ -22,7 +23,7 @@ function fixture() {
   const updateSettings = vi.fn(patch => { state = { ...state, ...patch }; return state })
   const context = vm.createContext({
     discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProviders, savedModelConfigurationKey, getSettings: () => state, updateSettings,
-    activateModelConfiguration, getModelConfiguration, getProvider, isBuiltinProvider,
+    activateModelConfiguration, getModelConfiguration, getProvider, isBuiltinProvider, configuredModel,
     buildSettingsResponse: (settings: Settings) => ({ providers: publicModelConfigurations(settings) }),
     app: { post: (url: string, handler: any) => routes.set(url, handler) },
   })
@@ -63,6 +64,24 @@ describe('provider discovery API and startup', () => {
     expect(f.state()).toMatchObject({
       onboarding_completed: true, active_model_configuration: 'model-discovered-fixture-second', model: 'fixture-second-model',
     })
+  })
+
+  it('completes a preset only after its selected model has been saved', async () => {
+    const f = fixture()
+    f.state().api_key_deepseek = 'fixture-deepseek-key'
+    f.state().model_deepseek = 'deepseek-fixture-model'
+    const res = f.response()
+    await f.routes.get('/settings/onboarding/complete')!({ body: { provider: 'deepseek' } }, res)
+    expect(res.status).not.toHaveBeenCalled()
+    expect(f.state()).toMatchObject({ active_provider: 'deepseek', model: 'deepseek-fixture-model', onboarding_completed: true })
+  })
+
+  it('rejects a preset onboarding completion without a selected model', async () => {
+    const f = fixture()
+    f.state().api_key_deepseek = 'fixture-deepseek-key'
+    const res = f.response()
+    await f.routes.get('/settings/onboarding/complete')!({ body: { provider: 'deepseek' } }, res)
+    expect(res.status).toHaveBeenCalledWith(400)
   })
 
   it('reveals the saved configuration key rather than rescanning a changed source', async () => {
@@ -113,6 +132,26 @@ describe('provider discovery API and startup', () => {
     expect(JSON.stringify(data)).not.toContain('fixture-imported-key')
     expect(JSON.stringify(data)).not.toContain('fixture-second-key')
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store')
+  })
+
+  it('automatically imports a validated preset during an interactive scan and shows failed candidates', async () => {
+    const f = fixture()
+    const discovered = await f.discoverLocalProviders()
+    const providers = [
+      { ...discovered.providers[0], presetWorkshop: true, validation: { ok: true, reason: '', detail: '' } },
+      { ...discovered.providers[1], validation: { ok: false, reason: 'auth', detail: 'Fixture auth failure' } },
+    ]
+    f.discoverLocalProviders.mockResolvedValue({ ...discovered, providers })
+    const res = f.response()
+    await f.routes.get('/settings/provider/detect')!({}, res)
+    expect(f.updateSettings).toHaveBeenCalledOnce()
+    const data = res.json.mock.calls[0][0]
+    expect(data.candidates).toMatchObject([
+      { imported: true, preset_workshop: true },
+      { imported: false, validation: { ok: false, reason: 'auth' } },
+    ])
+    expect(data.settings).toBeDefined()
+    expect(JSON.stringify(data)).not.toContain('fixture-imported-key')
   })
 
   it('imports only the selected source and handles concurrent duplicate requests once', async () => {
