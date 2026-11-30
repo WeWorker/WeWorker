@@ -6,6 +6,7 @@ import { beginBrowserDownloads, clearBrowserDownloads, markBrowserDownloadAction
 import { executeFramePointer } from './browser-pointer.js';
 import { beginBrowserEvents, clearBrowserEvents, readBrowserEvents, readNetworkEventDetail, browserTimeWindow } from './browser-events.js';
 import { browserStateOptions, browserAxReference, readBrowserAxState, validateBrowserAxReference } from './browser-ax.js';
+import { captureUrlInExtension } from './url-screenshot.js';
 import { captureBrowserScreenshot } from './browser-screenshot.js';
 import { uploadBrowserFiles } from './browser-upload.js';
 
@@ -15,6 +16,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 /** Browser operations are explicit local CLI requests, independent of models. */
 export async function executeBrowserCommand({ command, tabId, args = {}, identity }, { chrome, ensureCdpAttached, cdpEvaluate, getCdpNetworkSnapshot, getTraceLogs = () => [], onBrowserDetach = () => {} }) {
   try {
+    if (command === 'url-screenshot') return { ok: true, data: await captureUrlInExtension(chrome, ensureCdpAttached, args) };
     const identityKey = id => `webcli-browser-tab-${id}`;
     const bind = async id => {
       const key = identityKey(id); const prior = (await chrome.storage.session.get(key))[key];

@@ -681,7 +681,7 @@ function ZoomableImage({ src }) {
   const [open, setOpen] = React.useState(false)
   return (
     <>
-      <img src={src} alt="screenshot" onClick={() => setOpen(true)} title="鐐瑰嚮鏀惧ぇ"
+      <img src={src} alt="screenshot" onClick={() => setOpen(true)} title="点击放大"
         style={{ maxWidth: '100%', borderRadius: 8, marginTop: 4, border: '1px solid var(--border)', cursor: 'zoom-in' }} />
       {open && <ImageLightbox src={src} onClose={() => setOpen(false)} />}
     </>
