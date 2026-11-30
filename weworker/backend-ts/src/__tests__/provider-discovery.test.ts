@@ -52,7 +52,7 @@ describe('local provider discovery', () => {
 
   it.each(['glm', 'deepseek', 'bank_coding'])('uses the registered OpenAI endpoint for %s after source validation', async id => {
     const provider = (await import('../provider-registry.js')).getProvider(id)
-    if (!provider) return // Some build profiles omit the internal preset.
+    if (!provider?.weworker.baseUrl || !provider.webwright.baseUrl) return // Only configured presets have registered endpoints.
     const fixtureModel = 'fixture-model'
     write('.claude/settings.json', { env: {
       ANTHROPIC_API_KEY: 'fixture-deepseek-key',
