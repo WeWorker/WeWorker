@@ -85,7 +85,7 @@ import { resolveThinkingEffort } from './thinking-effort.js'
 import { buildProviderVisibility } from './provider-visibility.js'
 import { activateModelConfiguration, createModelConfiguration, getModelConfiguration, updateModelConfiguration, updatePresetConfiguration, publicModelConfigurations, buildModelConfigurationNames, renameModelConfiguration, deleteModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
 import { discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProviders } from './provider-discovery.js'
-import { automaticWorkshopUpdate, sharedWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
+import { automaticWorkshopUpdate, sharedOpenAiWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
 import { buildAnthropicAuthHeaders, isAnthropicAuthType } from './anthropic-auth.js'
 import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
 import { configuredModel } from './provider-config.js'
@@ -1099,7 +1099,9 @@ function resolveProviderAccess(body: ProviderRequestBody) {
   const anthropicUrl = body.base_url ?? configuration?.base_url ?? (settings.base_url_custom ||
     (provider.id === 'custom' && settings.active_provider === 'custom' && !settings.active_model_configuration ? settings.base_url : ''))
   const sharedWorkshop = provider.id === 'custom' && isOpenAiProtocol(weworkerProtocol)
-  const sharedAddress = sharedWorkshop ? sharedWorkshopAddress(anthropicUrl, anthropicFullUrl, weworkerProtocol) : undefined
+  const sharedAddress = sharedWorkshop ? sharedOpenAiWorkshopAddress({
+    base_url: anthropicUrl, base_url_is_full: anthropicFullUrl, weworker_protocol: weworkerProtocol,
+  }) : undefined
   const openaiFullUrl = provider.id === 'custom' && (sharedWorkshop ? sharedAddress?.openai_base_url_is_full === true
     : body.openai_base_url_is_full ?? (configuration ? configuration.openai_base_url_is_full ?? false : settings.openai_base_url_is_full_custom ?? false))
   if (typeof openaiFullUrl !== 'boolean') throw new Error('使用完整 URL 必须为布尔值')
