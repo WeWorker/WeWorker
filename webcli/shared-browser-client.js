@@ -32,11 +32,15 @@ export async function connectSharedBrowser({ url = bridgeUrl(resolveBridgeInstan
   });
   return {
     onLost(callback) { onLost = callback; },
-    request(action, params = {}) {
+    request(action, params = {}, { timeout: requestTimeoutMs = timeoutMs, keepConnection = false } = {}) {
       if (socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Bridge connection closed'));
       const id = randomUUID();
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(id); socket.terminate(); reject(new Error('Browser control timed out')); }, timeoutMs);
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          if (!keepConnection) socket.terminate();
+          reject(Object.assign(new Error('Browser control timed out'), { code: 'BROWSER_CONTROL_TIMEOUT' }));
+        }, requestTimeoutMs);
         pending.set(id, { resolve, reject, timer });
         socket.send(JSON.stringify({ type: 'shared_browser', id, action, params }));
       });

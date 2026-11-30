@@ -85,7 +85,7 @@ import { resolveThinkingEffort } from './thinking-effort.js'
 import { buildProviderVisibility } from './provider-visibility.js'
 import { activateModelConfiguration, createModelConfiguration, getModelConfiguration, updateModelConfiguration, updatePresetConfiguration, publicModelConfigurations, buildModelConfigurationNames, renameModelConfiguration, deleteModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
 import { discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProviders } from './provider-discovery.js'
-import { automaticWorkshopUpdate, sharedWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
+import { automaticWorkshopUpdate, sharedOpenAiWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
 import { buildAnthropicAuthHeaders, isAnthropicAuthType } from './anthropic-auth.js'
 import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
 import { configuredModel } from './provider-config.js'
@@ -126,6 +126,7 @@ import { disposeChatSession, disposeIdleChatSession, getSteerableChatSession, ha
 import { buildConfiguredModelEnv, messagePromptText, streamChat, type SSEEvent } from './agent.js'
 import { matchSiteAdapter, resolveSiteToolkitPrompt } from './site-gate.js'
 import { listToolkitSkills, resolveToolkitSkillPrompt, toolkitGateCandidates } from './toolkit-skills.js'
+import { requestedScreenshot, screenshotTurn } from './url-screenshot-turn.js'
 import { buildKnownHosts, decideExplorationDispatch, openTier4Turn } from './tier4-dispatch.js'
 import { collectSiteCoverage } from './exploration-coverage.js'
 import { checkWebwrightHealth, fetchWebwrightTask } from './webwright-client.js'
@@ -1098,7 +1099,9 @@ function resolveProviderAccess(body: ProviderRequestBody) {
   const anthropicUrl = body.base_url ?? configuration?.base_url ?? (settings.base_url_custom ||
     (provider.id === 'custom' && settings.active_provider === 'custom' && !settings.active_model_configuration ? settings.base_url : ''))
   const sharedWorkshop = provider.id === 'custom' && isOpenAiProtocol(weworkerProtocol)
-  const sharedAddress = sharedWorkshop ? sharedWorkshopAddress(anthropicUrl, anthropicFullUrl, weworkerProtocol) : undefined
+  const sharedAddress = sharedWorkshop ? sharedOpenAiWorkshopAddress({
+    base_url: anthropicUrl, base_url_is_full: anthropicFullUrl, weworker_protocol: weworkerProtocol,
+  }) : undefined
   const openaiFullUrl = provider.id === 'custom' && (sharedWorkshop ? sharedAddress?.openai_base_url_is_full === true
     : body.openai_base_url_is_full ?? (configuration ? configuration.openai_base_url_is_full ?? false : settings.openai_base_url_is_full_custom ?? false))
   if (typeof openaiFullUrl !== 'boolean') throw new Error('使用完整 URL 必须为布尔值')
@@ -3668,10 +3671,12 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   // the model rather than replay the same routed answer.
   // `persist: true` keeps the router's own `store.appendMessage`, so desktop
   // persistence is byte-identical to the pre-shared-entry behaviour.
+  const screenshotUrl = !generationWork && !dedicatedAgent && desktopPermission.channelPermissionMode === 'full' && !retryCompaction &&
+    !scenario && !importedAttachments.length && modelInputMessage === message ? requestedScreenshot(message || '') : undefined
   let directRoute: DirectRouteOutcome = { status: 'skipped', reason: dedicatedAgent ? 'dedicated_agent'
     : retryCompaction === true ? 'retry_compaction'
     : desktopPermission.channelPermissionMode === 'ask' ? 'ask_permission' : 'no_text' }
-  if (!generationWork && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()) {
+  if (!generationWork && !screenshotUrl && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()) {
     const routed = await tryRoutedTurn({
       message,
       // A hint is never authority: the compiled server-side template must reconstruct
@@ -3706,7 +3711,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
 
   // Locally approved exact questions are a last deterministic option, never a
   // replacement for a blocked gate, attachment, explicit alias or system route.
-  const plainDesktopQuestion = !generationWork && !dedicatedAgent && retryCompaction !== true
+  const plainDesktopQuestion = !generationWork && !screenshotUrl && !dedicatedAgent && retryCompaction !== true
     && process.env.WEWORKER_API_QUERY_ROUTE !== '0'
     && desktopPermission.channelPermissionMode !== 'ask' && importedAttachments.length === 0
     && modelInputMessage === message && !!message.trim() && !scenario
@@ -3823,7 +3828,9 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
     })
     // With WebCLI routing enabled, every direct miss must reach the Agent with
     // its recommendation. The Agent can still request website exploration.
-    if (settings.webcli_route_enabled === false && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && exploration?.dispatch && exploration.startUrl) {
+    if (screenshotUrl) {
+      tier4Source = recordWorkLogStream(workId, screenshotTurn(screenshotUrl, abortController.signal), { messages: modelMessages, source: 'screenshot' }, abortController.signal)
+    } else if (settings.webcli_route_enabled === false && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && exploration?.dispatch && exploration.startUrl) {
       const health = await checkWebwrightHealth()
       if (!health.ok) {
         chatLog.info(`${tag} tier4: unavailable reason=health(${health.reason || 'down'})`)

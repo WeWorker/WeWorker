@@ -41,7 +41,7 @@ describe.each([
       modelInputMessage: 'Public fixture request', importedAttachments: [], scenario: undefined,
       send: vi.fn(), appendWorkLog: vi.fn(), chatLog: { info: vi.fn() }, tag: 'fixture', getSettings: () => ({}),
       finished: false, res: { off: vi.fn(), end: vi.fn() }, onClose: vi.fn(), broadcastSSE: vi.fn(),
-      retryCompaction: false, workWithMessages: { messages: [] }, savedUserMessage: undefined,
+      screenshotUrl: undefined, retryCompaction: false, workWithMessages: { messages: [] }, savedUserMessage: undefined,
       tryRoutedTurn: async () => ({ handled: await dispatch() }),
       generationWork: generation ? { workId: 'fixture-work' } : undefined,
       exploration: generation ? null : { dispatch: true, startUrl: 'https://example.com', query: 'Public query', reason: 'explicit' },

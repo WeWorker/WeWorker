@@ -2414,6 +2414,16 @@ export class WebSocketBridge extends EventEmitter {
         host.leases.release(ws, params.leaseId);
         host.touch();
         data = {};
+      } else if (msg.action === 'screenshot-fallback') {
+        if (extension) throw new Error('本机截图客户端专用');
+        host.leases.get(ws, params.leaseId, host.manager.descriptor?.instanceId);
+        const connection = [...this._profiles.connections.values()].find(item => item.instance === 'dedicated' && item.ws.readyState === 1);
+        if (!connection?.capabilities.includes('url_screenshot_v1')) throw Object.assign(new Error('专用浏览器扩展尚不支持 URL 截图兜底'), { code: 'EXTENSION_UPGRADE_REQUIRED' });
+        const budgetMs = Math.min(30000, Math.max(1, Number(params.budgetMs) || 12000));
+        const result = await this._route.run({ contextId: connection.contextId, connection, client: ws }, () =>
+          this._requestNow({ type: 'browser_execute', command: 'url-screenshot', args: { url: params.url, selector: params.selector, budgetMs } }, budgetMs + 2000));
+        if (!result?.ok) throw Object.assign(new Error(result?.error?.message || '扩展截图失败'), { code: result?.error?.code || 'SCREENSHOT_FAILED' });
+        data = result.data;
       } else if (msg.action === 'claim') {
         const entry = host.leases.get(ws, params.leaseId, host.manager.descriptor?.instanceId);
         const identity = await host.manager.pageIdentity(String(params.targetId || ''));
