@@ -34,7 +34,7 @@ export async function runHostBackgroundAdapter(match, args, send) {
   };
   try {
     const runtime = createHostRuntime(adapter.name, route, helpers.request);
-    const context = vm.createContext({ URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, Blob, FormData,
+    const context = vm.createContext({ location: new URL(initialUrl), URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, Blob, FormData,
       setTimeout: schedule, clearTimeout: timer => { timers.delete(timer); clearTimeout(timer); },
       __webmcpWecliRuntime: runtime,
       __webmcpRegister: definition => {
