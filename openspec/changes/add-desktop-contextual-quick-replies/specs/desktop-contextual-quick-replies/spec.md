@@ -53,7 +53,7 @@
 - **THEN** 快捷路径不派发任何步骤；将相关上下文交给 Agent，原有权限与确认链路生效
 
 ### Requirement: Bounded single-attempt fallback preserves known results
-新增多轮决策和详情调用 SHALL 各限制在 3 秒，整条新增直答路径 SHALL 限制在 8 秒，包含进程启动和收尾，不改变既有确定性路由、首句推荐或 Agent 的超时。未直答时，只要回合仍有效，客户端 SHALL 把相关上下文交还 Agent，不在快捷层澄清、重试或续调。已取得的可信业务结果 SHALL 作为有界参考交 Agent 复用；已答或取消不得再启动 Agent 补答。
+新增多轮决策和详情调用 SHALL 各限制在 6 秒，整条新增直答路径 SHALL 限制在 14 秒，包含进程启动和收尾，不改变既有确定性路由、首句推荐或 Agent 的超时。未直答时，只要回合仍有效，客户端 SHALL 把相关上下文交还 Agent，不在快捷层澄清、重试或续调。已取得的可信业务结果 SHALL 作为有界参考交 Agent 复用；已答或取消不得再启动 Agent 补答。
 
 #### Scenario: Decision is ambiguous or a stage times out
 - **WHEN** 决策缺参、低置信、有歧义、超时、证据过期，或执行超出预算

@@ -85,7 +85,7 @@ describe('contextual quick reply', () => {
     expect(outcome.handled).toBe(true)
     expect(mocks.execute).toHaveBeenCalledTimes(1)
     expect(mocks.execute).toHaveBeenCalledWith('arxiv.org.paper', '{"id":"2401.00002"}', 'work',
-      expect.objectContaining({ timeoutMs: 3_000, context: { contextId: 'ctx-1', decisionId: 'd1', stepId: 's1' } }))
+      expect.objectContaining({ timeoutMs: 6_000, context: { contextId: 'ctx-1', decisionId: 'd1', stepId: 's1' } }))
     const turnEnd = send.mock.calls.map(([event]) => event).find(event => (event as { type: string }).type === 'turn_end')
     expect(turnEnd).toMatchObject({ routeSource: 'contextual-quick-reply', routeTool: 'arxiv.org.paper', llmMs: 0 })
     expect(persist).toHaveBeenCalledTimes(1)
@@ -96,7 +96,7 @@ describe('contextual quick reply', () => {
     // 「查看第二条」由 WebCLI 确定性解析；route 子进程必须带 --context 且不触发 choice。
     const route = vi.fn().mockResolvedValue({ stdout: JSON.stringify(resolvedEnvelope()), stderr: '' })
     await run({ route, enabledAdapterIds: new Set(['arxiv.org']) })
-    expect(route).toHaveBeenCalledWith(expect.objectContaining({ contextId: 'ctx-1', message: '查看第二条', timeoutMs: 3_000 }))
+    expect(route).toHaveBeenCalledWith(expect.objectContaining({ contextId: 'ctx-1', message: '查看第二条', timeoutMs: 6_000 }))
   })
 
   it('never dispatches when the route subprocess fails or times out', async () => {
@@ -160,11 +160,11 @@ describe('contextual quick reply', () => {
     expect(outcome.forAgent).toBeUndefined()
   })
 
-  it('stops before the call when the 8s budget is already exhausted', async () => {
+  it('stops before the call when the 14s budget is already exhausted', async () => {
     let ticks = 0
     const outcome = await run({
       enabledAdapterIds: new Set(['arxiv.org']),
-      now: () => { ticks += 1; return ticks <= 1 ? 0 : 8_000 },
+      now: () => { ticks += 1; return ticks <= 1 ? 0 : 14_000 },
     })
     expect(outcome.forAgent).toMatchObject({ kind: 'resolved', reasonCode: 'budget_exhausted' })
     expect(mocks.execute).not.toHaveBeenCalled()

@@ -3,7 +3,7 @@
  *
  * 位置：现有确定性路由（含本地批准路由）都没答出之后、文本 Agent 之前。
  * 只接管一次能可靠绑定的单对象只读调用；其余一切带上下文交还原 Agent 链路。
- * 预算：多轮决策 3s、详情调用 3s、本路径端到端 8s；超时不重试。
+ * 预算：多轮决策 6s、详情调用 6s、本路径端到端 14s；超时不重试。
  */
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -25,9 +25,9 @@ import {
 
 const execFileAsync = promisify(execFile)
 
-const DECISION_TIMEOUT_MS = 3_000
-const CALL_TIMEOUT_MS = 3_000
-const TOTAL_BUDGET_MS = 8_000
+const DECISION_TIMEOUT_MS = 6_000
+const CALL_TIMEOUT_MS = 6_000
+const TOTAL_BUDGET_MS = 14_000
 const MAX_RESULT_TEXT_CHARS = 8_000
 
 /** 交给文本 Agent 的快捷路径参考；字段全部为参考信息，不改变权限与工具定义。 */
