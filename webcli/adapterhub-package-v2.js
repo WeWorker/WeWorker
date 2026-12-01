@@ -8,7 +8,7 @@ import { createHash } from "crypto";
 import { unzipSync } from "fflate";
 import path from "path";
 import { validateV2Manifest } from "./adapter-package-v2.js";
-import { validateAgentGuidance } from "./adapter-package-validation.js";
+import { validateAgentGuidance, validateAdapterIcon } from "./adapter-package-validation.js";
 
 const MAX_FILES = 512;
 const MAX_EXPANDED_BYTES = 32 * 1024 * 1024;
@@ -55,6 +55,7 @@ export function readAdapterPackage(input) {
     const base = name.split("/").pop();
     if (V2_FORBIDDEN_FILES.has(base)) throw new Error(`Forbidden file: ${name}`);
     if (/\.generated\.(js|py|md|txt)$/.test(base)) throw new Error(`Forbidden generated file: ${name}`);
+    if (name === "icon.svg" || name === "icon.png") { validateAdapterIcon(name, files.get(name)); continue; }
     const [root, sub] = name.split("/");
     if (!roots.has(root)) throw new Error(`Unexpected package root entry: ${root}`);
     if ((root === 'guidance.md' || root === 'manifest.json') && sub) throw new Error(`Unexpected package root entry: ${name}`);

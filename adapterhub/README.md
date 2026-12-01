@@ -4,6 +4,16 @@ Adapter 目录与分发服务：浏览、检索、下载 Adapter（站点整包�
 
 开源形态是**纯只读分发站**——无登录、无上传、无令牌管理。企业内网部署如需登录/发布能力，通过认证模块注入扩展（见下）。
 
+## 官方实例
+
+- 站点：https://www.weworker.cc/adapterhub/
+- 开源 webcli 默认端点已指向官方实例（`webcli/adapterhub-profile.json`），匿名即可浏览与安装：
+
+```bash
+webcli adapterhub list            # 浏览目录
+webcli adapterhub install <name>  # 安装/升级
+```
+
 ## 技术栈
 
 Node.js ≥ 22（原生 `http` + `node:sqlite`，零框架依赖）；Web UI 为 React + Vite（`web/`）。
@@ -76,6 +86,18 @@ npm test
 
 Backend 与 `webcli adapterhub list` 共用 `GET /api/v1/adapters` 分页目录。客户端优先使用 HTTPS，连接错误时可回退到配置的同一主机的 HTTP 服务，拒绝重定向。安装按确切版本下载并校验 SHA-256、包名、版本和本地状态。更新保留禁用状态。「已安装 Adapter」页优先使用桌面版本索引，索引不可用时改用分页目录比较版本。
 
+## 初始目录导入（tools/）
+
+从仓库内置 `adapters/`（33 个公开站点 adapter）生成可安装目录，确定性打包、流程可复现：
+
+```bash
+node tools/import-adapters.js --source ../adapters --data-dir data
+```
+
+- v2 adapter 维度是唯一可下载/安装粒度；官方推荐场景基线 `server/scenarios.default.json` 按 domain 优先，回退 manifest 自带 scenarios。
+- `tools/import-builtins.js` 为 v1 sites 冻结兼容管线（新部署无需执行）。
+- `tools/package-deploy.js` 打包自包含部署包（含 dist、依赖、目录数据）。
+
 ## 认证扩展（企业部署）
 
 默认无认证（`server/auth.js` 的 `nullAuth`）。如需登录与发布能力，设置：
@@ -84,7 +106,7 @@ Backend 与 `webcli adapterhub list` 共用 `GET /api/v1/adapters` 分页目录�
 ADAPTERHUB_AUTH_MODULE=/path/to/your-auth.mjs
 ```
 
-模块导出 `createAuthProvider({ db })`，返回 `{ handleRoute(req,res,url), attachUser(req), sendMe(req,res), configured }`；`configured=true` 时服务端才会挂载发布（`POST /api/v1/adapters`、`publish-preflight`）与令牌管理（`/api/v1/me/tokens`）路由。
+模块导出 `createAuthProvider({ db })`，返回 `{ handleRoute(req,res,url), attachUser(req), sendMe(req,res), configured }`；`configured=true` 时服务端才会挂载发布（`POST /api/v1/adapters`、`publish-preflight`）与令牌管理（`/api/v1/me/tokens`）路由。管理员通过 `ADAPTERHUB_ADMINS` 标记，用 `webcli adapterhub publish <dir|file.adapt>` 更新目录（令牌：`webcli adapterhub login <PAT>`）。
 
 ## API（只读面）
 
