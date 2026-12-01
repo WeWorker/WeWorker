@@ -25,9 +25,9 @@ describe('validateArgs 类型错误报错增强', () => {
       expect(e.message).toContain('--args')
     }
   })
-  it('数字值 vs string schema → 同样引导', () => {
+  it('非数字文本用于整数字段时提供类型指引', () => {
     try {
-      runtime.validateArgs({ maxDays: '7' }, schema)
+      runtime.validateArgs({ maxDays: 'seven' }, schema)
       expect.unreachable('应抛 INVALID_ARGS')
     } catch (e) {
       expect(e.message).toContain('maxDays')
