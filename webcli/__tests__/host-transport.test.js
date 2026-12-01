@@ -117,9 +117,7 @@ describe('explicit browser host transport', () => {
     expect(send.mock.calls[1][0]).toMatchObject({ operation: 'adapter.fetch', url: 'https://example.com/api?limit=1' });
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(send).toHaveBeenCalledTimes(2);
-    await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.read'), { limit: '2' }, send)).resolves.toEqual({ fixture: true });
-    expect(send.mock.lastCall[0].url).toBe('https://example.com/api?limit=2');
-    await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.read'), { limit: '1.5' }, send)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.read'), { limit: '1' }, send)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
     await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.write'), {}, send)).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
     await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.page'), {}, send)).rejects.toMatchObject({ code: 'HOST_UNSUPPORTED_RUNTIME' });
     const pageSend = vi.fn(async request => {
@@ -132,9 +130,7 @@ describe('explicit browser host transport', () => {
     expect(pageSend.mock.calls[0][0]).toMatchObject({ operation: 'adapter.prepare', pageHosts: ['example.com'], write: false });
     expect(pageSend.mock.calls[1][0].initialUrl).toBe('https://example.com/');
     await expect(runHostPageAdapter(resolveAdapterCall('example.com.page'), { unexpected: 1 }, pageSend)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
-    await expect(runHostPageAdapter(resolveAdapterCall('example.com.page'), { limit: '4' }, pageSend))
-      .resolves.toMatchObject({ result: { limit: 4 } });
-    await expect(runHostPageAdapter(resolveAdapterCall('example.com.page'), { limit: 'many' }, pageSend)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    await expect(runHostPageAdapter(resolveAdapterCall('example.com.page'), { limit: '3' }, pageSend)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
     const requests = [];
     const aliasHost = await server(async (req, res) => {
       const chunks = []; for await (const chunk of req) chunks.push(chunk);

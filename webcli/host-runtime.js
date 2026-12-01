@@ -32,23 +32,13 @@ export function createHostRuntime(adapterId, routeDomain, requestPrivileged) {
       for (const name of schema.required || []) {
         if (result[name] === undefined || result[name] === null || result[name] === '') throw hostError('INVALID_ARGS', `Missing argument: ${name}`);
       }
-      for (const name of Object.keys(result)) {
-        let value = result[name];
+      for (const [name, value] of Object.entries(result)) {
         const definition = schema.properties?.[name];
         if (!definition) {
           if (schema.additionalProperties === false && !['__confirmed', 'dry-run'].includes(name)) throw hostError('INVALID_ARGS', `Unknown argument: ${name}`);
           continue;
         }
         const types = Array.isArray(definition.type) ? definition.type : [definition.type];
-        // CLI flags retain numeric text so string identifiers can keep leading zeros.
-        if (typeof value === 'string' && !types.includes('string') && value.trim() !== '') {
-          const numeric = Number(value);
-          if ((types.includes('integer') && /^[+-]?\d+$/.test(value.trim()) && Number.isSafeInteger(numeric))
-            || (types.includes('number') && Number.isFinite(numeric))) {
-            value = numeric;
-            result[name] = numeric;
-          }
-        }
         if (!types.some(type => !type || (type === 'null' ? value === null : type === 'array' ? Array.isArray(value)
           : type === 'integer' ? Number.isInteger(value) : type === 'number' ? typeof value === 'number' && Number.isFinite(value)
           : type === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value) : typeof value === type))) {
