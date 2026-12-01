@@ -1,4 +1,5 @@
-import { prepareExplorationConversation, listExplorationConversations, excludeExplorationConversations, markExplorationDeleted } from './exploration-conversations.js'
+import { prepareExplorationConversation, listExplorationConversations, excludeExplorationConversations, markExplorationDeleted, explorationConversation, isExplorationConversation } from './exploration-conversations.js'
+import { selectGenerationModel } from './exploration-generation-model.js'
 import { workspaceDirectoryForContext } from './workspace-context.js'
 import { createSkillManagementRouter, sanitizeSkillDirectoryName } from './skill-management.js'
 import { officialSkillBuildTime } from './skill-build-time.js'
@@ -67,7 +68,7 @@ import {
   type UserDirectoryBlacklistEntry,
 } from './user-directory-blacklist.js'
 import { isAllowedHost, isAllowedOrigin, isAuthorizedHttpRequest, LOCAL_HTTP_PORT, redactSensitive } from './http-security.js'
-import { isLlmProtocol, normalizeLlmUrlInput, resolveAnthropicEndpoint } from './llm-egress.js'
+import { isLlmProtocol, isOpenAiProtocol, normalizeLlmUrlInput, resolveAnthropicEndpoint } from './llm-egress.js'
 import {
   ALLOWED_PROVIDER_IDS,
   PROVIDER_BASE_URLS,
@@ -78,17 +79,17 @@ import {
 import { listProviderModels, probeTimedMainConnection, probeProviderProtocol, type ProbeTarget } from './provider-model-services.js'
 import { modelCatalogConfigPatch, resolveModelCatalogConfig } from './model-catalog-config.js'
 import { registerExplorationModelRoutes, explorationConversationSettings } from './exploration-model-settings.js'
-import { conversationModels, currentConversationModel, defaultConversationModel, parseConversationModel, registerConversationModelRoutes, resolveConversationModelSettings, resolveWorkModelSettings, workModelSelection, type ConversationModel } from './conversation-models.js'
+import { conversationModels, currentConversationModel, defaultConversationModel, initialConversationContextLimit, parseConversationModel, registerConversationModelRoutes, resolveConversationModelSettings, resolveWorkModelSettings, workModelSelection, type ConversationModel } from './conversation-models.js'
 import { activateCheckedModelSettings, prepareCheckedModelSave, type ModelActivationCheck } from './model-settings-activation.js'
 import { resolveThinkingEffort } from './thinking-effort.js'
 import { buildProviderVisibility } from './provider-visibility.js'
-import { createModelConfiguration, getModelConfiguration, updateModelConfiguration, updatePresetConfiguration, publicModelConfigurations, buildModelConfigurationNames, renameModelConfiguration, deleteModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
+import { activateModelConfiguration, createModelConfiguration, getModelConfiguration, updateModelConfiguration, updatePresetConfiguration, publicModelConfigurations, buildModelConfigurationNames, renameModelConfiguration, deleteModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
 import { discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProviders } from './provider-discovery.js'
-import { automaticWorkshopUpdate } from './adapter-workshop-config.js'
+import { automaticWorkshopUpdate, sharedOpenAiWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
 import { buildAnthropicAuthHeaders, isAnthropicAuthType } from './anthropic-auth.js'
 import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
 import { configuredModel } from './provider-config.js'
-import { DEFAULT_CONTEXT_LIMIT, parseContextLimit } from './context-window.js'
+import { DEFAULT_CONTEXT_LIMIT, MODEL_CONTEXT_LIMIT_ERROR, parseModelContextLimit } from './context-window.js'
 import { explorationResetPatch, isAuthorizedModelConfigRequest, resolveWebwrightModelConfig } from './webwright-model-config.js'
 import { assertAllowedWeixinBaseUrl, buildAllowedWeixinBaseUrls } from './channel-egress.js'
 import { agentConversationPermission, resolveDesktopChatPermission } from './chat-permission-mode.js'
@@ -98,7 +99,9 @@ import { isProbeChannel, probeChannel } from './channels/channel-probe.js'
 import { normalizeOwnerPermissionLevel, validateOwnerUserId } from './channels/channel-permissions.js'
 import { clearAdapterCache, getRegistryDefaultIcon, getRegistryIconById, parseAllAdapters } from './adapter-parser.js'
 import type { StaticToolDef } from './adapter-parser.js'
-import { refreshDesktopAdapterSkills, toggleDesktopAdapter } from '../../../webcli/adapter-desktop.js'
+import { toggleDesktopAdapter } from '../../../webcli/adapter-desktop.js'
+import { getDesktopAdapterCatalog, refreshDesktopAdapterSkillsIfStale } from './adapter-catalog-cache.js'
+import { adapterUpdateErrorMessage, createAdapterUpdates } from './adapter-updates.js'
 import { findAdaptersDirectory, resolveToolsForAdapter } from './adapter-tool-list.js'
 import { getOfficialScenarioDefs, resolveSiteScenarios } from './site-scenarios.js'
 import { createUserScenario, deleteUserScenario, getCustomScenariosForSite, hasOfficialScenario, resetUserScenario, saveUserScenario } from './user-scenarios.js'
@@ -123,6 +126,7 @@ import { disposeChatSession, disposeIdleChatSession, getSteerableChatSession, ha
 import { buildConfiguredModelEnv, messagePromptText, streamChat, type SSEEvent } from './agent.js'
 import { matchSiteAdapter, resolveSiteToolkitPrompt } from './site-gate.js'
 import { listToolkitSkills, resolveToolkitSkillPrompt, toolkitGateCandidates } from './toolkit-skills.js'
+import { requestedScreenshot, screenshotTurn } from './url-screenshot-turn.js'
 import { buildKnownHosts, decideExplorationDispatch, openTier4Turn } from './tier4-dispatch.js'
 import { collectSiteCoverage } from './exploration-coverage.js'
 import { checkWebwrightHealth, fetchWebwrightTask } from './webwright-client.js'
@@ -300,11 +304,20 @@ bridgeStatus.onAdapterScaffoldGenerated(({ siteKey }) => {
 })
 const handleAdapterStateRefresh = createAdapterStateRefreshHandler({
   clearCache: clearAdapterCache,
-  refreshSkills: () => refreshDesktopAdapterSkills(SKILLS_DIR),
-  broadcast: (event) => broadcastSSE(event),
+  broadcast: (event) => {
+    if (!event.hubInstall) {
+      broadcastSSE(event)
+      return
+    }
+    broadcastSSE({ ...event, sites: describeSites(new Set(event.adapters)) })
+  },
 })
 
 bridgeStatus.onAdapterStateChanged(handleAdapterStateRefresh)
+const adapterUpdates = createAdapterUpdates({
+  getCatalog: () => getDesktopAdapterCatalog(),
+  onInstalled: ({ name, ...event }) => handleAdapterStateRefresh({ ...event, adapters: [name] }),
+})
 
 const app = express()
 const HTTP_AUTH_TOKEN = process.env.WEWORKER_HTTP_TOKEN || ''
@@ -361,14 +374,14 @@ app.use(requireHttpAuth)
 app.use(express.json({ limit: '50mb' }))
 app.use('/api/website-exploration', createWebsiteExplorationAdapterRouter({
   onListDevelopmentChats: () => listExplorationConversations(),
-  onDevelopmentHandoff: input => {
-    const result = prepareExplorationConversation(input)
+  onDevelopmentHandoff: (input, sourceSelection) => {
+    const result = prepareExplorationConversation(input, {
+      selectModel: () => selectGenerationModel(getSettings(), sourceSelection),
+    })
     broadcastSSE({ type: 'works_changed', workId: result.work.id })
     return result
   },
   onInstalled: ({ name, revision, profile }) => {
-    clearAdapterCache()
-    refreshDesktopAdapterSkills(SKILLS_DIR)
     clearAdapterCache()
     broadcastSSE({ type: 'adapter_state_changed', profile, revision, adapters: [name] })
   },
@@ -507,16 +520,20 @@ app.get('/settings', (_req, res) => {
 // predefined providers must already have a saved API key.
 app.post('/settings/onboarding/complete', (req, res) => {
   const provider = typeof req.body?.provider === 'string' ? req.body.provider.trim() : ''
+  const current = getSettings()
   const isPredefined = getProvider(provider)?.fixed === true
-  if (!isBuiltinProvider(provider) && !isPredefined) {
-    res.status(400).json({ detail: '请选择免费模型或预定义供应商' })
+  const savedConfiguration = getModelConfiguration(current, provider)
+  const isDiscovered = Boolean(savedConfiguration?.external_source_id)
+  if (!isBuiltinProvider(provider) && !isPredefined && !isDiscovered) {
+    res.status(400).json({ detail: '请选择免费模型、预定义供应商或本地识别的模型配置' })
     return
   }
 
   try {
-    const current = getSettings()
     let updates: Partial<Settings>
-    if (isBuiltinProvider(provider)) {
+    if (isDiscovered || (isPredefined && savedConfiguration)) {
+      updates = activateModelConfiguration(current, provider)
+    } else if (isBuiltinProvider(provider)) {
       const builtin = getProvider(provider)
       if (!builtin) throw new Error('免费模型在当前构建中不可用')
       updates = activateBuiltinProvider(builtin)
@@ -533,7 +550,7 @@ app.post('/settings/onboarding/complete', (req, res) => {
         : provider === 'bank_coding' ? current.model_bank_coding || ''
         : provider === 'glm' ? current.model_glm
           : current.model_deepseek)
-      if (provider === 'bank_coding' && !model?.trim()) throw new Error('请先选择并保存模型')
+      if (!model?.trim()) throw new Error('请先选择并保存模型')
       updates = {
         active_provider: provider,
         active_model_configuration: '',
@@ -707,7 +724,7 @@ async function detectLocalProviders() {
   return { ...buildSettingsResponse(settings), discovery: {
     imported: result.imported.length, existing: result.existing, issues: discovered.issues,
     merged: result.merged, updated: result.updated,
-    skipped: discovered.providers.filter(item => item.validation && !item.validation.ok).length,
+    skipped: discovered.providers.filter(item => item.validation?.ok === false || item.workshopUnavailable).length,
     names: result.imported.map(id => settings.model_configurations?.[id]?.name || '自定义配置'),
   } }
 }
@@ -722,7 +739,13 @@ app.post('/settings/provider/detect', async (_req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store')
     const discovered = await discoverLocalProviders()
-    res.json({ candidates: publicDiscoveredProviders(getSettings(), discovered.providers), issues: discovered.issues })
+    const current = getSettings()
+    const result = importDiscoveredProviders(current, discovered.providers.filter(item => item.presetWorkshop))
+    const changed = Object.keys(result.updates).length > 0
+    const settings = changed ? updateSettings(result.updates) : current
+    res.json({ candidates: publicDiscoveredProviders(settings, discovered.providers), issues: discovered.issues,
+      ...(changed ? { settings: buildSettingsResponse(settings) } : {}),
+    })
   } catch {
     res.status(500).json({ detail: '自动识别暂时失败，请稍后重试' })
   }
@@ -847,7 +870,11 @@ app.post('/settings/provider', async (req, res) => {
       const pending = updateModelConfiguration(settings, provider, req.body)
       const automatic = await automaticWorkshopUpdate(current, pending.model_configurations![provider], req.body)
       // Re-read after the network probe so another configuration saved meanwhile is preserved.
-      res.json(buildSettingsResponse(updateSettings(updateModelConfiguration(getSettings(), provider, { ...req.body, ...automatic }))))
+      const latest = getSettings()
+      if (JSON.stringify(getModelConfiguration(latest, provider)) !== JSON.stringify(current)) {
+        throw new Error('模型配置已变更，请重试保存')
+      }
+      res.json(buildSettingsResponse(updateSettings(updateModelConfiguration(latest, provider, req.body, automatic))))
     } catch (error) {
       res.status(400).json({ detail: error instanceof Error ? error.message : String(error) })
     }
@@ -867,9 +894,9 @@ app.post('/settings/provider', async (req, res) => {
       res.status(403).json({ detail: '免费模型仅支持修改名称和上下文窗口' })
       return
     }
-    const limit = parseContextLimit(context_limit)
+    const limit = parseModelContextLimit(context_limit)
     if (limit === null) {
-      res.status(400).json({ detail: '上下文窗口请输入 1K 到 100M 之间的数值，并使用 K 或 M 单位' })
+      res.status(400).json({ detail: MODEL_CONTEXT_LIMIT_ERROR })
       return
     }
     const current = getSettings()
@@ -919,9 +946,9 @@ app.post('/settings/provider', async (req, res) => {
     res.status(400).json({ detail: 'WeWorker 对话协议无效' })
     return
   }
-  const parsedContextLimit = context_limit === undefined ? undefined : parseContextLimit(context_limit)
+  const parsedContextLimit = context_limit === undefined ? undefined : parseModelContextLimit(context_limit)
   if (context_limit !== undefined && parsedContextLimit === null) {
-    res.status(400).json({ detail: '上下文窗口请输入 1K 到 100M 之间的数值，并使用 K 或 M 单位' })
+    res.status(400).json({ detail: MODEL_CONTEXT_LIMIT_ERROR })
     return
   }
   const updates: Partial<ReturnType<typeof getSettings>> = { ...nameUpdates }
@@ -979,8 +1006,19 @@ app.post('/settings/provider', async (req, res) => {
       openai_base_url: value.openai_base_url_custom || '', openai_base_url_is_full: value.openai_base_url_is_full_custom,
       openai_api_key: value.openai_api_key_custom, openai_model: value.openai_model_custom,
       auth_type: value.custom_auth_type, context_limit: value.context_limit_custom,
+      openai_models_url: value.openai_models_url_custom, openai_models_url_is_full: value.openai_models_url_is_full_custom,
+      workshop_auto_configured: value.workshop_auto_configured_custom,
     })
-    const automatic = await automaticWorkshopUpdate(legacy(settings), legacy({ ...settings, ...updates }), req.body)
+    const previous = legacy(settings)
+    const next = legacy({ ...settings, ...updates })
+    const automatic = await automaticWorkshopUpdate(previous, next, req.body)
+    if (JSON.stringify(legacy(getSettings())) !== JSON.stringify(previous)) {
+      res.status(409).json({ detail: '模型配置已变更，请重试保存' })
+      return
+    }
+    if (automatic.workshop_auto_configured !== undefined || workshopSettingsEdited(previous, next)) {
+      updates.workshop_auto_configured_custom = automatic.workshop_auto_configured ?? false
+    }
     if (automatic.openai_base_url !== undefined) updates.openai_base_url_custom = automatic.openai_base_url
     if (automatic.openai_base_url_is_full !== undefined) updates.openai_base_url_is_full_custom = automatic.openai_base_url_is_full
     if (automatic.openai_api_key !== undefined) updates.openai_api_key_custom = automatic.openai_api_key
@@ -1034,6 +1072,7 @@ type ProviderRequestBody = {
   weworker_protocol?: unknown
   target?: ProbeTarget
   auto_auth?: boolean
+  probe_timeout_seconds?: number
 }
 
 function resolveProviderAccess(body: ProviderRequestBody) {
@@ -1052,30 +1091,31 @@ function resolveProviderAccess(body: ProviderRequestBody) {
       provider.id === 'bank_coding' ? settings.api_key_bank_coding || '' :
       provider.id === 'glm' ? settings.api_key_glm :
       provider.id === 'deepseek' ? settings.api_key_deepseek : provider.id === 'custom' ? settings.api_key_custom : '')
-  const savedOpenAiApiKey = configuration?.openai_api_key ?? (provider.id === 'custom' ? settings.openai_api_key_custom || savedApiKey : savedApiKey)
+  const apiKey = body.api_key?.trim() || savedApiKey || (provider.id === 'custom' && !configuration && settings.active_provider === 'custom' && !settings.active_model_configuration ? settings.api_key : '')
+  const savedOpenAiApiKey = configuration?.openai_api_key || (configuration ? apiKey : provider.id === 'custom' ? settings.openai_api_key_custom || apiKey : apiKey)
   const anthropicFullUrl = provider.id === 'custom'
     && (body.base_url_is_full ?? (configuration ? configuration.base_url_is_full ?? false : settings.base_url_is_full_custom ?? false))
   if (typeof anthropicFullUrl !== 'boolean') throw new Error('使用完整 URL 必须为布尔值')
-  const anthropicUrl = body.base_url === undefined ? configuration?.base_url ?? settings.base_url_custom : body.base_url
-  const openaiFullUrl = provider.id === 'custom'
-    && (body.openai_base_url_is_full ?? (configuration ? configuration.openai_base_url_is_full ?? false : settings.openai_base_url_is_full_custom ?? false))
+  const anthropicUrl = body.base_url ?? configuration?.base_url ?? (settings.base_url_custom ||
+    (provider.id === 'custom' && settings.active_provider === 'custom' && !settings.active_model_configuration ? settings.base_url : ''))
+  const sharedWorkshop = provider.id === 'custom' && isOpenAiProtocol(weworkerProtocol)
+  const sharedAddress = sharedWorkshop ? sharedOpenAiWorkshopAddress({
+    base_url: anthropicUrl, base_url_is_full: anthropicFullUrl, weworker_protocol: weworkerProtocol,
+  }) : undefined
+  const openaiFullUrl = provider.id === 'custom' && (sharedWorkshop ? sharedAddress?.openai_base_url_is_full === true
+    : body.openai_base_url_is_full ?? (configuration ? configuration.openai_base_url_is_full ?? false : settings.openai_base_url_is_full_custom ?? false))
   if (typeof openaiFullUrl !== 'boolean') throw new Error('使用完整 URL 必须为布尔值')
-  const openaiUrl = body.openai_base_url === undefined ? configuration?.openai_base_url ?? settings.openai_base_url_custom : body.openai_base_url
-  const weworkerUrl = body.target === 'weworker'
-    ? (body.base_url === undefined ? configuration?.base_url ?? settings.base_url_custom : body.base_url)
-    : undefined
-  const weworkerFullUrl = body.target === 'weworker'
-    ? (body.base_url_is_full ?? (configuration ? configuration.base_url_is_full ?? false : settings.base_url_is_full_custom ?? false))
-    : undefined
-  if (weworkerFullUrl !== undefined && typeof weworkerFullUrl !== 'boolean') throw new Error('使用完整 URL 必须为布尔值')
+  const openaiUrl = sharedWorkshop ? sharedAddress?.openai_base_url
+    : body.openai_base_url ?? configuration?.openai_base_url ?? settings.openai_base_url_custom
+  const weworkerUrl = body.target === 'weworker' && provider.id === 'custom' ? anthropicUrl : undefined
   return {
     provider,
     target: body.target,
     weworkerProtocol,
-    ...(weworkerUrl?.trim() ? { weworkerBaseUrl: normalizeLlmUrlInput(weworkerUrl, weworkerFullUrl === true) } : {}),
-    ...(weworkerFullUrl !== undefined ? { weworkerFullUrl } : {}),
-    apiKey: body.api_key?.trim() || savedApiKey,
-    openaiApiKey: body.openai_api_key?.trim() || savedOpenAiApiKey,
+    ...(weworkerUrl?.trim() ? { weworkerBaseUrl: normalizeLlmUrlInput(weworkerUrl, anthropicFullUrl) } : {}),
+    ...(body.target === 'weworker' ? { weworkerFullUrl: anthropicFullUrl } : {}),
+    apiKey,
+    openaiApiKey: sharedWorkshop ? apiKey : body.openai_api_key?.trim() || savedOpenAiApiKey,
     anthropicBaseUrl: provider.id === 'custom'
       ? anthropicUrl?.trim() ? normalizeLlmUrlInput(anthropicUrl, anthropicFullUrl) : undefined
       : provider.weworker.baseUrl,
@@ -1098,17 +1138,20 @@ function resolveProviderRequest(body: ProviderRequestBody) {
   const access = resolveProviderAccess(body)
   if (isBuiltinProvider(access.provider.id)) return { ...access, model: access.provider.defaultModel }
   const settings = getSettings()
-  const savedModel =
-    getModelConfiguration(settings, body.provider)?.model ?? (
+  const configuration = getModelConfiguration(settings, body.provider)
+  const savedModel = configuration?.model ?? (
     access.provider.id === 'anthropic' ? settings.model_anthropic :
     access.provider.id === 'bank_coding' ? settings.model_bank_coding || '' :
     access.provider.id === 'glm' ? settings.model_glm :
-    access.provider.id === 'deepseek' ? settings.model_deepseek : access.provider.id === 'custom' ? settings.model_custom : '')
-  const savedOpenAiModel = getModelConfiguration(settings, body.provider)?.openai_model || savedModel
+    access.provider.id === 'deepseek' ? settings.model_deepseek : access.provider.id === 'custom' ? settings.model_custom ||
+      (settings.active_provider === 'custom' && !settings.active_model_configuration ? settings.model : '') : '')
+  const savedOpenAiModel = (configuration ? configuration.openai_model : access.provider.id === 'custom' ? settings.openai_model_custom : '') || savedModel
+  const model = configuredModel(access.provider.id, body.model === undefined ? savedModel : body.model.trim())
+  const sharedWorkshop = access.provider.id === 'custom' && 'weworkerProtocol' in access && isOpenAiProtocol(access.weworkerProtocol)
   return {
     ...access,
-    model: configuredModel(access.provider.id, body.model === undefined ? savedModel : body.model.trim()),
-    openaiModel: configuredModel(access.provider.id, body.openai_model === undefined ? savedOpenAiModel : body.openai_model.trim()),
+    model,
+    openaiModel: sharedWorkshop ? model : configuredModel(access.provider.id, body.openai_model === undefined ? savedOpenAiModel : body.openai_model.trim()),
   }
 }
 
@@ -1123,13 +1166,15 @@ app.post('/settings/provider/models', async (req, res) => {
         openai_models_url: settings.openai_models_url_custom,
         openai_models_url_is_full: settings.openai_models_url_is_full_custom,
       }
+      const protocol = req.body.weworker_protocol ?? configuration?.weworker_protocol ?? settings.weworker_protocol_custom
+      const target = req.body.target === 'webwright' && isOpenAiProtocol(protocol) ? 'weworker' : req.body.target
       const catalog = resolveModelCatalogConfig({ ...req.body,
-        ...(req.body.target === 'weworker' ? { openai_models_url: '', openai_models_url_is_full: true } : {}),
-        ...(req.body.target === 'webwright' ? { models_url: '', models_url_is_full: true, models_auth_type: 'inherit' } : {}),
+        ...(target === 'weworker' ? { openai_models_url: '', openai_models_url_is_full: true } : {}),
+        ...(target === 'webwright' ? { models_url: '', models_url_is_full: true, models_auth_type: 'inherit' } : {}),
       }, saved)
-      const input = resolveProviderAccess({ ...req.body,
-        ...(catalog.models_url || req.body.target === 'webwright' ? { base_url: '', base_url_is_full: false } : {}),
-        ...(catalog.openai_models_url || req.body.target === 'weworker' ? { openai_base_url: '', openai_base_url_is_full: false } : {}),
+      const input = resolveProviderAccess({ ...req.body, target,
+        ...(catalog.models_url || target === 'webwright' ? { base_url: '', base_url_is_full: false } : {}),
+        ...(catalog.openai_models_url || target === 'weworker' ? { openai_base_url: '', openai_base_url_is_full: false } : {}),
       })
       res.json(await listProviderModels({ ...input, modelsUrl: catalog.models_url,
         modelsUrlIsFull: catalog.models_url_is_full, openaiModelsUrlIsFull: catalog.openai_models_url_is_full,
@@ -1143,21 +1188,54 @@ app.post('/settings/provider/models', async (req, res) => {
 app.post('/settings/provider/probe', async (req, res) => {
   try {
     const body = req.body as ProviderRequestBody
+    const timeoutSeconds = body.probe_timeout_seconds === undefined ? 30 : body.probe_timeout_seconds
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 120) {
+      res.status(400).json({ detail: 'probe_timeout_seconds must be an integer from 1 to 120' })
+      return
+    }
     if (body.target !== 'weworker' && body.target !== 'webwright') {
       res.status(400).json({ detail: "target must be 'weworker' or 'webwright'" })
       return
     }
     const input = resolveProviderRequest(body)
-    res.json(body.target === 'weworker'
-      ? await probeTimedMainConnection({ ...input, autoAuth: body.auto_auth === true })
-      : await probeProviderProtocol({ ...input, target: body.target, verifyResponse: true }))
+    const stream = req.get('accept') === 'application/x-ndjson'
+    let attemptStarted = performance.now()
+    let retryCount = 0
+    const options = {
+      ...input, timeoutMs: timeoutSeconds * 1000, timeoutRetries: 3,
+      onProbeAttempt: (attempt: number) => {
+        attemptStarted = performance.now()
+        if (attempt > 0) retryCount += 1
+        if (stream && !res.destroyed) res.write(JSON.stringify({ type: 'attempt', retry_count: retryCount }) + '\n')
+      },
+    }
+    if (stream) {
+      res.type('application/x-ndjson')
+      res.set('Cache-Control', 'no-store')
+      res.flushHeaders()
+    }
+    const result = body.target === 'weworker'
+      ? await probeTimedMainConnection({ ...options, autoAuth: body.auto_auth === true })
+      : await probeProviderProtocol({ ...options, target: body.target, verifyResponse: true })
+    if (!stream) res.json(result)
+    else if (!res.destroyed) res.end(JSON.stringify({ type: 'result', result: {
+      ...result, retry_count: retryCount, attempt_elapsed_ms: Math.round(performance.now() - attemptStarted),
+    } }) + '\n')
   } catch (error) {
-    res.status(400).json({ detail: error instanceof Error ? error.message : String(error) })
+    const detail = error instanceof Error ? error.message : String(error)
+    if (res.destroyed) return
+    if (res.headersSent) res.end(JSON.stringify({ type: 'result', result: { ok: false, detail } }) + '\n')
+    else res.status(400).json({ detail })
   }
 })
 
 registerExplorationModelRoutes(app, { getSettings, updateSettings })
-registerConversationModelRoutes(app, { getSettings, hasWork: id => Boolean(store.getWork(id)), isBusy: id => isChatSessionBusy(id) || sharedChatTurns.isActive(id) })
+registerConversationModelRoutes(app, {
+  getSettings,
+  hasWork: id => Boolean(store.getWork(id)),
+  isBusy: id => isChatSessionBusy(id) || sharedChatTurns.isActive(id),
+  onContextLimitChanged: id => disposeIdleChatSession(id, 'context_limit_changed'),
+})
 
 app.get('/settings/channels', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store')
@@ -1452,7 +1530,7 @@ app.post('/settings/weixin/qr-cancel', (req, res) => {
 
 app.use(createSkillManagementRouter(SKILLS_DIR, (name) => officialSkillBuildTime(name,
   (id) => parseAllAdapters().get(id)?.managed?.source === 'builtin',
-)))
+), () => refreshDesktopAdapterSkillsIfStale(SKILLS_DIR)))
 
 app.post('/skills/import-zip', express.raw({ type: ['application/zip', 'application/x-zip-compressed'], limit: '50mb' }), async (req, res) => {
   if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
@@ -1613,12 +1691,12 @@ function formatAdapterToolsForApi(tools: StaticToolDef[]) {
   })
 }
 
-app.get('/sites', (_req, res) => {
+function describeSites(onlyIds?: Set<string>) {
   const allAdapters = parseAllAdapters()
   const adaptersDir = findAdaptersDirectory()
   const settings = getSettings()
   const customTP = settings.custom_test_prompts || {}
-  const sites = [...allAdapters.values()].map(a => {
+  const sites = [...allAdapters.values()].filter(a => !onlyIds || onlyIds.has(a.id)).map(a => {
     const enabled = getSiteEnabled(a.id, a.defaultEnabled, a.managed?.enabled)
     // Visibility: user setting takes precedence; if no user setting, use registry default
     const userToggle = settings.site_toggles[a.id]
@@ -1653,6 +1731,9 @@ app.get('/sites', (_req, res) => {
     visible: enabled && visible,
     hidden: a.hidden,
     managed: a.managed,
+    uploader: a.uploader,
+    domains: a.displayDomains ?? a.match,
+    version: a.managed?.version ?? null,
     testPrompts: customTP[a.id] != null ? customTP[a.id] : a.testPrompts,
     customSkills,
     scenarios: scenarios.map((sc) => ({
@@ -1671,14 +1752,17 @@ app.get('/sites', (_req, res) => {
   // Adapter 集合内（作用域过滤），因此站点被禁用或它的路由条目引用了不存在的工具时，
   // 徽标会如实熄灭，而不是留下一个「配置里还写着」的假亮。
   // 坏配置不能让只读接口 500：加载失败一律退化为「全部不可直达」。
-  const enabledIds = new Set(sites.filter((site) => site.enabled).map((site) => site.id))
+  const enabledIds = new Set([...allAdapters.values()]
+    .filter(a => getSiteEnabled(a.id, a.defaultEnabled, a.managed?.enabled)).map(a => a.id))
   const { routable: routableIds, entryCount: routeEntryCount } = computeRoutableSitesFromConfig(enabledIds)
-  res.json(sites.map((site) => ({
+  return sites.map((site) => ({
     ...site,
     routable: routableIds.has(site.id),
     routeEntryCount: routeEntryCount.get(site.id) ?? 0,
-  })))
-})
+  }))
+}
+
+app.get('/sites', (_req, res) => res.json(describeSites()))
 
 // 当前生效的 `!别名` 清单（`router-config/aliases.json` + 用户覆盖层，经作用域过滤）。
 // 输入框据此判断「`!xxx` 是路由命令还是 shell 命令」，从而与后端别名**同源**——
@@ -1776,6 +1860,67 @@ app.delete('/router/fast-routes/local/:id', (req, res) => {
     res.json({ ok: true })
   } catch (error) {
     res.status(error instanceof LocalRouteError && error.reason === 'unavailable' ? 404 : 409).json({ detail: '本地路由不存在或状态已变化' })
+  }
+})
+
+app.get('/adapter-hub', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const rawPage = req.query.page ?? '1'
+  const q = req.query.q ?? ''
+  if (typeof rawPage !== 'string' || !/^[1-9]\d{0,3}$/.test(rawPage) || typeof q !== 'string') {
+    res.status(400).json({ detail: 'AdapterHub 查询参数无效。' })
+    return
+  }
+  try {
+    res.json(await adapterUpdates.listHubPage(Number(rawPage), q.trim().slice(0, 100)))
+  } catch {
+    res.status(503).json({ detail: 'AdapterHub 暂不可用，请稍后重试。' })
+  }
+})
+
+app.get('/adapter-hub/:id/detail', async (req, res) => {
+  try {
+    res.json(await adapterUpdates.detail(req.params.id))
+  } catch {
+    res.status(503).json({ detail: '无法读取 AdapterHub 详情。' })
+  }
+})
+
+app.get('/adapter-hub/install-progress', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ items: adapterUpdates.hubTransfers() })
+})
+
+app.post('/adapter-hub/:id/install', async (req, res) => {
+  try {
+    const installed = await adapterUpdates.installFromHub(req.params.id, req.body?.version)
+    const [site] = describeSites(new Set([installed.name]))
+    res.json({ ...installed, site })
+  } catch (error) {
+    res.status(409).json({ detail: adapterUpdateErrorMessage(error) })
+  }
+})
+
+app.get('/adapter-updates', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(adapterUpdates.snapshot())
+})
+
+app.get('/adapter-updates/progress', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ transfer: adapterUpdates.updateTransfer() })
+})
+
+app.post('/adapter-updates/check', async (_req, res) => {
+  await adapterUpdates.startCheck()
+  res.json(adapterUpdates.snapshot())
+})
+
+app.post('/adapter-updates/:id/apply', async (req, res) => {
+  try {
+    res.json(await adapterUpdates.apply(req.params.id, req.body?.version))
+  } catch (error) {
+    res.status(409).json({ detail: adapterUpdateErrorMessage(error) })
   }
 })
 
@@ -2469,15 +2614,23 @@ app.post('/works', (req, res) => {
     return
   }
   let selection: ConversationModel | undefined
+  let contextLimit: number
   try {
     const defaults = getSettings()
     if (req.body.model_selection) {
       selection = currentConversationModel(defaults, parseConversationModel(req.body.model_selection))
-      resolveConversationModelSettings(defaults, selection)
     } else if (defaults.model) selection = defaultConversationModel(defaults)
+    contextLimit = initialConversationContextLimit(defaults, selection)
   } catch (error) { res.status(400).json({ detail: error instanceof Error ? error.message : '会话模型无效' }); return }
   const work = store.createWork('', project_id ?? null)
-  if (selection) conversationModels.set(work.id, selection)
+  try {
+    if (selection) conversationModels.set(work.id, selection, contextLimit)
+    else conversationModels.setContextLimit(work.id, contextLimit)
+  } catch (error) {
+    store.deleteWork(work.id)
+    res.status(500).json({ detail: error instanceof Error ? error.message : '上下文预算保存失败' })
+    return
+  }
   if (zcf_role !== undefined) {
     const prefs = sanitizeWorkStylePatch({ zcf_role }, getSettings())
     const updated = store.updateWorkStyle(work.id, prefs)
@@ -3162,7 +3315,9 @@ async function prewarmChatSession(input: {
   try {
     const defaults = getSettings()
     const selection = input.workId ? workModelSelection(input.workId, defaults) : currentConversationModel(defaults, input.modelSelection)
-    const settings = resolveConversationModelSettings(defaults, selection)
+    const settings = input.workId ? resolveWorkModelSettings(input.workId, defaults) : {
+      ...resolveConversationModelSettings(defaults, selection), context_limit: initialConversationContextLimit(defaults, selection),
+    }
     const styleId = resolveStyleId(input.zcf, settings)
     for await (const event of streamChat(input.messages, settings, undefined, {
       ...(input.workId ? { workId: input.workId } : {}),
@@ -3188,6 +3343,10 @@ app.post('/works/:id/warmup', (req, res) => {
   const work = store.getWorkWithMessages(workId)
   if (!work) {
     res.status(404).json({ detail: 'Work not found' })
+    return
+  }
+  if (isExplorationConversation(workId)) {
+    res.json({ status: 'skipped' })
     return
   }
   if (hasChatSession(workId) || chatWarmupsInFlight.has(workId)) {
@@ -3331,9 +3490,12 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
     res.status(404).json({ detail: 'Work not found' })
     return
   }
-  // Conversations owned by a dedicated agent run as that agent (its skills and tool limits).
   let settings: ReturnType<typeof getSettings>
-  try { settings = resolveWorkModelSettings(workId, getSettings()) }
+  let generationWork: ReturnType<typeof explorationConversation>
+  try {
+    generationWork = explorationConversation(workId)
+    settings = resolveWorkModelSettings(workId, getSettings(), generationWork)
+  }
   catch (error) { res.status(400).json({ detail: error instanceof Error ? error.message : '会话模型无效' }); return }
   const dedicatedAgent = findAgentByWorkId(workId)
   let dedicatedAgentOptions: ReturnType<typeof buildDesktopAgentTurnOptions> | undefined
@@ -3378,7 +3540,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   }
 
   // Auto-title from first message: immediate fallback, then async LLM refinement
-  const isFirstMessage = !work.title
+  const isFirstMessage = !generationWork && !work.title
   const titleSource = message?.trim() || importedAttachments.map((block) => block.type === 'file_attachment' ? block.name : '').filter(Boolean).join(', ')
   if (isFirstMessage && retryCompaction !== true) {
     const title = generateTitle(titleSource)
@@ -3509,10 +3671,12 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   // the model rather than replay the same routed answer.
   // `persist: true` keeps the router's own `store.appendMessage`, so desktop
   // persistence is byte-identical to the pre-shared-entry behaviour.
+  const screenshotUrl = !generationWork && !dedicatedAgent && desktopPermission.channelPermissionMode === 'full' && !retryCompaction &&
+    !scenario && !importedAttachments.length && modelInputMessage === message ? requestedScreenshot(message || '') : undefined
   let directRoute: DirectRouteOutcome = { status: 'skipped', reason: dedicatedAgent ? 'dedicated_agent'
     : retryCompaction === true ? 'retry_compaction'
     : desktopPermission.channelPermissionMode === 'ask' ? 'ask_permission' : 'no_text' }
-  if (!dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()) {
+  if (!generationWork && !screenshotUrl && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()) {
     const routed = await tryRoutedTurn({
       message,
       // A hint is never authority: the compiled server-side template must reconstruct
@@ -3547,7 +3711,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
 
   // Locally approved exact questions are a last deterministic option, never a
   // replacement for a blocked gate, attachment, explicit alias or system route.
-  const plainDesktopQuestion = !dedicatedAgent && retryCompaction !== true
+  const plainDesktopQuestion = !generationWork && !screenshotUrl && !dedicatedAgent && retryCompaction !== true
     && process.env.WEWORKER_API_QUERY_ROUTE !== '0'
     && desktopPermission.channelPermissionMode !== 'ask' && importedAttachments.length === 0
     && modelInputMessage === message && !!message.trim() && !scenario
@@ -3654,7 +3818,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
     // 旧的「消息含未注册站点 URL」启发式（语义与改动前一致）。
     let tier4Task: { taskId: string; startUrl: string; startedAt: number } | null = null
     let tier4Source: AsyncGenerator<SSEEvent> | null = null
-    const exploration = decideExplorationDispatch({
+    const exploration = generationWork ? null : decideExplorationDispatch({
       message,
       siteGate,
       // 覆盖集同时看已安装 adapter 与探索固化出的 toolkit：两者任一接管该站点都不再重探，
@@ -3664,7 +3828,9 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
     })
     // With WebCLI routing enabled, every direct miss must reach the Agent with
     // its recommendation. The Agent can still request website exploration.
-    if (settings.webcli_route_enabled === false && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && exploration.dispatch && exploration.startUrl) {
+    if (screenshotUrl) {
+      tier4Source = recordWorkLogStream(workId, screenshotTurn(screenshotUrl, abortController.signal), { messages: modelMessages, source: 'screenshot' }, abortController.signal)
+    } else if (settings.webcli_route_enabled === false && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && exploration?.dispatch && exploration.startUrl) {
       const health = await checkWebwrightHealth()
       if (!health.ok) {
         chatLog.info(`${tag} tier4: unavailable reason=health(${health.reason || 'down'})`)
@@ -3685,12 +3851,12 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
           chatLog.info(`${tag} tier4: unavailable reason=create-${opened.code}${opened.message ? ` (${opened.message})` : ''}`)
         }
       }
-    } else if (siteGate.reason === 'miss') {
+    } else if (exploration && siteGate.reason === 'miss') {
       // miss 时 siteGate 无日志行，这里补观测：为什么没走第4层。
       chatLog.info(`${tag} tier4: skip reason=${settings.webcli_route_enabled !== false ? 'webcli_route_to_agent' : exploration.reason}`)
     }
     for await (const ev of tier4Source ?? streamChat(modelMessages, settings, abortController, {
-      directRoute,
+      ...(generationWork ? {} : { directRoute }),
       enabledAdapterIds,
       workId,
       styleId,
@@ -4309,6 +4475,7 @@ async function bootstrap(): Promise<void> {
   const server = app.listen(PORT, '127.0.0.1', () => {
     log.info(`WeWorker backend running on http://127.0.0.1:${PORT}`)
     scheduler.start()
+    void adapterUpdates.startCheck()
   })
   // 端口被占用（常见：上次异常退出遗留的旧后端进程）时给出可搜索的中文结论，而不是只留裸堆栈。
   // 设置-日志搜「端口监听失败」或「port-bind-failed」即可定位。

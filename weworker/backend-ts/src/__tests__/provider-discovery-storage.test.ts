@@ -19,7 +19,9 @@ it('persists encrypted imports and deletion dismissals across settings reloads',
     fs.writeFileSync(path.join(root, '.claude', 'settings.json'), JSON.stringify({ env: {
       ANTHROPIC_API_KEY: 'fixture-imported-secret', ANTHROPIC_MODEL: 'fixture-model', ANTHROPIC_BASE_URL: 'https://example.com',
     } }))
-    const discovered = (await discoverLocalProviders({ home: root, env: {} })).providers
+    const discovered = (await discoverLocalProviders({ home: root, env: {}, fetchImpl: async url => String(url).includes('?limit=1')
+      ? Response.json({ data: [{ id: 'fixture-model' }] })
+      : Response.json({ choices: [{ message: { content: '{"ok":true}' } }] }) })).providers
     const imported = importDiscoveredProviders(config.getSettings(), discovered)
     config.updateSettings(imported.updates)
     const diskPath = path.join(root, '.weworker', 'settings.json')
@@ -28,7 +30,8 @@ it('persists encrypted imports and deletion dismissals across settings reloads',
     let state = config.getSettings()
     expect(state.model_discovery_enabled).toBe(false)
     const id = imported.imported[0]
-    expect(state.active_model_configuration).toBe(id)
+    expect(state.onboarding_completed).toBe(false)
+    expect(state.active_model_configuration).not.toBe(id)
     expect(state.model_configurations![id].api_key).toBe('fixture-imported-secret')
     expect(importDiscoveredProviders(state, discovered).imported).toEqual([])
     state = config.updateSettings({ active_model_configuration: '', active_provider: 'anthropic' })

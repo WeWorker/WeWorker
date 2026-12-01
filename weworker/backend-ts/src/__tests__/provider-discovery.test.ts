@@ -50,6 +50,49 @@ describe('local provider discovery', () => {
     expect(refreshed.updates.model_configurations!.old.openai_base_url).toBe('https://example.com/anthropic/v1')
   })
 
+  it.each(['glm', 'deepseek', 'bank_coding'])('uses the registered OpenAI endpoint for %s after source validation', async id => {
+    const provider = (await import('../provider-registry.js')).getProvider(id)
+    if (!provider?.weworker.baseUrl || !provider.webwright.baseUrl) return // Only configured presets have registered endpoints.
+    const fixtureModel = 'fixture-model'
+    write('.claude/settings.json', { env: {
+      ANTHROPIC_API_KEY: 'fixture-deepseek-key',
+      ANTHROPIC_BASE_URL: provider.weworker.baseUrl,
+      ANTHROPIC_MODEL: fixtureModel,
+    } })
+    const calls: string[] = []
+    const fetchImpl: typeof fetch = async (url) => {
+      calls.push(String(url))
+      return Response.json({ data: [{ id: fixtureModel }] })
+    }
+    const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl })
+    expect(calls).toEqual([`${provider.weworker.baseUrl.replace(/\/+$/, '')}/v1/models?limit=1`])
+    expect(publicDiscoveredProviders(settings(), providers)[0]).toMatchObject({
+      preset_workshop: true,
+      openai_base_url: provider.webwright.baseUrl,
+      openai_model: fixtureModel,
+    })
+    const result = importDiscoveredProviders(settings(), providers)
+    expect(result.updates.model_configurations![result.imported[0]]).toMatchObject({
+      openai_base_url: provider.webwright.baseUrl, openai_api_key: 'fixture-deepseek-key',
+    })
+    const rejected = await discoverLocalProviders({ home, env: {}, fetchImpl: async () => new Response('', { status: 401 }) })
+    expect(publicDiscoveredProviders(settings(), rejected.providers)[0]).toMatchObject({
+      imported: false, openai_base_url: '', validation: { ok: false, reason: 'auth' },
+    })
+    expect(importDiscoveredProviders(settings(), rejected.providers).imported).toEqual([])
+  })
+
+  it('keeps a custom source visible when only its Workshop probe fails', async () => {
+    claude()
+    const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl: async url =>
+      String(url).endsWith('/chat/completions') ? new Response('', { status: 403 }) : Response.json({ data: [] }),
+    })
+    expect(publicDiscoveredProviders(settings(), providers)[0]).toMatchObject({
+      validation: { ok: true }, workshop_unavailable: true, openai_base_url: '',
+    })
+    expect(importDiscoveredProviders(settings(), providers).imported).toEqual([])
+  })
+
   it('keeps real failed Anthropic sources visible without fabricated OpenAI routes', async () => {
     claude()
     const { providers } = await discoverLocalProviders({ home, env: {},
@@ -341,7 +384,7 @@ describe('discovered provider import', () => {
   it('fills an unconfigured setup, and keeps deleted entries dismissed until manual discovery', async () => {
     claude()
     const discovered = (await discover()).providers
-    const empty = { ...settings(), api_key: '' }
+    const empty = { ...settings(), api_key: '', onboarding_completed: true }
     const first = importDiscoveredProviders(empty, discovered)
     expect(first.updates.active_model_configuration).toBe(first.imported[0])
     expect(first.updates.onboarding_completed).toBe(true)
@@ -424,10 +467,11 @@ describe('connection grouping and legacy migration', () => {
     write('.workbuddy/models.json', { models: [...buddyModels(), ...buddyModels('fixture-other-key'), {
       id: 'responses-model', apiKey: 'fixture-shared-key', api: 'openai-responses', url: 'https://example.com/v1',
     }] })
-    const fetchImpl = vi.fn(async () => new Response('{}', { status: 200 }))
+    const fetchImpl = vi.fn(async () => Response.json({ data: [] }))
     const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl })
     expect(providers).toHaveLength(3)
-    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    // The distinct Responses connection also probes its Chat Completions sibling.
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
     expect(providers[0].configuration.custom_models).toEqual(['model-a', 'model-b'])
     expect(providers[0].legacySourceIds).toHaveLength(4)
     expect(new Set(providers.map(item => item.sourceId)).size).toBe(3)

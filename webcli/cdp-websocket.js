@@ -36,11 +36,11 @@ export function createCdpWebSocket(url, { timeoutMs = 10_000 } = {}) {
 
   /** Resolves once the socket is open; rejects on close/error/timeout. */
   const ready = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("CDP websocket connect timed out")), timeoutMs);
+    const timer = setTimeout(() => { reject(new Error("CDP websocket connect timed out")); ws.terminate(); }, timeoutMs);
     timer.unref?.();
     ws.once("open", () => { clearTimeout(timer); resolve(); });
     ws.once("error", (e) => { clearTimeout(timer); reject(e); });
-    ws.once("close", () => { clearTimeout(timer); onClose(); });
+    ws.once("close", () => { clearTimeout(timer); reject(new Error("Browser connection closed")); onClose(); });
   });
 
   ws.on("message", (data) => {
@@ -62,14 +62,14 @@ export function createCdpWebSocket(url, { timeoutMs = 10_000 } = {}) {
   // Resolves to the client interface once the socket is open; rejects on
   // connect failure/timeout (attach callers await this).
   return ready.then(() => ({
-    send(method, params = {}, sessionId) {
+    send(method, params = {}, sessionId, commandTimeoutMs = timeoutMs) {
       if (closed || ws.readyState !== 1) return Promise.reject(new Error("Browser connection closed"));
       const id = ++nextId;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(`CDP ${method} timed out`));
-        }, timeoutMs);
+          reject(Object.assign(new Error(`CDP ${method} timed out`), { code: "CDP_TIMEOUT" }));
+        }, commandTimeoutMs);
         timer.unref?.();
         pending.set(id, { resolve, reject, timer });
         ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
@@ -80,6 +80,6 @@ export function createCdpWebSocket(url, { timeoutMs = 10_000 } = {}) {
       return () => listeners.delete(listener);
     },
     get closed() { return closed; },
-    close: () => { closed = true; try { ws.close(); } catch {} onClose(); },
+    close: () => { onClose(); try { ws.close(); } catch {} },
   }));
 }

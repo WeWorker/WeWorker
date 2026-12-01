@@ -120,8 +120,8 @@ function GenericToolCallBlock({ block, streaming = false }) {
               <img
                 src={`data:image/jpeg;base64,${block.image}`}
                 alt="screenshot"
-                onDoubleClick={() => setLightbox(true)}
-                title="双击放大"
+                onClick={() => setLightbox(true)}
+                title="点击放大"
                 style={{ maxWidth: '100%', borderRadius: 6, border: '1px solid var(--border)', cursor: 'zoom-in' }}
               />
               {lightbox && (

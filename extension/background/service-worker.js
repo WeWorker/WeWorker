@@ -104,6 +104,7 @@ const EXTENSION_CAPABILITIES = [
   'browser_diagnostics_v1',
   'browser_accessibility_v1',
   'browser_screenshot_v1',
+  'url_screenshot_v1',
   'browser_shadow_query_v1',
   'browser_compound_v1',
   'browser_upload_target_v1',

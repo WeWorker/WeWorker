@@ -3,7 +3,10 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 import { importDiscoveredProviders, publicDiscoveredProviders } from '../provider-discovery.js'
-import { publicModelConfigurations, savedModelConfigurationKey } from '../model-configurations.js'
+import { activateModelConfiguration, getModelConfiguration, publicModelConfigurations, savedModelConfigurationKey } from '../model-configurations.js'
+import { getProvider } from '../provider-registry.js'
+import { isBuiltinProvider } from '../builtin-provider.js'
+import { configuredModel } from '../provider-config.js'
 import type { Settings } from '../config.js'
 
 const source = fs.readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
@@ -20,6 +23,7 @@ function fixture() {
   const updateSettings = vi.fn(patch => { state = { ...state, ...patch }; return state })
   const context = vm.createContext({
     discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProviders, savedModelConfigurationKey, getSettings: () => state, updateSettings,
+    activateModelConfiguration, getModelConfiguration, getProvider, isBuiltinProvider, configuredModel,
     buildSettingsResponse: (settings: Settings) => ({ providers: publicModelConfigurations(settings) }),
     app: { post: (url: string, handler: any) => routes.set(url, handler) },
   })
@@ -33,11 +37,53 @@ function fixture() {
   vm.runInContext(ts.transpileModule(source.slice(switchFrom, switchTo), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText, context)
+  const onboardingFrom = source.indexOf("app.post('/settings/onboarding/complete'")
+  const onboardingTo = source.indexOf('\napp.post(', onboardingFrom + 1)
+  vm.runInContext(ts.transpileModule(source.slice(onboardingFrom, onboardingTo), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText, context)
   const response = () => ({ json: vi.fn(), status: vi.fn().mockReturnThis(), setHeader: vi.fn() })
   return { context, discoverLocalProviders, updateSettings, routes, response, state: () => state }
 }
 
 describe('provider discovery API and startup', () => {
+  it('offers startup imports and activates only the model chosen during onboarding', async () => {
+    const f = fixture()
+    Object.assign(f.state(), { onboarding_completed: false, api_key: '' })
+    const scan = f.response()
+    await f.routes.get('/settings/provider/detect-and-import')!({}, scan)
+    expect(f.state().onboarding_completed).toBe(false)
+    expect(f.state().active_model_configuration).toBeUndefined()
+    expect(scan.json.mock.calls[0][0].providers['model-discovered-fixture-second']).toMatchObject({
+      external_source_id: 'fixture-second', model: 'fixture-second-model', has_key: true,
+    })
+
+    const complete = f.response()
+    await f.routes.get('/settings/onboarding/complete')!({ body: { provider: 'model-discovered-fixture-second' } }, complete)
+    expect(complete.status).not.toHaveBeenCalled()
+    expect(f.state()).toMatchObject({
+      onboarding_completed: true, active_model_configuration: 'model-discovered-fixture-second', model: 'fixture-second-model',
+    })
+  })
+
+  it('completes a preset only after its selected model has been saved', async () => {
+    const f = fixture()
+    f.state().api_key_deepseek = 'fixture-deepseek-key'
+    f.state().model_deepseek = 'deepseek-fixture-model'
+    const res = f.response()
+    await f.routes.get('/settings/onboarding/complete')!({ body: { provider: 'deepseek' } }, res)
+    expect(res.status).not.toHaveBeenCalled()
+    expect(f.state()).toMatchObject({ active_provider: 'deepseek', model: 'deepseek-fixture-model', onboarding_completed: true })
+  })
+
+  it('rejects a preset onboarding completion without a selected model', async () => {
+    const f = fixture()
+    f.state().api_key_deepseek = 'fixture-deepseek-key'
+    const res = f.response()
+    await f.routes.get('/settings/onboarding/complete')!({ body: { provider: 'deepseek' } }, res)
+    expect(res.status).toHaveBeenCalledWith(400)
+  })
+
   it('reveals the saved configuration key rather than rescanning a changed source', async () => {
     const f = fixture()
     f.state().model_configurations = { 'model-fixture': {
@@ -86,6 +132,26 @@ describe('provider discovery API and startup', () => {
     expect(JSON.stringify(data)).not.toContain('fixture-imported-key')
     expect(JSON.stringify(data)).not.toContain('fixture-second-key')
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store')
+  })
+
+  it('automatically imports a validated preset during an interactive scan and shows failed candidates', async () => {
+    const f = fixture()
+    const discovered = await f.discoverLocalProviders()
+    const providers = [
+      { ...discovered.providers[0], presetWorkshop: true, validation: { ok: true, reason: '', detail: '' } },
+      { ...discovered.providers[1], validation: { ok: false, reason: 'auth', detail: 'Fixture auth failure' } },
+    ]
+    f.discoverLocalProviders.mockResolvedValue({ ...discovered, providers })
+    const res = f.response()
+    await f.routes.get('/settings/provider/detect')!({}, res)
+    expect(f.updateSettings).toHaveBeenCalledOnce()
+    const data = res.json.mock.calls[0][0]
+    expect(data.candidates).toMatchObject([
+      { imported: true, preset_workshop: true },
+      { imported: false, validation: { ok: false, reason: 'auth' } },
+    ])
+    expect(data.settings).toBeDefined()
+    expect(JSON.stringify(data)).not.toContain('fixture-imported-key')
   })
 
   it('imports only the selected source and handles concurrent duplicate requests once', async () => {
@@ -163,6 +229,7 @@ describe('provider discovery API and startup', () => {
       startConfiguredChannels: async () => order.push('channels'),
       app: { listen: (_port: unknown, _host: unknown, callback: () => void) => { order.push('listen'); callback(); return server } },
       PORT: 0, log, scheduler: { start: () => order.push('scheduler') },
+      adapterUpdates: { startCheck: async () => order.push('adapter-update-check') },
     })
     const from = source.indexOf('async function bootstrap():')
     const to = source.indexOf('\nbootstrap().catch', from)
@@ -173,8 +240,9 @@ describe('provider discovery API and startup', () => {
     expect(server.on).toHaveBeenCalledExactlyOnceWith('error', expect.any(Function))
     expect(order).toEqual([
       'init', ...(enabled === false ? [] : ['detect']),
-      'recover', 'history', 'channels', 'listen', 'scheduler',
+      'recover', 'history', 'channels', 'listen', 'scheduler', 'adapter-update-check',
     ])
+    expect(server.on).toHaveBeenCalledWith('error', expect.any(Function))
     expect(recoverInterruptedScheduledTasks).toHaveBeenCalledExactlyOnceWith(50)
     if (recovery === 'recovered') {
       expect(log.warn).toHaveBeenCalledExactlyOnceWith('scheduled task recovery', {

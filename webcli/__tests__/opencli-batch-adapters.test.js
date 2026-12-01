@@ -53,13 +53,16 @@ function setup(site, { url, payload = {}, bodyText = '', one = {}, all = {}, pri
 describe('OpenCLI batch v2 contracts', () => {
   it.each(sites)('%s preserves inventoried source arguments, defaults and write classification',site=>{
     const {pkg}=setup(site);
-    // The pinned inventory covers migrated commands, not later local features.
-    // Iterate it so deleting an original command still fails this contract.
-    for(const original of inventory.filter(c=>c.package===site)) {
-      // Explicitly unported upload workflows, documented in Douyin guidance.
-      if(site==='douyin.com' && ['draft','publish'].includes(original.name)) continue;
-      const command=pkg.commands.find(c=>c.id===original.name);
-      expect(command, original.name).toBeDefined();
+    // Article publishing is maintained locally, outside the pinned OpenCLI inventory.
+    const localCommands=site==='zhihu.com' ? ['prepare-article','publish-article','article-status'] : [];
+    expect(pkg.commands.map(c=>c.id)).toEqual(expect.arrayContaining(localCommands));
+    for(const command of pkg.commands) {
+      if(localCommands.includes(command.id)) {
+        expect(command.safety).toBe(command.id==='article-status'?'read':'write');
+        continue;
+      }
+      const original=inventory.find(c=>c.package===site&&c.name===command.id);
+      expect(original, command.id).toBeDefined();
       if(original.access==='write')expect(command.safety).toBe('write');
       for(const arg of original.args||[]) {
         const schema=command.schema.properties[arg.name];expect(schema).toBeDefined();

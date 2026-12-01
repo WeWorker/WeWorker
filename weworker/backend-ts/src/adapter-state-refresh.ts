@@ -8,11 +8,12 @@ export interface AdapterStateEvent {
   revision: number
   adapters: string[]
   sync?: boolean
+  hubInstall?: boolean
 }
 
 export interface AdapterStateRefreshDependencies {
   clearCache: () => void
-  refreshSkills: () => unknown
+  refreshSkills?: () => unknown
   broadcast: (event: { type: 'adapter_state_changed' } & AdapterStateEvent) => void
   retryDelaysMs?: number[]
   logger?: (message: string, error?: unknown) => void
@@ -40,8 +41,10 @@ export function createAdapterStateRefreshHandler({
     for (let attempt = 0; ; attempt++) {
       try {
         clearCache()
-        await refreshSkills()
-        clearCache()
+        if (refreshSkills) {
+          await refreshSkills()
+          clearCache()
+        }
         broadcast({ type: 'adapter_state_changed', ...event })
         return
       } catch (error) {
@@ -55,7 +58,10 @@ export function createAdapterStateRefreshHandler({
 
   return (event) => {
     // Coalesce rapid installer commits to the newest revision while a refresh is active.
-    pendingEvent = event
+    pendingEvent = pendingEvent && pendingEvent.profile === event.profile
+      ? { ...event, adapters: [...new Set([...pendingEvent.adapters, ...event.adapters])],
+          sync: pendingEvent.sync || event.sync, hubInstall: pendingEvent.hubInstall && event.hubInstall }
+      : event
     if (active) return
     active = true
     queue = (async () => {

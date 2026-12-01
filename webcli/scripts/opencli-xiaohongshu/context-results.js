@@ -22,10 +22,6 @@ const draftActions = [
 const ownDelete = action('delete', '删除作品', 'delete-note', { 'note-id': from('context_note_id'), execute: value(true) });
 const noActions = reason => [{ actions: [], reason }];
 export const resultMetadata = {
-  'publish-status': noActions('仅回查指定笔记在最近一页创作者列表中的发布及审核状态；未找到不代表删除，不提供自动重试发布操作。'),
-  albums: noActions('返回收藏专辑列表及读取完整性；当前未声明专辑对象的自动操作绑定，读取笔记需显式调用 album-notes。'),
-  'album-notes': noActions('返回专辑笔记及分页完整性；当前未声明这些笔记的自动操作绑定，不能将分页信息映射为笔记操作。'),
-  'video-media': noActions('返回指定笔记的媒体地址，供显式本地下载使用；媒体地址不是可修改的笔记对象，不提供自动发布或删除操作。'),
   ...Object.fromEntries(['feed', 'search', 'search-notes', 'liked', 'saved', 'user'].map(name => [name, rule(noteActions)])),
   ...Object.fromEntries(['note', 'open-note'].map(name => [name, rule([
     ...noteActions.filter(a => a.id !== 'detail').map(a => variants(a, { field: 'title' })),
@@ -45,6 +41,7 @@ export const resultMetadata = {
   ] }]])),
   'creator-profile': noActions('返回完整账号资料及汇总字段，不含可选择的作品或用户ID；作品列表应独立调用creator-notes，不将字段行映射为作品操作。'),
   'creator-stats': noActions('返回所选周期的账号指标及趋势；指标不是笔记对象，当前无按指标下钻或修改指标的命令。'),
+  'publish-status': noActions('仅返回指定笔记在近期作品页中的发布状态回执；未找到不代表发布失败，不提供自动重发或删除操作。'),
   'navigate-to-homepage': noActions('仅导航回首页的回执，不返回候选对象；需要推荐列表时调用feed。'),
 };
 
