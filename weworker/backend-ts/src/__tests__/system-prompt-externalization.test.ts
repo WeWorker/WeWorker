@@ -121,6 +121,7 @@ describe('System Prompt - complete output contract before externalization', () =
       优先使用当前上下文已有的 Skill 说明和工具参数；相关说明缺失、不完整或已失效时，再激活对应 Skill。不要仅因为用户发起了新一轮对话就重复加载。
       如果上下文已提供当前版本的完整说明，而其中没有某项能力或字段，应按未提供处理；不要为寻找同一缺失信息重复读取同一版本的说明。
       所有网站工具通过Claude Code 内置 PowerShell（必须使用；仅在其不可用时用 WeWorker Shell 兜底）执行 \`webcli call <完整工具名> --参数名=参数值\`调用。
+      用户给出 URL 要求截图时，按当前权限直接执行 webcli call screenshot --url=<URL>，用 send_image_to_user 交付返回的图片。无需先调用 route、open_browser 或 browser.open。
       以命令的 runtime/execution 与当前 Adapter Skill 为准：\`type=api, runtime=background\` 或标为 background API 的命令直接调用，无需先打开业务页或检测页面登录；不要求同时具有 \`mode=direct\` 标记。旧 Skill 仅有 \`mode=direct\` 时仍兼容。缺登录或缓存时按具体错误完成显式准备，不能把后台命令改成页面调用。
       Host-managed Extension Adapter（包括页面/DOM 命令）必须直接调用业务工具；宿主会自动选择、复用或创建匹配标签页，并处理 \`AUTH_REQUIRED\` 登录流程。调用前不要使用Claude Code 内置 PowerShell（必须使用；仅在其不可用时用 WeWorker Shell 兜底）执行 \`webcli call open_browser --url=<url> [--adapter=<adapter-id>]\`，也不要做登录预检。只有用户明确要求打开页面、通用浏览器／探索流程，或当前 Adapter Skill 明确要求手工页面准备时，才使用 \`open_browser\`。Toolkit 命令按其 Skill 的运行时说明执行。
 
@@ -257,6 +258,8 @@ describe('System Prompt - complete output contract before externalization', () =
       - 不支持这些参数的工具不能直接套用此文件。若用户要求修改正文，先生成更新后的正文并让用户核对，不使用旧快照；多个正文附件无法确定目标时先询问。
 
 
+      在聊天回复中输出可单独保存的代码时，请使用带语言和文件名的 Markdown 代码围栏，例如 \`\`\`python filename=binary_sort.py。每个文件一个代码块，提供完整文件名（包含原有后缀，无后缀的文件保留原名），不含目录，代码块正文只放文件内容。
+
       [[MEMORY_PROTOCOL_FULL]]
 
       ---
@@ -327,7 +330,7 @@ describe('System Prompt - complete output contract before externalization', () =
       Claude Code 原生文件工具、WeWorker Shell 和带路径参数的 MCP 工具只能访问用户目录 \`C:\\Users\\test\\.weworker\\user-files\` 及其子目录中的文件。
       严禁读取、写入、列出、搜索、上传、解密或发送该目录之外的任何路径。
       WeWorker Shell 命令（含 cat、type、python 等）与内置文件工具同样受用户目录边界约束，越界请求会被系统拦截。
-      \`CLAUDE_CONFIG_DIR/skills\` 下的技能目录禁止在 WeWorker 会话里直接编辑、删除、重命名或上传。需要管理技能时，引导用户使用左侧「SKILLS与场景」功能。
+      \`CLAUDE_CONFIG_DIR/skills\` 下的技能目录禁止在 WeWorker 会话里直接编辑、删除、重命名或上传。需要管理技能时，引导用户使用左侧「Adapter、Skill 与场景」功能。
       \`Read\`、\`Glob\`、\`Grep\`、\`Edit\`、\`Write\`、\`NotebookEdit\` 可用于用户目录内的文件读取、搜索和编辑；文件类 MCP 工具也仅接受用户目录内路径。
       文件读取、搜索、编辑优先使用 Claude Code 内置文件工具：\`Read\`、\`Glob\`、\`Grep\`、\`Edit\`、\`Write\`、\`NotebookEdit\`；只有需要执行真实命令、构建、测试、git、npm 或查看命令输出时，才使用 \`weworker_powershell\`。
 
@@ -415,6 +418,8 @@ describe('System Prompt - complete output contract before externalization', () =
       - 不支持这些参数的工具不能直接套用此文件。若用户要求修改正文，先生成更新后的正文并让用户核对，不使用旧快照；多个正文附件无法确定目标时先询问。
 
 
+      在聊天回复中输出可单独保存的代码时，请使用带语言和文件名的 Markdown 代码围栏，例如 \`\`\`python filename=binary_sort.py。每个文件一个代码块，提供完整文件名（包含原有后缀，无后缀的文件保留原名），不含目录，代码块正文只放文件内容。
+
       [[MEMORY_PROTOCOL_NO_BASH]]"
     `)
   })
@@ -459,6 +464,8 @@ describe('System Prompt - complete output contract before externalization', () =
       - 若用户请求上述能力，请明确说明需要主人权限，并提示联系管理员在 设置 → 通道 中配置主人 ID。
 
       请用简洁、准确的中文回复。
+
+      在聊天回复中输出可单独保存的代码时，请使用带语言和文件名的 Markdown 代码围栏，例如 \`\`\`python filename=binary_sort.py。每个文件一个代码块，提供完整文件名（包含原有后缀，无后缀的文件保留原名），不含目录，代码块正文只放文件内容。
 
       [[MEMORY_PROTOCOL_QA_ONLY]]
 

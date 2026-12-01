@@ -79,6 +79,7 @@
     "browser-leases.js",
     "shared-browser-client.js",
     "page-screenshot.js",
+    "url-screenshot.js",
     "site-login.js",
     "site-autologin.js",
     "credential-vault.js",

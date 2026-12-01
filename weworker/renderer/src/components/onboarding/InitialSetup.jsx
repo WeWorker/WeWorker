@@ -1,25 +1,34 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { CheckCircleFilled, KeyOutlined, LoadingOutlined } from '@ant-design/icons'
 import AppDropdownSelect from '../common/AppDropdownSelect.jsx'
-import { isBuiltinProvider, PROVIDERS, useSettingsStore } from '../../store/settings.js'
+import { hasFixedModel, isBuiltinProvider, PROVIDERS, useSettingsStore } from '../../store/settings.js'
 import { isFixedProvider } from '../../utils/model-selection.js'
 import { fetchProviderModels } from '../../api/provider-models.js'
 import './initial-setup.css'
 
-function providerOptions() {
-  return PROVIDERS
+export function providerOptions(providers) {
+  const presets = PROVIDERS
     .filter(provider => !provider.hidden && (isBuiltinProvider(provider.id) || isFixedProvider(provider.id)))
     .map(provider => ({
       value: provider.id,
       label: provider.name,
       description: provider.models?.length ? provider.models.join('、') : '',
     }))
+  const discovered = Object.entries(providers).filter(([, entry]) => entry.external_source_id)
+    .map(([value, entry]) => ({
+      value,
+      label: `${entry.name || entry.external_product || '模型配置'}（本地识别）`,
+      description: entry.model || '未识别到模型名称',
+      disabled: !entry.has_key || !entry.model || !entry.base_url,
+      discovered: true,
+    }))
+  return [...presets, ...discovered]
 }
 
 export default function InitialSetup({ onComplete }) {
   const providers = useSettingsStore(state => state.providers)
   const saveProvider = useSettingsStore(state => state.saveProvider)
-  const options = useMemo(providerOptions, [])
+  const options = useMemo(() => providerOptions(providers), [providers])
   const [provider, setProvider] = useState(() => options.find(option => option.value === 'builtin')?.value || options[0]?.value || '')
   const [apiKey, setApiKey] = useState('')
   const [saving, setSaving] = useState(false)
@@ -28,33 +37,51 @@ export default function InitialSetup({ onComplete }) {
   const [models, setModels] = useState([])
   const [model, setModel] = useState('')
   const [loadingModels, setLoadingModels] = useState(false)
+  const [catalogAttempt, setCatalogAttempt] = useState(0)
+  const [catalogError, setCatalogError] = useState('')
 
+  const selectedOption = options.find(option => option.value === provider)
   const selectedIsBuiltin = isBuiltinProvider(provider)
+  const selectedIsDiscovered = selectedOption?.discovered === true
   const selectedProvider = PROVIDERS.find(item => item.id === provider)
   const hasSavedKey = Boolean(providers[provider]?.has_key)
-  const needsModelCatalog = provider === 'bank_coding'
-  const canContinue = selectedIsBuiltin || (hasSavedKey && (!needsModelCatalog || Boolean(model)))
+  const savedModel = providers[provider]?.model || ''
+  const needsModelCatalog = Boolean(selectedProvider && !selectedIsBuiltin && !hasFixedModel(provider))
+  const modelOptions = selectedIsDiscovered
+    ? [...new Set([savedModel, ...(providers[provider]?.custom_models || [])].filter(Boolean))]
+    : models
+  const selectedModel = modelOptions.includes(model) ? model
+    : modelOptions.includes(savedModel) ? savedModel : modelOptions[0] || ''
+  const showsModelPicker = needsModelCatalog || selectedIsDiscovered
+  const canContinue = Boolean(selectedOption && !selectedOption.disabled && !saving && !loadingModels &&
+    (selectedIsBuiltin || (hasSavedKey && (!showsModelPicker || Boolean(selectedModel)))))
 
   useEffect(() => {
     if (!needsModelCatalog || !hasSavedKey) return
     const controller = new AbortController()
     setLoadingModels(true)
-    fetchProviderModels({ provider }, controller.signal).then(result => {
+    setCatalogError('')
+    setModels([])
+    fetchProviderModels({ provider }, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])).then(result => {
       if (controller.signal.aborted) return
-      setModels(result.models || [])
-      setModel(current => current || providers[provider]?.model || result.models?.[0] || '')
-      if (!result.models?.length) setError('模型列表获取失败，请检查 Key 后重新保存重试')
-    }).catch(failure => {
-      if (!controller.signal.aborted) setError(failure.message || '模型列表获取失败')
+      const available = result.models || []
+      setModels(available.length ? available : savedModel ? [savedModel] : [])
+      if (!available.length) setCatalogError('未获取到模型列表')
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setModels(savedModel ? [savedModel] : [])
+      setCatalogError('模型列表获取失败')
     }).finally(() => { if (!controller.signal.aborted) setLoadingModels(false) })
     return () => controller.abort()
-  }, [provider, hasSavedKey, providers])
+  }, [provider, needsModelCatalog, hasSavedKey, savedModel, catalogAttempt])
 
   const handleProviderChange = value => {
     setProvider(value)
     setApiKey('')
     setModels([])
     setModel('')
+    setLoadingModels(false)
+    setCatalogError('')
     setError('')
   }
 
@@ -70,6 +97,7 @@ export default function InitialSetup({ onComplete }) {
     try {
       await saveProvider(provider, { api_key: key })
       setApiKey('')
+      setCatalogAttempt(attempt => attempt + 1)
     } catch (failure) {
       setError(failure.message || 'API Key 保存失败')
     } finally {
@@ -85,7 +113,7 @@ export default function InitialSetup({ onComplete }) {
     setCompleting(true)
     setError('')
     try {
-      if (needsModelCatalog) await saveProvider(provider, { model })
+      if (showsModelPicker && selectedModel !== savedModel) await saveProvider(provider, { model: selectedModel })
       await onComplete(provider)
     } catch (failure) {
       setError(failure.message || '初始化失败')
@@ -108,13 +136,14 @@ export default function InitialSetup({ onComplete }) {
             value={provider}
             options={options}
             onChange={handleProviderChange}
+            disabled={saving || completing}
             ariaLabel="选择模型配置"
             matchAnchorWidth
             minMenuWidth={320}
           />
         </div>
 
-        {!selectedIsBuiltin && (
+        {!selectedIsBuiltin && !selectedIsDiscovered && (
           <form className="initial-setup__key-form" onSubmit={handleSave}>
             <label htmlFor="initial-api-key">API Key</label>
             <div className="initial-setup__key-row">
@@ -140,11 +169,15 @@ export default function InitialSetup({ onComplete }) {
           </form>
         )}
 
-        {needsModelCatalog && hasSavedKey && (
+        {showsModelPicker && hasSavedKey && (
           <div className="initial-setup__field">
             <label>模型{loadingModels ? '（获取中…）' : ''}</label>
-            <AppDropdownSelect value={model} options={models.map(value => ({ value, label: value }))}
-              onChange={setModel} ariaLabel="选择模型" matchAnchorWidth minMenuWidth={320} />
+            <AppDropdownSelect className="initial-setup__select" value={selectedModel}
+              options={modelOptions.map(value => ({ value, label: value }))}
+              disabled={loadingModels || saving || completing} onChange={setModel} ariaLabel="选择模型" matchAnchorWidth minMenuWidth={320} />
+            {catalogError && <div role="status">
+              {catalogError} <button type="button" disabled={saving || completing} onClick={() => setCatalogAttempt(attempt => attempt + 1)}>重试</button>
+            </div>}
           </div>
         )}
         {error && <div className="initial-setup__error" role="alert">{error}</div>}
