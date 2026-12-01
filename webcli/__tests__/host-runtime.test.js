@@ -5,6 +5,11 @@ import { createHostRuntime } from '../host-runtime.js';
 describe('host Adapter runtime compatibility', () => {
   for (const serialized of [false, true]) {
     const create = serialized ? vm.runInNewContext(`(${createHostRuntime.toString()})`) : createHostRuntime;
+    it(`preserves string identifiers including leading zeros (serialized=${serialized})`, () => {
+      const runtime = create('example.com', 'example.com');
+      const schema = { properties: { id: { type: ['string', 'integer'] } } };
+      expect(runtime.validateArgs({ id: '001' }, schema)).toEqual({ id: '001' });
+    });
     it(`preserves response bodies and default request headers (serialized=${serialized})`, async () => {
       const request = vi.fn().mockResolvedValueOnce({ ok: true, body: '{"value":1}' })
         .mockResolvedValueOnce({ ok: true, headers: { 'Content-Type': 'application/json' }, body: 'false' })

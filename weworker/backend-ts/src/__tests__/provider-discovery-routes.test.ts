@@ -237,6 +237,7 @@ describe('provider discovery API and startup', () => {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText, context)
     await context.bootstrap()
+    expect(server.on).toHaveBeenCalledExactlyOnceWith('error', expect.any(Function))
     expect(order).toEqual([
       'init', ...(enabled === false ? [] : ['detect']),
       'recover', 'history', 'channels', 'listen', 'scheduler', 'adapter-update-check',
