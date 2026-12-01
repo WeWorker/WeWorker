@@ -88,7 +88,7 @@ import { discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProv
 import { automaticWorkshopUpdate, sharedOpenAiWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
 import { buildAnthropicAuthHeaders, isAnthropicAuthType } from './anthropic-auth.js'
 import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
-import { configuredModel } from './provider-config.js'
+import { configuredModel, desktopAccountKey } from './provider-config.js'
 import { DEFAULT_CONTEXT_LIMIT, MODEL_CONTEXT_LIMIT_ERROR, parseModelContextLimit } from './context-window.js'
 import { explorationResetPatch, isAuthorizedModelConfigRequest, resolveWebwrightModelConfig } from './webwright-model-config.js'
 import { assertAllowedWeixinBaseUrl, buildAllowedWeixinBaseUrls } from './channel-egress.js'
@@ -1112,10 +1112,10 @@ function resolveProviderAccess(body: ProviderRequestBody) {
     provider,
     target: body.target,
     weworkerProtocol,
-    ...(weworkerUrl?.trim() ? { weworkerBaseUrl: normalizeLlmUrlInput(weworkerUrl, anthropicFullUrl) } : {}),
+    ...(provider.desktopAccount ? { weworkerBaseUrl: provider.weworker.baseUrl } : weworkerUrl?.trim() ? { weworkerBaseUrl: normalizeLlmUrlInput(weworkerUrl, anthropicFullUrl) } : {}),
     ...(body.target === 'weworker' ? { weworkerFullUrl: anthropicFullUrl } : {}),
-    apiKey,
-    openaiApiKey: sharedWorkshop ? apiKey : body.openai_api_key?.trim() || savedOpenAiApiKey,
+    apiKey: provider.desktopAccount ? desktopAccountKey(apiKey) : apiKey,
+    openaiApiKey: provider.desktopAccount ? desktopAccountKey(body.openai_api_key || savedOpenAiApiKey) : sharedWorkshop ? apiKey : body.openai_api_key?.trim() || savedOpenAiApiKey,
     anthropicBaseUrl: provider.id === 'custom'
       ? anthropicUrl?.trim() ? normalizeLlmUrlInput(anthropicUrl, anthropicFullUrl) : undefined
       : provider.weworker.baseUrl,

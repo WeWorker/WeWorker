@@ -45,6 +45,7 @@ import { DEFAULT_WELCOME_FEATURED_SITE_LIMIT } from '../welcome/welcome-utils.js
 import weworkerLogo from '../../../../asset/logo.png'
 import './settings-theme.css'
 import './settings-secret-input.css'
+import ModelAccountPanel from './ModelAccountPanel.jsx'
 import { API, backendFetch } from '../../api/http.js'
 import { fetchProviderModels } from '../../api/provider-models.js'
 import { getAnthropicUrlHint, getOpenAiUrlHint } from '../../utils/provider-url.js'
@@ -1866,6 +1867,14 @@ function ModelTab() {
   }
 
   const handleAddProvider = async (pid) => {
+    const existingAccount = providerDefinition(pid)?.desktopAccount
+      && visibleProviders.find(provider => provider.providerId === pid)
+    if (existingAccount) {
+      setAddPickerOpen(false)
+      setProviderSearch('')
+      setSelectedProvider(existingAccount.id)
+      return
+    }
     if (isBuiltinProvider(pid) || providerDefinition(pid)?.allowMultiple === false) {
       setAddPickerOpen(false)
       setProviderSearch('')
@@ -1886,7 +1895,7 @@ function ModelTab() {
   }
 
   useEffect(() => {
-    if (!selectedProvider || isBuiltinProvider(selectedProvider)) return
+    if (!selectedProvider || isBuiltinProvider(selectedProvider) || providerDefinition(selectedProvider)?.desktopAccount) return
     void loadModels(selectedProvider)
     if (providerType(selectedProvider) === 'custom' && getForm(selectedProvider).weworker_protocol === 'anthropic_messages') {
       void loadModels(selectedProvider, false, 'webwright')
@@ -1930,13 +1939,7 @@ function ModelTab() {
       }
     }
     try {
-      const noticeId = showNotification('正在检查模型连通性…', { type: 'loading', duration: 0 })
-      const checks = await handleTest(pid, { forSave: true }).catch(() => null)
-      useNotificationsStore.getState().dismiss(noticeId)
-      if (!checks || checks.some(check => check.ok !== true)) {
-        const confirmed = await showConfirm('有接口未通过或未完成连通性检查，切换后相关功能可能无法使用。是否仍要保存并切换到此模型？', '连通性检查未通过')
-        if (!confirmed) return
-      }
+      if (!await confirmModelSave(pid)) return
       await withModelSettingsNotice(() => saveProvider(pid, updates, { activate: true }), {
         pending: '正在保存模型…', success: '配置已保存并激活', failure: '保存失败',
       })
@@ -1989,8 +1992,12 @@ function ModelTab() {
     }
   }
 
-  const renderProbeChecklist = (pid) => {
-    const checks = probeChecks[pid]
+  const probeCheckKey = (pid, model = providers[pid]?.model) => providerDefinition(pid)?.desktopAccount
+    ? JSON.stringify([pid, model || ''])
+    : pid
+
+  const renderProbeChecklist = (pid, model) => {
+    const checks = probeChecks[probeCheckKey(pid, model)]
     if (!checks?.length) return null
     const expanded = probeExpanded[pid] === true
     const logsVisible = probeLogsVisible[pid] === true
@@ -2067,7 +2074,16 @@ function ModelTab() {
     )
   }
 
-  const handleTest = async (pid, { forSave = false } = {}) => {
+  const confirmModelSave = async (pid, draft = {}) => {
+    const noticeId = showNotification('正在检查模型连通性…', { type: 'loading', duration: 0 })
+    const checks = await handleTest(pid, { ...draft, forSave: true }).catch(() => null)
+    useNotificationsStore.getState().dismiss(noticeId)
+    if (checks && checks.every(check => check.ok === true)) return true
+    return showConfirm('有接口未通过或未完成连通性检查，切换后相关功能可能无法使用。是否仍要保存并切换到此模型？', '连通性检查未通过')
+  }
+
+  const handleTest = async (pid, { forSave = false, ...draft } = {}) => {
+    const checkKey = probeCheckKey(pid, draft.model ?? getForm(pid).model)
     if (!forSave && (saving === pid || testingProviders.current.has(pid))) return
     testingProviders.current.add(pid)
     const requestId = (probeRequestIds.current[pid] || 0) + 1
@@ -2077,12 +2093,12 @@ function ModelTab() {
     setProbeExpanded((current) => ({ ...current, [pid]: true }))
     try {
       const provider = providerDefinition(pid)
-      const requestBody = providerRequestBody(pid)
+      const requestBody = { ...providerRequestBody(pid), ...draft }
       const updateCheck = (target, update) => {
         if (probeRequestIds.current[pid] !== requestId) return
         setProbeChecks(current => ({
           ...current,
-          [pid]: (current[pid] || []).map(check => check.target === target ? update(check) : check),
+          [checkKey]: (current[checkKey] || []).map(check => check.target === target ? update(check) : check),
         }))
       }
       const probe = async ({ target, timing }) => {
@@ -2115,17 +2131,18 @@ function ModelTab() {
         }
       }
       const form = getForm(pid)
+      const protocol = provider?.desktopAccount ? provider.weworker.protocol : form.weworker_protocol
       const targets = buildProviderProbeTargets(providerType(pid), form.openai_base_url, form.weworker_protocol)
       const checks = targets.map((target) => ({
         target,
         label: target === 'weworker'
-          ? `WeWorker 对话接口（${getForm(pid).weworker_protocol === 'openai_responses' ? 'OpenAI Responses API' : getForm(pid).weworker_protocol === 'openai_chat_completions' ? 'OpenAI Chat Completions' : 'Anthropic Messages'}）`
+          ? `WeWorker 对话接口（${protocol === 'openai_responses' ? 'OpenAI Responses API' : protocol === 'openai_chat_completions' ? 'OpenAI Chat Completions' : 'Anthropic Messages'}）`
           : 'Adapter工坊·探索接口（OpenAI）',
         status: 'running',
         message: '',
         timing: { timeout: readProbeTimeout(target), started: performance.now(), retryCount: 0 },
       }))
-      setProbeChecks((current) => ({ ...current, [pid]: checks }))
+      setProbeChecks((current) => ({ ...current, [checkKey]: checks }))
       const results = await Promise.all(checks.map(async check => {
         const result = await probe(check)
         const finished = performance.now()
@@ -2150,7 +2167,7 @@ function ModelTab() {
         })
         setProbeChecks((current) => ({
           ...current,
-          [pid]: [...(current[pid] || []), { target: 'webwright', label: 'Adapter工坊·探索接口（OpenAI）', status: 'skipped', message: '未配置地址，跳过检查' }],
+          [checkKey]: [...(current[checkKey] || []), { target: 'webwright', label: 'Adapter工坊·探索接口（OpenAI）', status: 'skipped', message: '未配置地址，跳过检查' }],
         }))
       }
       if (probeRequestIds.current[pid] !== requestId) return
@@ -2213,7 +2230,7 @@ function ModelTab() {
               const stored = providers[provider.id] ?? {}
               const isSelected = selectedProvider === provider.id
               const isActive = activeProvider === provider.id
-              const checks = probeChecks[provider.id] || []
+              const checks = probeChecks[probeCheckKey(provider.id, stored.model)] || []
               const connectivityPassed = checks.length > 0 && checks.every((check) => check.status === 'success')
               const connectivityFailed = checks.some((check) => check.status === 'failure')
               const providerColor = templateId === 'custom' ? 'var(--provider-custom)' : provider.color
@@ -2301,6 +2318,14 @@ function ModelTab() {
         {visibleProviders.filter((provider) => provider.id === selectedProvider).map((p) => {
           const isActive = singleProvider || activeProvider === p.id
           const stored = providers[p.id] ?? {}
+          if (p.desktopAccount) return <ModelAccountPanel key={p.id} stored={stored} active={isActive}
+            testing={Boolean(testing[p.id])} renderChecklist={model => renderProbeChecklist(p.id, model)}
+            onTest={draft => handleTest(p.id, draft)}
+            onSave={async updates => {
+              if (!await confirmModelSave(p.id, updates)) return false
+              await saveProvider(p.id, updates, { activate: true })
+              return true
+            }} />
           const f = getForm(p.id)
           const templateId = p.providerId || p.id
           const catalog = catalogs[catalogKey(p.id)]
