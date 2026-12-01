@@ -1,4 +1,3 @@
-import { runModelSaveChecks } from '../../utils/model-save-checks.js'
 import { withModelSettingsNotice } from '../../utils/model-settings-notice.js'
 import ModelConfigurationName from './ModelConfigurationName.jsx'
 import AppSwitch from '../common/AppSwitch.jsx'
@@ -1940,13 +1939,7 @@ function ModelTab() {
       }
     }
     try {
-      const noticeId = showNotification('正在检查模型连通性…', { type: 'loading', duration: 0 })
-      const checks = await handleTest(pid, { forSave: true }).catch(() => null)
-      useNotificationsStore.getState().dismiss(noticeId)
-      if (!checks || checks.some(check => check.ok !== true)) {
-        const confirmed = await showConfirm('有接口未通过或未完成连通性检查，切换后相关功能可能无法使用。是否仍要保存并切换到此模型？', '连通性检查未通过')
-        if (!confirmed) return
-      }
+      if (!await confirmModelSave(pid)) return
       await withModelSettingsNotice(() => saveProvider(pid, updates, { activate: true }), {
         pending: '正在保存模型…', success: '配置已保存并激活', failure: '保存失败',
       })
@@ -2081,30 +2074,12 @@ function ModelTab() {
     )
   }
 
-  const runCheckedAction = async (pid, action, model) => {
-    const checkKey = probeCheckKey(pid, model)
-    if (testingProviders.current.has(pid)) throw new Error('模型正在检测，请稍候')
-    testingProviders.current.add(pid)
-    const requestId = (probeRequestIds.current[pid] || 0) + 1
-    probeRequestIds.current[pid] = requestId
-    setTesting(current => ({ ...current, [pid]: true }))
-    setProbeExpanded(current => ({ ...current, [pid]: true }))
-    setProbeResults(current => ({ ...current, [pid]: null }))
-    const protocol = providerType(pid) === 'custom' ? getForm(pid).weworker_protocol : providerDefinition(pid)?.weworker?.protocol
-    const checks = [
-      { target: 'weworker', label: 'WeWorker 对话接口（' + (protocol === 'openai_responses' ? 'OpenAI Responses API' : protocol === 'openai_chat_completions' ? 'OpenAI Chat Completions' : 'Anthropic Messages') + '）' },
-      { target: 'webwright', label: 'Adapter工坊·探索接口（OpenAI）' },
-    ]
-    try {
-      return await runModelSaveChecks(action, checks, next => {
-        if (probeRequestIds.current[pid] === requestId) setProbeChecks(current => ({ ...current, [checkKey]: next }))
-      })
-    } finally {
-      if (probeRequestIds.current[pid] === requestId) {
-        testingProviders.current.delete(pid)
-        setTesting(current => ({ ...current, [pid]: false }))
-      }
-    }
+  const confirmModelSave = async (pid, draft = {}) => {
+    const noticeId = showNotification('正在检查模型连通性…', { type: 'loading', duration: 0 })
+    const checks = await handleTest(pid, { ...draft, forSave: true }).catch(() => null)
+    useNotificationsStore.getState().dismiss(noticeId)
+    if (checks && checks.every(check => check.ok === true)) return true
+    return showConfirm('有接口未通过或未完成连通性检查，切换后相关功能可能无法使用。是否仍要保存并切换到此模型？', '连通性检查未通过')
   }
 
   const handleTest = async (pid, { forSave = false, ...draft } = {}) => {
@@ -2346,7 +2321,11 @@ function ModelTab() {
           if (p.desktopAccount) return <ModelAccountPanel key={p.id} stored={stored} active={isActive}
             testing={Boolean(testing[p.id])} renderChecklist={model => renderProbeChecklist(p.id, model)}
             onTest={draft => handleTest(p.id, draft)}
-            onSave={updates => runCheckedAction(p.id, () => saveProvider(p.id, updates, { activate: true }), updates.model)} />
+            onSave={async updates => {
+              if (!await confirmModelSave(p.id, updates)) return false
+              await saveProvider(p.id, updates, { activate: true })
+              return true
+            }} />
           const f = getForm(p.id)
           const templateId = p.providerId || p.id
           const catalog = catalogs[catalogKey(p.id)]

@@ -1,5 +1,7 @@
 # WeWorker Roadmap
 
+- 2026-12-01：桌面账号供应商通过通用入口接入模型设置，按配置和模型保存探测结果；组装环境已验证保存前双接口探测、本地激活及 Renderer 构建。
+
 - 2026-11-27：在 dev-1.2.2 上接入 URL 截图、完全权限下直接回图和桌面全窗口图片预览。企微手机收图与锁屏截图仍待验收。
 
 - 2026-11-24：桌面端「Adapter」栏目下用「Adapter 管理 / AdapterHub」子标签切换，不再单列顶级标签，也不在页面内重复显示同名大标题；顶栏为「Adapter、Skills、场景」。Adapter 检测、更新与启停统一使用顶部浮动提示。Hub 前端调用 `GET /adapter-hub` 与 `POST /adapter-hub/:id/install`，待 Backend 接入。修正 Skill 卡片启用开关脱离卡片的问题。渲染聚焦 10 项、Backend 24 项、WebCLI 48 项、AdapterHub 23 项及生产构建通过。
