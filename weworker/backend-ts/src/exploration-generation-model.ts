@@ -1,7 +1,7 @@
 import type { Settings } from './config.js'
 import { explorationProviderId, parseConversationModel, type ConversationModel } from './conversation-models.js'
 import { explorationConversationSettings } from './exploration-model-settings.js'
-import { defaultWebwrightModelSelection, resolveWebwrightModelConfig } from './webwright-model-config.js'
+import { defaultWebwrightModelSelection, resolveWebwrightUpstreamConfig } from './webwright-model-config.js'
 
 export type WorkshopModelReference = Pick<ConversationModel, 'provider' | 'model' | 'selection_revision'>
 
@@ -17,9 +17,9 @@ export function workshopModelReference(input: unknown): WorkshopModelReference {
 
 function workshopConfig(settings: Settings, reference?: WorkshopModelReference) {
   try {
-    return resolveWebwrightModelConfig(settings, reference)
+    return resolveWebwrightUpstreamConfig(settings, reference)
   } catch {
-    throw new Error('Adapter 工坊模型不可用，请在设置 → 模型中检查对应的 OpenAI 接口配置')
+    throw new Error('Adapter 工坊模型不可用，请在设置 → 模型中检查对应的模型配置')
   }
 }
 
@@ -49,7 +49,7 @@ export function resolveGenerationModelSettings(settings: Settings, reference?: W
     context_limit: config.context_limit,
     compaction_ratio: config.compaction_ratio,
     compaction_max_attempts: config.compaction_max_attempts,
-    exploration_thinking_effort: config.thinking_effort === 'xhigh' || config.thinking_effort === 'max' ? 'high' : config.thinking_effort,
+    exploration_thinking_effort: config.thinking_effort,
   } satisfies Settings & { [generationRuntime]: true }
   return runtime
 }

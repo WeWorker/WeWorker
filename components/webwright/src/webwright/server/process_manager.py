@@ -230,6 +230,7 @@ class ProcessManager:
                 f"model.model_name={active.model}",
                 f"model.anthropic_endpoint={active.request_endpoint}",
                 f"model.anthropic_auth_type={active.auth_type}",
+                f"model.structured_output={active.structured_output}",
             ])
             env_extra = {"ANTHROPIC_API_KEY": active.api_key}
         elif active.model_class == "zhipu":
@@ -271,7 +272,14 @@ class ProcessManager:
             )
             raise InvalidStateError("请先在 WeWorker 中配置可用于网站探索的模型。") from exc
         if active.model_class == "anthropic":
-            model = {"model_class": "anthropic", "model_name": active.model, "anthropic_endpoint": active.request_endpoint, "anthropic_auth_type": active.auth_type, "request_timeout_seconds": DEVELOPER_REQUEST_TIMEOUT_S}
+            model = {
+                "model_class": "anthropic",
+                "model_name": active.model,
+                "anthropic_endpoint": active.request_endpoint,
+                "anthropic_auth_type": active.auth_type,
+                "structured_output": active.structured_output,
+                "request_timeout_seconds": DEVELOPER_REQUEST_TIMEOUT_S,
+            }
             env_extra = {"ANTHROPIC_API_KEY": active.api_key}
         elif active.model_class == "zhipu":
             model = {"model_class": "zhipu", "model_name": active.model, "zhipu_endpoint": active.request_endpoint, "request_timeout_seconds": DEVELOPER_REQUEST_TIMEOUT_S}

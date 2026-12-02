@@ -499,7 +499,6 @@ function BrowserTab() {
 
 const MODEL_PROBE_TARGETS = [
   ['weworker', 'WeWorker 对话接口超时（秒）'],
-  ['webwright', 'Adapter 工坊探索接口超时（秒）'],
 ]
 
 function readProbeTimeout(target) {
@@ -2135,9 +2134,7 @@ function ModelTab() {
       const targets = buildProviderProbeTargets(providerType(pid), form.openai_base_url, form.weworker_protocol)
       const checks = targets.map((target) => ({
         target,
-        label: target === 'weworker'
-          ? `WeWorker 对话接口（${protocol === 'openai_responses' ? 'OpenAI Responses API' : protocol === 'openai_chat_completions' ? 'OpenAI Chat Completions' : 'Anthropic Messages'}）`
-          : 'Adapter工坊·探索接口（OpenAI）',
+        label: `WeWorker 模型接口（${protocol === 'openai_responses' ? 'OpenAI Responses API' : protocol === 'openai_chat_completions' ? 'OpenAI Chat Completions' : 'Anthropic Messages'}）`,
         status: 'running',
         message: '',
         timing: { timeout: readProbeTimeout(target), started: performance.now(), retryCount: 0 },
@@ -2158,18 +2155,6 @@ function ModelTab() {
         }))
         return result
       }))
-      if (probeRequestIds.current[pid] !== requestId) return
-      if (providerType(pid) === 'custom' && !targets.includes('webwright')) {
-        results.push({
-          ok: null,
-          protocol: 'openai_chat_completions',
-          message: '未配置，仅影响Adapter工坊的网站探索',
-        })
-        setProbeChecks((current) => ({
-          ...current,
-          [checkKey]: [...(current[checkKey] || []), { target: 'webwright', label: 'Adapter工坊·探索接口（OpenAI）', status: 'skipped', message: '未配置地址，跳过检查' }],
-        }))
-      }
       if (probeRequestIds.current[pid] !== requestId) return
       setProbeResults((current) => ({ ...current, [pid]: buildProbeResultRows(results) }))
       return results
@@ -2601,64 +2586,6 @@ function ModelTab() {
                       {contextLimitField}
                       </div>
                     </section>
-                  )}
-
-                  {templateId === 'custom' && f.weworker_protocol === 'anthropic_messages' && (
-                    <>
-                      {(() => {
-                        const advancedExpanded = advancedProviders[p.id] ?? false
-                        return (
-                          <div className="settings-field">
-                            <button
-                              type="button"
-                              className="settings-btn settings-btn-secondary"
-                              onClick={() => setAdvancedProviders((current) => ({ ...current, [p.id]: !advancedExpanded }))}
-                              aria-expanded={advancedExpanded}
-                            >
-                              <span>{advancedExpanded ? '收起高级配置' : '高级配置'}</span>
-                              <span className="settings-advanced-toggle__icon" aria-hidden="true">
-                                {advancedExpanded ? <UpOutlined /> : <DownOutlined />}
-                              </span>
-                            </button>
-                            {advancedExpanded && (
-                              <section className="settings-interface-section settings-interface-section--advanced" aria-label="Adapter工坊·探索接口（OpenAI）">
-                                <div className="settings-interface-section__title">Adapter工坊·探索接口（OpenAI）</div>
-                                <div className="model-settings-grid">
-                                <Field label="接口地址" hint={getOpenAiUrlHint(f.openai_base_url_is_full)}>
-                                  <label className="settings-url-mode">
-                                    <AppSwitch checked={f.openai_base_url_is_full} onChange={(e) => setFormField(p.id, 'openai_base_url_is_full', e.target.checked)} />
-                                    使用完整 URL
-                                  </label>
-                                  <input aria-label="OpenAI 接口地址" className="settings-input" value={f.openai_base_url} onChange={(e) => setFormField(p.id, 'openai_base_url', e.target.value)} onBlur={() => { if (f.openai_base_url) void loadModels(p.id, false, 'webwright') }} placeholder={f.openai_base_url_is_full ? 'https://gateway.example/custom/completions' : 'https://gateway.example/openai/v1'} />
-                                </Field>
-                                <Field label="API Key" hint={(stored.has_openai_key || stored.openai_has_key) ? '已设置（留空保持不变）' : '未设置'}>
-                                  <SecretInput value={f.openai_api_key} provider={p.id} target="webwright" hasSavedKey={stored.has_openai_key || stored.openai_has_key} onChange={(e) => setFormField(p.id, 'openai_api_key', e.target.value)} onBlur={() => { if (f.openai_api_key) void loadModels(p.id, false, 'webwright') }} placeholder={(stored.has_openai_key || stored.openai_has_key) ? '••••••••••••' : 'sk-...'} ariaLabel="网站探索agent API Key" />
-                                </Field>
-                                <Field label="模型" hint={openAiCatalogStatus.hint} hintError={openAiCatalogStatus.failed || Boolean(openAiCatalogStatus.detail)} errorDetail={openAiCatalogStatus.detail}>
-                                  <div className="settings-model-input-row">
-                                    <AppDropdownSelect
-                                      value={f.openai_model}
-                                      options={openAiModelOptions}
-                                      disabled={hasFixedModel(templateId)}
-                                      onChange={(value) => setFormField(p.id, 'openai_model', value)}
-                                      ariaLabel="Adapter工坊探索模型"
-                                      minMenuWidth={280}
-                                      matchAnchorWidth
-                                      className="settings-model-dropdown"
-                                    />
-                                    <button data-app-button="action" type="button" onClick={() => loadModels(p.id, true, 'webwright')} disabled={hasFixedModel(templateId) || loadingOpenAiModels || Boolean(openAiCatalogIssue)} className="settings-btn settings-btn-secondary">
-                                      {loadingOpenAiModels ? '获取中…' : '刷新模型'}
-                                    </button>
-                                  </div>
-                                </Field>
-                                {catalogAddressFields(true)}
-                                </div>
-                              </section>
-                            )}
-                          </div>
-                        )
-                      })()}
-                    </>
                   )}
 
                   {renderProbeChecklist(p.id)}

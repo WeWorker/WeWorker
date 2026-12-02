@@ -104,10 +104,17 @@ describe('user-configured coding provider', () => {
     expect(JSON.parse(String(init?.body)).model).toBe('fixture-selected-model')
   })
 
-  it('rejects exploration when a managed provider offers no OpenAI interface', () => {
+  it('allows exploration directly through the managed provider primary Anthropic interface', () => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value)
     const runtime = resolveBankCodingSettings(saved, PROVIDERS, env)
-    expect(() => resolveWebwrightModelConfig(runtime)).toThrow(/OpenAI/)
+    expect(resolveWebwrightModelConfig(runtime)).toMatchObject({
+      provider_id: 'bank_coding',
+      protocol: 'anthropic_messages',
+      model_class: 'anthropic',
+      base_url: 'https://example.com/public',
+      model: 'fixture-selected-model',
+      api_key: 'fixture-user-key',
+    })
   })
 })
 

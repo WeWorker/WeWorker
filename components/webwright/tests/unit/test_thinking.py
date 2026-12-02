@@ -34,6 +34,13 @@ def test_glm_required_thinking_is_never_disabled():
     assert model._build_payload([])["thinking"] == {"type": "enabled"}
 
 
+def test_anthropic_off_omits_thinking_field():
+    model = AnthropicModel(anthropic_api_key="placeholder-key", model_name="glm-5.2", thinking_effort="off")
+    payload = model._build_payload([])
+    assert "thinking" not in payload
+    assert "output_config" not in payload
+
+
 def test_anthropic_summary_keeps_effort_without_json_schema():
     model = AnthropicModel(anthropic_api_key="placeholder-key", model_name="claude-sonnet-4-6", thinking_effort="high")
     payload = model._build_text_payload([])

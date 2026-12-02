@@ -56,6 +56,7 @@ def test_title_request_uses_current_protocol_without_tools(monkeypatch, protocol
                 assert request.get_header("Authorization") == "Bearer placeholder-key"
                 assert request.get_header("X-api-key") is None
             assert body["system"]
+            assert body["stream"] is False
             response = {"content": [{"type": "thinking", "thinking": "ignore"}, {"type": "text", "text": "“文档搜索与导航探索”。"}]}
         elif protocol == "openai_responses":
             assert request.get_header("Authorization") == "Bearer placeholder-key"

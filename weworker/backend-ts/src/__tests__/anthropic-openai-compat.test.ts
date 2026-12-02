@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { EventEmitter } from 'node:events'
+import type http from 'node:http'
 import type { Settings } from '../config.js'
 import { prepareModelRuntime } from '../anthropic-endpoint-relay.js'
 import {
   anthropicRequestToOpenAi,
   anthropicRequestToOpenAiResponses,
+  createOpenAiRelayRegistry,
   createOpenAiResponsesAnthropicEventTranslator,
   openOpenAiChatRelay,
   openAiResponsesResponseToAnthropic,
@@ -299,5 +302,100 @@ describe('Anthropic to OpenAI Responses compatibility', () => {
       expect(body).toContain('"text":"ok"')
       expect(body).toContain('"stop_reason":"end_turn"')
     } finally { await relay.close() }
+  })
+
+  it('maps jsonMode and thinking effort for both OpenAI Chat Completions and Responses', () => {
+    expect(anthropicRequestToOpenAi({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+      messages: [{ role: 'user', content: 'next' }],
+    }, { jsonMode: true })).toMatchObject({
+      stream: false,
+      response_format: { type: 'json_object' },
+      reasoning_effort: 'high',
+    })
+    expect(anthropicRequestToOpenAi({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      thinking: { type: 'enabled', budget_tokens: 1024 },
+      messages: [{ role: 'user', content: 'next' }],
+    })).toMatchObject({
+      stream: false,
+      reasoning_effort: 'low',
+    })
+    expect(anthropicRequestToOpenAi({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      messages: [{ role: 'user', content: 'next' }],
+    })).not.toHaveProperty('reasoning_effort')
+    expect(anthropicRequestToOpenAiResponses({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      thinking: { type: 'enabled', budget_tokens: 4096 },
+      messages: [{ role: 'user', content: 'next' }],
+    }, { jsonMode: true })).toMatchObject({
+      stream: false,
+      text: { format: { type: 'json_object' } },
+      reasoning: { effort: 'medium' },
+    })
+    // When Anthropic tools are present, do not attach conflicting json_object format.
+    const withToolsChat = anthropicRequestToOpenAi({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      tools: [{ name: 'playwright_step', input_schema: { type: 'object', properties: {} } }],
+      tool_choice: { type: 'auto' },
+      messages: [{ role: 'user', content: 'next' }],
+    }, { jsonMode: true })
+    expect(withToolsChat.tools).toHaveLength(1)
+    expect(withToolsChat.tool_choice).toBe('auto')
+    expect(withToolsChat).not.toHaveProperty('response_format')
+    const withToolsResp = anthropicRequestToOpenAiResponses({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      tools: [{ name: 'playwright_step', input_schema: { type: 'object', properties: {} } }],
+      tool_choice: { type: 'auto' },
+      messages: [{ role: 'user', content: 'next' }],
+    }, { jsonMode: true })
+    expect(withToolsResp.tools).toHaveLength(1)
+    expect(withToolsResp.tool_choice).toBe('auto')
+    expect(withToolsResp).not.toHaveProperty('text')
+  })
+
+  it('reuses registered workshop relay routes and translates X-WeWorker-Json-Mode without forwarding the internal header', async () => {
+    let forwarded: { url: string; headers: Headers; body: Record<string, unknown> } | undefined
+    const registry = createOpenAiRelayRegistry(async (url, init) => {
+      forwarded = { url: String(url), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) }
+      return Response.json({
+        id: 'chatcmpl-workshop', model: 'fixture-model',
+        choices: [{ message: { content: '{"thought":"ok","python_code":"","done":true,"final_response":"done","user_intervention":null}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 8 },
+      })
+    })
+    const routeA = registry.register({ baseUrl: 'https://gateway.example/v1', protocol: 'openai_chat_completions', options: { model: 'fixture-model' } })
+    const routeB = registry.register({ baseUrl: 'https://gateway.example/v1', protocol: 'openai_chat_completions', options: { model: 'fixture-model' } })
+    expect(routeA).toBe(routeB)
+
+    const req = Object.assign(new EventEmitter(), {
+      headers: { authorization: 'Bearer fixture-key', 'x-weworker-json-mode': 'object' },
+      body: { model: 'fixture-model', max_tokens: 200, stream: false, messages: [{ role: 'user', content: 'step' }] },
+    }) as unknown as http.IncomingMessage & { body?: unknown }
+    let statusCode = 0
+    let payload = ''
+    const done = new Promise<void>(resolve => {
+      const res = Object.assign(new EventEmitter(), {
+        headersSent: false,
+        writableEnded: false,
+        writeHead(code: number) { statusCode = code; this.headersSent = true; return this },
+        end(chunk?: string) { if (chunk) payload += chunk; this.writableEnded = true; resolve(); return this },
+      }) as unknown as http.ServerResponse
+      expect(registry.handle(routeA, req, res)).toBe(true)
+      expect(registry.handle('00000000000000000000000000000000', req, res)).toBe(false)
+    })
+    await done
+    expect(statusCode).toBe(200)
+    expect(forwarded?.url).toBe('https://gateway.example/v1/chat/completions')
+    expect(forwarded?.headers.get('authorization')).toBe('Bearer fixture-key')
+    expect(forwarded?.headers.has('x-weworker-json-mode')).toBe(false)
+    expect(forwarded?.body).toMatchObject({ stream: false, response_format: { type: 'json_object' } })
+    expect(JSON.parse(payload)).toMatchObject({
+      type: 'message', role: 'assistant', stop_reason: 'end_turn',
+      content: [{ type: 'text', text: '{"thought":"ok","python_code":"","done":true,"final_response":"done","user_intervention":null}' }],
+    })
+    registry.close()
   })
 })

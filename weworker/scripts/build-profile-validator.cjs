@@ -62,7 +62,7 @@ function validateBuildProfile(obj) {
           errors.push(`"providers[${i}].encryptedApiKey" requires a managed provider and AES-256-GCM iv.tag.ciphertext`);
         }
       }
-      for (const gateway of [p.weworker, p.webwright]) {
+      for (const gateway of [p.weworker, p.webwright, p.modelsBaseUrl ? { baseUrl: p.modelsBaseUrl } : null]) {
         if (!gateway || typeof gateway.baseUrl !== 'string' || !gateway.baseUrl) continue;
         try {
           const url = new URL(gateway.baseUrl);
@@ -77,13 +77,15 @@ function validateBuildProfile(obj) {
       // defaultModel 允许留空：表示该供应商不在构建期内置模型，模型列表只来自模型列表接口或用户手填。
       if (Array.isArray(p.models) && p.defaultModel && !p.models.includes(p.defaultModel)) errors.push(`"providers[${i}].defaultModel" must exist in models or be empty`);
       if (!p.weworker || !['anthropic_messages', 'openai_chat_completions', 'openai_responses'].includes(p.weworker.protocol) || typeof p.weworker.baseUrl !== 'string') errors.push(`"providers[${i}].weworker" must define a supported protocol and baseUrl`);
-      if (!p.webwright || !['anthropic_messages', 'openai_chat_completions'].includes(p.webwright.protocol) || typeof p.webwright.baseUrl !== 'string') errors.push(`"providers[${i}].webwright" must define a supported protocol and baseUrl`);
-      if (p.webwright && !['anthropic', 'zhipu', 'openai_chat'].includes(p.webwright.modelClass)) errors.push(`"providers[${i}].webwright.modelClass" is invalid`);
-      if (p.webwright && !['anthropic_json_schema', 'openai_json_object'].includes(p.webwright.structuredOutput)) errors.push(`"providers[${i}].webwright.structuredOutput" is invalid`);
-      if (p.webwright?.protocol === 'anthropic_messages' && p.webwright.modelClass !== 'anthropic') errors.push(`"providers[${i}].webwright.modelClass" must be anthropic`);
-      if (p.webwright?.protocol === 'openai_chat_completions' && !['zhipu', 'openai_chat'].includes(p.webwright.modelClass)) errors.push(`"providers[${i}].webwright.modelClass" must be zhipu or openai_chat`);
-      if (p.webwright?.protocol === 'anthropic_messages' && p.webwright.structuredOutput !== 'anthropic_json_schema') errors.push(`"providers[${i}].webwright.structuredOutput" must be anthropic_json_schema`);
-      if (p.webwright?.protocol === 'openai_chat_completions' && p.webwright.structuredOutput !== 'openai_json_object') errors.push(`"providers[${i}].webwright.structuredOutput" must be openai_json_object`);
+      if (p.webwright !== undefined) {
+        if (!p.webwright || !['anthropic_messages', 'openai_chat_completions'].includes(p.webwright.protocol) || typeof p.webwright.baseUrl !== 'string') errors.push(`"providers[${i}].webwright" must define a supported protocol and baseUrl`);
+        if (p.webwright && !['anthropic', 'zhipu', 'openai_chat'].includes(p.webwright.modelClass)) errors.push(`"providers[${i}].webwright.modelClass" is invalid`);
+        if (p.webwright && !['anthropic_tool', 'anthropic_json_prompt', 'anthropic_json_schema', 'openai_json_object'].includes(p.webwright.structuredOutput)) errors.push(`"providers[${i}].webwright.structuredOutput" is invalid`);
+        if (p.webwright?.protocol === 'anthropic_messages' && p.webwright.modelClass !== 'anthropic') errors.push(`"providers[${i}].webwright.modelClass" must be anthropic`);
+        if (p.webwright?.protocol === 'openai_chat_completions' && !['zhipu', 'openai_chat'].includes(p.webwright.modelClass)) errors.push(`"providers[${i}].webwright.modelClass" must be zhipu or openai_chat`);
+        if (p.webwright?.protocol === 'anthropic_messages' && !['anthropic_tool', 'anthropic_json_prompt', 'anthropic_json_schema'].includes(p.webwright.structuredOutput)) errors.push(`"providers[${i}].webwright.structuredOutput" must be anthropic_tool, anthropic_json_prompt or anthropic_json_schema`);
+        if (p.webwright?.protocol === 'openai_chat_completions' && p.webwright.structuredOutput !== 'openai_json_object') errors.push(`"providers[${i}].webwright.structuredOutput" must be openai_json_object`);
+      }
     }
   }
 

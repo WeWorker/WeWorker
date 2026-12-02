@@ -5,6 +5,7 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -140,11 +141,30 @@ def _extract_first_json_object(raw: str) -> str | None:
     return None
 
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n(.*?)\n```\s*$", re.IGNORECASE | re.DOTALL)
+
+
+def _strip_json_wrappers(raw: str) -> str:
+    cleaned = _THINK_BLOCK_RE.sub("", raw).strip()
+    fenced = _CODE_FENCE_RE.match(cleaned)
+    if fenced:
+        return fenced.group(1).strip()
+    return cleaned
+
+
 def parse_json_output(raw: str, *, action_field: str = "bash_command") -> dict[str, Any]:
+    cleaned = _strip_json_wrappers(raw)
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(cleaned)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"Unable to parse JSON output: {exc}") from exc
+        extracted = _extract_first_json_object(cleaned)
+        if extracted is None:
+            raise ValueError(f"Unable to parse JSON output: {exc}") from exc
+        try:
+            parsed = json.loads(extracted)
+        except json.JSONDecodeError as inner_exc:
+            raise ValueError(f"Unable to parse JSON output: {inner_exc}") from inner_exc
     if not isinstance(parsed, dict):
         raise ValueError("Model output was JSON but not a JSON object.")
     required = {"thought", action_field, "done", "final_response"}
@@ -310,6 +330,9 @@ class BaseModel:
 
     def _request_headers(self) -> dict[str, str]:
         raise NotImplementedError
+
+    def _json_mode_headers(self) -> dict[str, str]:
+        return {}
 
     def _post_url(self) -> str:
         raise NotImplementedError
@@ -556,8 +579,15 @@ class BaseModel:
             ),
         ]
 
-    async def _post_with_retries(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post_with_retries(
+        self,
+        payload: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         headers = self._request_headers()
+        if extra_headers:
+            headers = {**headers, **extra_headers}
         url = self._post_url()
         for attempt in range(max(self._MAX_RATE_LIMIT_RETRIES, self._MAX_TRANSIENT_RETRIES) + 1):
             started_at = time.monotonic()
@@ -706,7 +736,12 @@ class BaseModel:
             for key, value in request_metrics.items():
                 self._cumulative_request_metrics[key] += value
 
-            response_payload = await self._post_with_retries(payload)
+            extra_headers = self._json_mode_headers()
+            response_payload = (
+                await self._post_with_retries(payload, extra_headers=extra_headers)
+                if extra_headers
+                else await self._post_with_retries(payload)
+            )
 
             usage_metrics = self._usage_metrics_from_payload(response_payload)
             self._last_usage_metrics = dict(usage_metrics)
@@ -714,14 +749,29 @@ class BaseModel:
                 self._cumulative_usage_metrics[key] += value
 
             raw_text = self._extract_text(response_payload)
+            finish_reason = str(self._response_diagnostics(response_payload).get("finish_reason") or "")
             try:
                 parsed = parse_json_output(raw_text, action_field=self.config.action_field)
                 break
             except ValueError as exc:
-                last_error = exc
+                if finish_reason in {"max_tokens", "length"}:
+                    last_error = ValueError(f"{exc} (truncated by {finish_reason})")
+                else:
+                    last_error = exc
+                append_process_log(
+                    self.config.process_log_path,
+                    source="model",
+                    event="json_parse_failed",
+                    model_class=self._LOG_SOURCE,
+                    model_name=self.config.model_name,
+                    attempt=attempt_index + 1,
+                    finish_reason=finish_reason,
+                    error=str(last_error),
+                    content_chars=len(raw_text),
+                )
                 if attempt_index < MAX_JSON_PARSE_RETRIES:
                     request_messages.extend(
-                        self._format_repair_messages(raw_text=raw_text, error=str(exc))
+                        self._format_repair_messages(raw_text=raw_text, error=str(last_error))
                     )
         else:
             raise self._format_error(

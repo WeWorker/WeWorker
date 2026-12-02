@@ -7,5 +7,5 @@
 
 model:
   model_class: openai
-  model_name: gpt-5.4
-  openai_endpoint: http://134.175.165.190:8317/v1/responses
+  model_name: ""
+  openai_endpoint: ""

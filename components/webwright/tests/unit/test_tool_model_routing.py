@@ -31,6 +31,22 @@ def test_model_claude_does_not_declare_per_tool_overrides() -> None:
     assert "tools" not in config, "model_claude.yaml should rely on the top-level `model:` block"
 
 
+@pytest.mark.parametrize(
+    ("config_name", "endpoint_key"),
+    [
+        ("model_claude.yaml", "anthropic_endpoint"),
+        ("model_openai.yaml", "openai_endpoint"),
+        ("model_openai_chat.yaml", "openai_chat_endpoint"),
+        ("model_zhipu.yaml", "zhipu_endpoint"),
+        ("model_openrouter.yaml", "openrouter_endpoint"),
+    ],
+)
+def test_static_model_templates_use_empty_placeholders(config_name: str, endpoint_key: str) -> None:
+    model = get_config_from_spec(config_name)["model"]
+    assert model["model_name"] == ""
+    assert model[endpoint_key] == ""
+
+
 def test_all_model_defaults_and_runtime_configs_use_40k_output_tokens() -> None:
     assert BaseModelConfig().max_output_tokens == 40000
     assert AnthropicModelConfig().max_output_tokens == 40000

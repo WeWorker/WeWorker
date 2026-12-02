@@ -8,6 +8,6 @@
 
 model:
   model_class: anthropic
-  model_name: glm-5.2
-  anthropic_endpoint: https://open.bigmodel.cn/api/anthropic/v1/messages
+  model_name: ""
+  anthropic_endpoint: ""
   anthropic_version: "2023-06-01"

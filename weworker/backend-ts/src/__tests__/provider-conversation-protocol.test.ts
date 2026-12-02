@@ -68,7 +68,7 @@ describe('custom WeWorker protocol selection', () => {
     await expect(probeProviderProtocol({ provider, target: 'weworker', weworkerProtocol: 'openai_responses',
       apiKey: 'fixture-key', model: 'fixture-model', weworkerBaseUrl: 'https://gateway.example/v1', verifyResponse: true }, fetchMock))
       .resolves.toMatchObject({ ok: true, protocol: 'openai_responses' })
-    expect(requestedBody).toMatchObject({ model: 'fixture-model', max_output_tokens: 256, text: { format: { type: 'json_object' } } })
+    expect(requestedBody).toMatchObject({ model: 'fixture-model', max_output_tokens: 1024, text: { format: { type: 'json_object' } } })
   })
 
   it('uses the selected OpenAI protocol for the main connection check', async () => {

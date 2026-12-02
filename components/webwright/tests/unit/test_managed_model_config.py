@@ -271,16 +271,221 @@ def test_custom_empty_structured_repair_does_not_send_provider_specific_thinking
     assert "thinking" not in request
 
 
-def test_anthropic_payload_uses_native_json_schema() -> None:
+def test_anthropic_payload_defaults_to_prompt_json_mode_without_output_config() -> None:
     model = AnthropicModel(anthropic_api_key="secret", model_name="claude-test")
     request = model._build_payload([{"role": "user", "content": "next"}])
+    assert request["stream"] is False
+    assert "output_config" not in request
+    assert "thinking" not in request
+    assert model._json_mode_headers() == {}
+    assert "output_config" not in model._build_text_payload([{"role": "user", "content": "hello"}])
+
+
+def test_anthropic_payload_supports_explicit_json_schema_mode() -> None:
+    model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="claude-test",
+        structured_output="anthropic_json_schema",
+    )
+    request = model._build_payload([{"role": "user", "content": "next"}])
+    assert request["stream"] is False
     assert request["output_config"]["format"]["type"] == "json_schema"
     assert request["output_config"]["format"]["schema"]["additionalProperties"] is False
     assert "output_config" not in model._build_text_payload([{"role": "user", "content": "hello"}])
 
 
-def test_anthropic_developer_payload_uses_supplied_json_schema() -> None:
-    model = AnthropicModel(anthropic_api_key="secret", model_name="claude-test")
+def test_anthropic_local_relay_adds_json_mode_header_and_empty_repair_disables_thinking() -> None:
+    tool_model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="claude-sonnet-4-6",
+        anthropic_endpoint="http://127.0.0.1:8765/internal/webwright/llm-relay/route-1/v1/messages",
+        thinking_effort="high",
+    )
+    assert tool_model._json_mode_headers() == {}
+
+    prompt_model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="claude-sonnet-4-6",
+        anthropic_endpoint="http://127.0.0.1:8765/internal/webwright/llm-relay/route-1/v1/messages",
+        thinking_effort="high",
+        structured_output="anthropic_json_prompt",
+    )
+    assert prompt_model._json_mode_headers() == {"X-WeWorker-Json-Mode": "object"}
+    initial = prompt_model._build_payload([{"role": "user", "content": "next"}])
+    assert initial["thinking"] == {"type": "adaptive"}
+    assert initial["output_config"] == {"effort": "high"}
+    repaired = prompt_model._build_repair_payload(
+        [{"role": "user", "content": "next"}],
+        raw_text="",
+        error="Unable to parse JSON output (truncated by max_tokens)",
+    )
+    assert "thinking" not in repaired
+    assert "output_config" not in repaired
+
+
+def test_anthropic_tool_mode_builds_single_tool_and_pairs_history(monkeypatch, tmp_path) -> None:
+    model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="example-anthropic-model",
+        action_field="python_code",
+        process_log_path=tmp_path / "process.log",
+    )
+    assert model.config.structured_output == "anthropic_tool"
+    history = [
+        {"role": "system", "content": "Drive the browser."},
+        {"role": "user", "content": "Open billing"},
+        {
+            "role": "assistant",
+            "content": "Clicking billing tab",
+            "extra": {
+                "raw_response": {
+                    "thought": 'Check "billing" tab',
+                    "python_code": "await page.click('a')",
+                    "done": False,
+                    "final_response": "",
+                    "user_intervention": None,
+                }
+            },
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Observation: loaded"},
+                {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+            ],
+        },
+    ]
+    payload = model._build_payload(history)
+    assert payload["stream"] is False
+    assert "output_config" not in payload
+    assert payload["tool_choice"] == {"type": "auto"}
+    assert [t["name"] for t in payload["tools"]] == ["playwright_step"]
+    assert 'Call the "playwright_step" tool' in payload["system"]
+    assert payload["messages"][1] == {
+        "role": "assistant",
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "toolu_step_1",
+                "name": "playwright_step",
+                "input": history[2]["extra"]["raw_response"],
+            }
+        ],
+    }
+    assert payload["messages"][2]["role"] == "user"
+    assert payload["messages"][2]["content"][0] == {
+        "type": "tool_result",
+        "tool_use_id": "toolu_step_1",
+        "content": "Recorded.",
+    }
+    assert payload["messages"][2]["content"][1] == {"type": "text", "text": "Observation: loaded"}
+    assert payload["messages"][2]["content"][2]["type"] == "image"
+
+    text_payload = model._build_text_payload(history)
+    assert "tools" not in text_payload
+    assert "tool_choice" not in text_payload
+    assert 'Call the "playwright_step" tool' not in text_payload.get("system", "")
+
+    # Tool-use response decodes cleanly even with unescaped quotes in strings.
+    tool_response = {
+        "stop_reason": "tool_use",
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "toolu_resp_1",
+                "name": "playwright_step",
+                "input": {
+                    "thought": 'Page shows "no active plan"',
+                    "python_code": "print('ok')",
+                    "done": False,
+                    "final_response": "",
+                    "user_intervention": None,
+                },
+            }
+        ],
+        "usage": {"input_tokens": 10, "output_tokens": 20},
+    }
+    calls: list[dict] = []
+
+    async def fake_post(p):
+        calls.append(p)
+        return tool_response
+
+    monkeypatch.setattr(model, "_post_with_retries", fake_post)
+    result = model.query(history)
+    assert result["extra"]["raw_response"]["thought"] == 'Page shows "no active plan"'
+    assert result["extra"]["actions"][0]["python_code"] == "print('ok')"
+    assert model._response_diagnostics(tool_response)["tool_calls"] == 1
+    assert model._response_diagnostics(tool_response)["content_chars"] > 0
+
+
+def test_json_parse_failed_log_is_sanitized(monkeypatch, tmp_path) -> None:
+    log_path = tmp_path / "process.log"
+    model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="example-model",
+        action_field="python_code",
+        process_log_path=log_path,
+    )
+    responses = iter([
+        {
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "PRIVATE_SENSITIVE_PROSE_NOT_JSON"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        },
+        {
+            "stop_reason": "tool_use",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_fix",
+                "name": "playwright_step",
+                "input": {
+                    "thought": "fixed",
+                    "python_code": "print(1)",
+                    "done": False,
+                    "final_response": "",
+                    "user_intervention": None,
+                },
+            }],
+            "usage": {"input_tokens": 12, "output_tokens": 10},
+        },
+    ])
+
+    async def fake_post(_p):
+        return next(responses)
+
+    monkeypatch.setattr(model, "_post_with_retries", fake_post)
+    result = model.query([{"role": "user", "content": "start"}])
+    assert result["extra"]["raw_response"]["thought"] == "fixed"
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "json_parse_failed" in log_text
+    assert "content_chars=32" in log_text
+    assert "PRIVATE_SENSITIVE_PROSE_NOT_JSON" not in log_text
+
+
+def test_managed_model_config_accepts_anthropic_tool_and_json_prompt() -> None:
+    for mode in ("anthropic_tool", "anthropic_json_prompt"):
+        config = ManagedModelConfig.from_payload({
+            "provider_id": "custom",
+            "protocol": "anthropic_messages",
+            "model_class": "anthropic",
+            "base_url": "https://example.test",
+            "model": "example-model",
+            "api_key": "secret",
+            "structured_output": mode,
+            "auth_type": "auth_token",
+        })
+        assert config.protocol == "anthropic_messages"
+        assert config.structured_output == mode
+        assert config.request_endpoint == "https://example.test/v1/messages"
+
+
+def test_anthropic_developer_payload_uses_supplied_json_schema_when_configured() -> None:
+    model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="claude-test",
+        structured_output="anthropic_json_schema",
+    )
     schema = {
         "type": "object",
         "properties": {"code": {"type": "string"}},
@@ -293,6 +498,7 @@ def test_anthropic_developer_payload_uses_supplied_json_schema() -> None:
         schema_name="developer_slot",
     )
 
+    assert request["stream"] is False
     assert request["output_config"]["format"] == {
         "type": "json_schema",
         "schema": schema,
