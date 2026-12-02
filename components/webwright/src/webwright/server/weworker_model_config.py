@@ -75,7 +75,7 @@ class ManagedModelConfig:
         if values["model_class"] not in expected_classes[values["protocol"]]:
             raise ManagedModelConfigError("WeWorker returned an incompatible model class.")
         expected_output = {
-            "anthropic_messages": {"anthropic_json_prompt", "anthropic_json_schema"},
+            "anthropic_messages": {"anthropic_tool", "anthropic_json_prompt", "anthropic_json_schema"},
             "openai_chat_completions": {"openai_json_object"},
             "openai_responses": {"openai_json_schema"},
         }[values["protocol"]]

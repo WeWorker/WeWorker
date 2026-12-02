@@ -124,7 +124,7 @@ describe('exploration reads the unified primary model configuration', () => {
     const config = resolveWebwrightModelConfig(candidate)
     const provider = getProvider('builtin')!
     expect(config).toMatchObject({ protocol: 'anthropic_messages', model_class: 'anthropic',
-      base_url: provider.weworker.baseUrl, model: provider.defaultModel, structured_output: 'anthropic_json_prompt' })
+      base_url: provider.weworker.baseUrl, model: provider.defaultModel, structured_output: 'anthropic_tool' })
     const requests: Array<{ url: string; headers: Headers; body: any }> = []
     const fetchImpl: typeof fetch = async (url, options) => {
       requests.push({ url: String(url), headers: new Headers(options?.headers), body: JSON.parse(String(options?.body)) })

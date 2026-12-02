@@ -187,7 +187,7 @@ describe('managed built-in models', () => {
     })
     expect(resolveWebwrightModelConfig(devSettings)).toMatchObject({
       provider_id: 'builtin_dev', protocol: 'anthropic_messages', model_class: 'anthropic',
-      structured_output: 'anthropic_json_prompt',
+      structured_output: 'anthropic_tool',
       base_url: mainBase, base_url_is_full: false, api_key: key, model: devSelection.model,
       context_limit: 256000, compaction_ratio: 65, compaction_max_attempts: 5,
     })

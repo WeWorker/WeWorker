@@ -174,7 +174,7 @@ export function resolveWebwrightModelConfig(
     provider_id: upstream.provider_id,
     protocol: 'anthropic_messages' as const,
     model_class: 'anthropic' as const,
-    structured_output: 'anthropic_json_prompt' as const,
+    structured_output: 'anthropic_tool' as const,
     auth_type: needsRelay ? ('auth_token' as const) : upstream.auth_type,
     model: upstream.model,
     base_url: baseUrl,

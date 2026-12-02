@@ -335,6 +335,25 @@ describe('Anthropic to OpenAI Responses compatibility', () => {
       text: { format: { type: 'json_object' } },
       reasoning: { effort: 'medium' },
     })
+    // When Anthropic tools are present, do not attach conflicting json_object format.
+    const withToolsChat = anthropicRequestToOpenAi({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      tools: [{ name: 'playwright_step', input_schema: { type: 'object', properties: {} } }],
+      tool_choice: { type: 'auto' },
+      messages: [{ role: 'user', content: 'next' }],
+    }, { jsonMode: true })
+    expect(withToolsChat.tools).toHaveLength(1)
+    expect(withToolsChat.tool_choice).toBe('auto')
+    expect(withToolsChat).not.toHaveProperty('response_format')
+    const withToolsResp = anthropicRequestToOpenAiResponses({
+      model: 'fixture-model', max_tokens: 100, stream: false,
+      tools: [{ name: 'playwright_step', input_schema: { type: 'object', properties: {} } }],
+      tool_choice: { type: 'auto' },
+      messages: [{ role: 'user', content: 'next' }],
+    }, { jsonMode: true })
+    expect(withToolsResp.tools).toHaveLength(1)
+    expect(withToolsResp.tool_choice).toBe('auto')
+    expect(withToolsResp).not.toHaveProperty('text')
   })
 
   it('reuses registered workshop relay routes and translates X-WeWorker-Json-Mode without forwarding the internal header', async () => {

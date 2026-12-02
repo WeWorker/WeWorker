@@ -80,10 +80,10 @@ function validateBuildProfile(obj) {
       if (p.webwright !== undefined) {
         if (!p.webwright || !['anthropic_messages', 'openai_chat_completions'].includes(p.webwright.protocol) || typeof p.webwright.baseUrl !== 'string') errors.push(`"providers[${i}].webwright" must define a supported protocol and baseUrl`);
         if (p.webwright && !['anthropic', 'zhipu', 'openai_chat'].includes(p.webwright.modelClass)) errors.push(`"providers[${i}].webwright.modelClass" is invalid`);
-        if (p.webwright && !['anthropic_json_prompt', 'anthropic_json_schema', 'openai_json_object'].includes(p.webwright.structuredOutput)) errors.push(`"providers[${i}].webwright.structuredOutput" is invalid`);
+        if (p.webwright && !['anthropic_tool', 'anthropic_json_prompt', 'anthropic_json_schema', 'openai_json_object'].includes(p.webwright.structuredOutput)) errors.push(`"providers[${i}].webwright.structuredOutput" is invalid`);
         if (p.webwright?.protocol === 'anthropic_messages' && p.webwright.modelClass !== 'anthropic') errors.push(`"providers[${i}].webwright.modelClass" must be anthropic`);
         if (p.webwright?.protocol === 'openai_chat_completions' && !['zhipu', 'openai_chat'].includes(p.webwright.modelClass)) errors.push(`"providers[${i}].webwright.modelClass" must be zhipu or openai_chat`);
-        if (p.webwright?.protocol === 'anthropic_messages' && !['anthropic_json_prompt', 'anthropic_json_schema'].includes(p.webwright.structuredOutput)) errors.push(`"providers[${i}].webwright.structuredOutput" must be anthropic_json_prompt or anthropic_json_schema`);
+        if (p.webwright?.protocol === 'anthropic_messages' && !['anthropic_tool', 'anthropic_json_prompt', 'anthropic_json_schema'].includes(p.webwright.structuredOutput)) errors.push(`"providers[${i}].webwright.structuredOutput" must be anthropic_tool, anthropic_json_prompt or anthropic_json_schema`);
         if (p.webwright?.protocol === 'openai_chat_completions' && p.webwright.structuredOutput !== 'openai_json_object') errors.push(`"providers[${i}].webwright.structuredOutput" must be openai_json_object`);
       }
     }

@@ -31,7 +31,7 @@ export interface ProviderEntry {
     protocol: LlmProtocol
     modelClass: 'anthropic' | 'zhipu' | 'openai_chat' | 'openai'
     baseUrl: string
-    structuredOutput: 'anthropic_json_prompt' | 'anthropic_json_schema' | 'openai_json_object' | 'openai_json_schema'
+    structuredOutput: 'anthropic_tool' | 'anthropic_json_prompt' | 'anthropic_json_schema' | 'openai_json_object' | 'openai_json_schema'
   }
 }
 

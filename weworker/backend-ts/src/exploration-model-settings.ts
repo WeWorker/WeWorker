@@ -132,7 +132,7 @@ export function createExplorationModelService(fetchImpl: typeof fetch = fetch) {
       id: baseProvider && baseProvider.id !== 'custom' ? baseProvider.id : 'custom',
       name: 'Adapter工坊·探索模型', models: [], defaultModel: '',
       weworker: { protocol: upstream.protocol, baseUrl: upstream.base_url },
-      webwright: { protocol: 'anthropic_messages', baseUrl: upstream.base_url, modelClass: 'anthropic', structuredOutput: 'anthropic_json_prompt' },
+      webwright: { protocol: 'anthropic_messages', baseUrl: upstream.base_url, modelClass: 'anthropic', structuredOutput: 'anthropic_tool' },
     }
     const openai = isOpenAiProtocol(upstream.protocol)
     const request = probeMainConnection({
@@ -239,7 +239,7 @@ export function registerExplorationModelRoutes(app: Express, deps: {
         ...provider,
         id: provider.id === 'custom' ? 'custom' : provider.id,
         weworker: { protocol: upstream.protocol, baseUrl: upstream.base_url },
-        webwright: { protocol: 'anthropic_messages', baseUrl: upstream.base_url, modelClass: 'anthropic', structuredOutput: 'anthropic_json_prompt' },
+        webwright: { protocol: 'anthropic_messages', baseUrl: upstream.base_url, modelClass: 'anthropic', structuredOutput: 'anthropic_tool' },
       }
       const catalog = await listProviderModels({
         provider: entry,

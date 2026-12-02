@@ -758,6 +758,17 @@ class BaseModel:
                     last_error = ValueError(f"{exc} (truncated by {finish_reason})")
                 else:
                     last_error = exc
+                append_process_log(
+                    self.config.process_log_path,
+                    source="model",
+                    event="json_parse_failed",
+                    model_class=self._LOG_SOURCE,
+                    model_name=self.config.model_name,
+                    attempt=attempt_index + 1,
+                    finish_reason=finish_reason,
+                    error=str(last_error),
+                    content_chars=len(raw_text),
+                )
                 if attempt_index < MAX_JSON_PARSE_RETRIES:
                     request_messages.extend(
                         self._format_repair_messages(raw_text=raw_text, error=str(last_error))

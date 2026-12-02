@@ -49,7 +49,7 @@ describe('unified single-configuration Adapter workshop routing', () => {
     expect(resolveWebwrightModelConfig(saved)).toMatchObject({
       protocol: 'anthropic_messages',
       model_class: 'anthropic',
-      structured_output: 'anthropic_json_prompt',
+      structured_output: 'anthropic_tool',
       base_url: 'https://example.com/custom/infer/?v=1',
       base_url_is_full: true,
       model: 'example-model',
@@ -74,7 +74,7 @@ describe('unified single-configuration Adapter workshop routing', () => {
     expect(resolveWebwrightModelConfig(saved, undefined, { resolveOpenAiRelayBaseUrl: relay })).toMatchObject({
       protocol: 'anthropic_messages',
       model_class: 'anthropic',
-      structured_output: 'anthropic_json_prompt',
+      structured_output: 'anthropic_tool',
       base_url: 'http://127.0.0.1:8765/internal/webwright/llm-relay/abcdef0123456789abcdef0123456789',
       base_url_is_full: false,
       model: 'stale-workshop-model',
@@ -146,7 +146,7 @@ describe('managed conversation configuration', () => {
     expect(resolveWebwrightModelConfig(saved)).toMatchObject({
       protocol: 'anthropic_messages',
       model_class: 'anthropic',
-      structured_output: 'anthropic_json_prompt',
+      structured_output: 'anthropic_tool',
       base_url: getProvider(active_provider)!.weworker.baseUrl,
       api_key: saved.api_key,
       model: saved.model,
@@ -168,7 +168,7 @@ describe('managed conversation configuration', () => {
       protocol: 'anthropic_messages',
       model_class: 'anthropic',
       base_url: provider.weworker.baseUrl,
-      structured_output: 'anthropic_json_prompt',
+      structured_output: 'anthropic_tool',
       model: 'ark-code-latest',
       api_key: main.api_key,
     })
