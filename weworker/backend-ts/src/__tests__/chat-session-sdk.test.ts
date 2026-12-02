@@ -6,6 +6,7 @@ import { expect, it } from 'vitest'
 import { query, createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { ChatSession, PromptQueue } from '../chat-session.js'
 import { spawnManagedClaudeCodeProcess } from '../claude-process.js'
+import { buildThinkingExtraBody } from '../thinking-effort.js'
 
 /** Delay in ms applied to every mock model call (see the `duration_api_ms` check below). */
 const API_CALL_DELAY_MS = 120
@@ -13,12 +14,14 @@ const API_CALL_DELAY_MS = 120
 // Real CLI, isolated configuration, local mock endpoint; no paid model calls.
 it('keeps one real Claude process alive and refreshes MCP callbacks between turns', async () => {
   const requests: any[] = []
+  const wireModels: string[] = []
   const toolCalls: string[] = []
   const server = http.createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk.toString()
     const request = JSON.parse(body || '{}')
     if (!req.url?.startsWith('/v1/messages')) { res.writeHead(404).end(); return }
+    wireModels.push(request.model)
     if (request.stream !== true) {
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify({ id: 'mock-title', type: 'message', role: 'assistant', model: 'test-model', content: [{ type: 'text', text: 'Test' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }))
@@ -65,7 +68,8 @@ it('keeps one real Claude process alive and refreshes MCP callbacks between turn
       permissionMode: 'default', canUseTool: async (_name, input) => ({ behavior: 'allow', updatedInput: input }), cwd: directory,
       env: { ...process.env, CLAUDE_CONFIG_DIR: directory, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
         ANTHROPIC_API_KEY: 'test-placeholder-key', ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '',
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDECODE: '' },
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDECODE: '',
+        CLAUDE_CODE_EXTRA_BODY: buildThinkingExtraBody('off', JSON.stringify({ model: 'stale-model' })) },
       spawnClaudeCodeProcess: args => {
         const child = spawnManagedClaudeCodeProcess(args)
         children.push(child)
@@ -106,6 +110,7 @@ it('keeps one real Claude process alive and refreshes MCP callbacks between turn
     expect(children).toHaveLength(1)
     expect(session.closed).toBe(false)
     expect(requests).toHaveLength(4)
+    expect(new Set(wireModels)).toEqual(new Set(['test-model']))
     expect(toolCalls).toEqual(['first', 'second'])
     expect(JSON.stringify(requests[0].messages)).toContain('first')
     expect(JSON.stringify(requests[2].messages)).toContain('second')

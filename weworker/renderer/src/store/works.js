@@ -12,6 +12,7 @@ import { createBackgroundChatSync } from '../utils/scheduled-task-sync.js'
 import { useChatDraftStore } from './chat-drafts.js'
 import { useConversationModelsStore, modelSelectionPayload } from './conversation-models.js'
 
+const pendingHistoryLoads = new Map()
 const pendingArchiveRequests = new Map()
 const pendingCreateWorkRequests = new Map()
 
@@ -134,7 +135,7 @@ export const useWorksStore = create((set, get) => ({
         })
         if (!res.ok) throw new Error('Failed to create work')
         const work = await res.json()
-        set((s) => ({ works: [work, ...s.works], activeWorkId: work.id, draftProjectId: null }))
+        set((s) => ({ works: [work, ...s.works], messages: { ...s.messages, [work.id]: [] }, activeWorkId: work.id, draftProjectId: null }))
         getScheduledTasksStore().then(s => s?.setState({ activeTaskId: null })).catch(() => {})
         return work
       } catch (e) {
@@ -190,21 +191,40 @@ export const useWorksStore = create((set, get) => ({
 
   selectWork: async (id) => {
     if (!await leaveWebsiteExploration()) return
+    const alreadySelected = get().activeWorkId === id
     set({ activeWorkId: id, draftProjectId: null })
-    await get().syncBackgroundChatRuns().catch(() => {})
-    try { getScheduledTasksStore().then(s => s?.setState({ activeTaskId: null })) } catch {}
-    // If this work is currently streaming, don't overwrite in-memory messages with backend data
-    // (assistant message hasn't been persisted yet)
-    if (get().streamingWorkIds.has(id)) return
-    // Always fetch latest messages from backend (channel messages may have been added externally)
-    try {
-      const res = await backendFetch(`${API}/works/${id}`)
-      const data = await res.json()
-      if (get().streamingWorkIds.has(id)) return
-      set((s) => ({ messages: { ...s.messages, [id]: data.messages } }))
-    } catch (e) {
-      console.error('[works] selectWork fetch failed:', e)
-    }
+    getScheduledTasksStore().then(s => s?.setState({ activeTaskId: null })).catch(() => {})
+    if (alreadySelected) await get().loadChatHistory(id)
+  },
+
+  loadChatHistory: (id) => {
+    if (pendingHistoryLoads.has(id)) return pendingHistoryLoads.get(id)
+
+    const initialMessages = get().messages[id]
+    const backgroundSync = get().syncBackgroundChatRuns().catch(() => {})
+    const request = (async () => {
+      try {
+        if (!get().streamingWorkIds.has(id)) {
+          const res = await backendFetch(`${API}/works/${id}`)
+          if (!res.ok) throw new Error('Failed to load conversation')
+          const data = await res.json()
+          if (!Array.isArray(data.messages)) throw new Error('Invalid conversation history')
+          // A live turn or a newer local update owns its messages.
+          if (!get().streamingWorkIds.has(id) && get().messages[id] === initialMessages) {
+            set(s => ({ messages: { ...s.messages, [id]: data.messages } }))
+          }
+        }
+        return true
+      } catch (error) {
+        console.error('[works] loadChatHistory failed:', error)
+        return false
+      }
+    })()
+    // Render history immediately, but reconcile busy state before sending pending input.
+    const loaded = Promise.all([request, backgroundSync]).then(([ok]) => ok)
+      .finally(() => pendingHistoryLoads.delete(id))
+    pendingHistoryLoads.set(id, loaded)
+    return loaded
   },
 
   /** Reload a work's messages without making it the active main chat. */

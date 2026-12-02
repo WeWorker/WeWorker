@@ -1,6 +1,7 @@
 # WeWorker Roadmap
 
 - 2026-12-02：全应用统一采用 `anthropic_messages` 协议并收口为单一模型配置：Adapter 工坊网站探索、适配器开发对话与主会话复用同一套主模型配置，不再要求单独配置 OpenAI 探索接口。主配置为 `anthropic_messages` 时直连上游；主配置为 `openai_chat_completions` 或 `openai_responses` 时，通过 Backend 常驻内部路由 `/internal/webwright/llm-relay/:routeId/v1/messages` 复用本机 OpenAI→Anthropic 中转（支持 `X-WeWorker-Json-Mode` 映射为 OpenAI `json_object`、出站剥离内部头，以及 `thinking` 映射）。探索服务侧默认 `structured_output: "anthropic_json_prompt"`、显式 `stream: false`、关闭思考时不强塞 `thinking` 字段，`parse_json_output` 支持剥离 `<think>` 与 Markdown 代码块并回退提取顶层 JSON，正文为空或截断时修复重试临时关闭思考。设置页移除「高级配置 → Adapter 工坊·探索接口（OpenAI）」及第二项探索接口探测，同步更新 `docs/shared_model_configuration_design.md`。已验证：探索服务 Python 157 项通过；Backend 全量 2180 项通过（7 项跳过，0 失败）及 `tsc --noEmit` 通过；`builtin-provider-build` 4 项通过；Renderer 4 组模型与 DOM 单测 55 项通过且 `npm run build` 生产构建通过；跨进程本机 HTTP 联调（真实 Python 探索模型 + 标题生成 → Backend `/internal/webwright/model-config` 与 `/internal/webwright/llm-relay/:routeId/v1/messages` → mock 第三方 Anthropic／OpenAI Chat Completions／OpenAI Responses 网关，覆盖思考关闭、思考开启、`<think>` 剥离与 `max_tokens` 截断降级重试共 6 个场景）全部通过；`git diff --check` 通过。未验证：使用真实外部 API Key 对线网 Anthropic／OpenAI／Responses 网关的实盘探索验收。
+- 2026-12-02：WebCLI 增加 Adapter 巡检、基线对比及修复任务，AdapterHub 支持修复经验共享。公开巡检清单使用合成只读样例。
 
 - 2026-12-01：桌面账号供应商通过通用入口接入模型设置，按配置和模型保存探测结果；组装环境已验证保存前双接口探测、本地激活及 Renderer 构建。
 - 2026-12-01：后台浏览器宿主按 Adapter 主页解析相对 URL；宿主验证保留字符串标识的前导零。18 项宿主回归通过。

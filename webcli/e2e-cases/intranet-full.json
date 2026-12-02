@@ -1,0 +1,16 @@
+{
+  "name": "example-get-article",
+  "description": "公开合成样例。站点和参数均为占位值。",
+  "cases": [
+    {
+      "id": "example-get-article",
+      "site": "articles.example.org",
+      "command": "articles.example.org.get-article",
+      "safety": "read",
+      "safetyMode": "read",
+      "args": {
+        "id": "example-001"
+      }
+    }
+  ]
+}

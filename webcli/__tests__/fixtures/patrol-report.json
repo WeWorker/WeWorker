@@ -1,0 +1,30 @@
+{
+  "reportVersion": 1,
+  "generatedAt": "2026-11-26T08:00:00Z",
+  "runId": "patrol-20261126-0800",
+  "adapters": [
+    {
+      "adapterId": "catalog.example.com",
+      "runtime": "extension",
+      "entries": [
+        { "tool": "catalog.example.com.list-records", "verdict": "degraded", "diff": "types.amount: number→string", "sample": {} },
+        { "tool": "catalog.example.com.get-document-detail", "verdict": "needs-regeneration", "diff": "页面重构:表单容器不存在" }
+      ]
+    },
+    {
+      "adapterId": "articles",
+      "runtime": "wewright",
+      "entries": [
+        { "tool": "articles.list-articles", "verdict": "degraded", "diff": "列表页 data 字段偶发为 null" }
+      ]
+    },
+    {
+      "adapterId": "demo-workspace",
+      "runtime": "wewright",
+      "entries": [
+        { "tool": "demo-workspace.get-item-status", "verdict": "login-blocked", "diff": "登录态失效整站跳过" },
+        { "tool": "demo-workspace.select-item", "verdict": "ok", "diff": "" }
+      ]
+    }
+  ]
+}

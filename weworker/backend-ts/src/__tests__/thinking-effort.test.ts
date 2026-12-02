@@ -8,6 +8,12 @@ describe('thinking effort compatibility', () => {
     expect(JSON.parse(buildThinkingExtraBody('high', JSON.stringify(body)))).toEqual({ metadata: { test: true } })
   })
 
+  it.each(['off', 'high'] as const)('drops an inherited model override with thinking %s', effort => {
+    const body = JSON.parse(buildThinkingExtraBody(effort, JSON.stringify({ model: 'stale-model', metadata: { test: true } })))
+    expect(body).not.toHaveProperty('model')
+    expect(body.metadata).toEqual({ test: true })
+  })
+
   it.each(['invalid', 'null', '[]'])('ignores malformed extra-body configuration: %s', input => {
     expect(JSON.parse(buildThinkingExtraBody('off', input))).toEqual({ thinking: { type: 'disabled' } })
   })
