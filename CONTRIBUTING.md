@@ -250,13 +250,48 @@ Overlay 只描述 Adapter、Provider 和 Extension 权限的增删。预处理�
 
 新增或更新 Adapter 时应：
 
-1. 在 `extension/adapters/<adapter-id>/` 提供 manifest、实现和必要说明。
-2. 更新 `extension/adapters/index.json`。
+1. 在 `adapters/<adapter-id>/` 提供 manifest、实现和必要说明。
+2. 不要手工维护 Adapter 索引或 registry，它们由构建生成（见下方检查清单）。
 3. 说明是否需要加入 `weworker/build-profile.json`。
 4. 添加聚焦测试，Fixture 必须使用脱敏的示例数据。
 5. 更新 [Adapter 状态清单](docs/ADAPTERS.md)。
 6. 对登录、发送、发布、下单、支付等操作提供安全边界和确认机制。
 7. 不绕过目标网站的访问控制，也不提交真实登录态。
+
+### 首次提交 Adapter 检查清单
+
+提交 PR 前逐项确认，可直接复制到 PR 描述中。
+
+**目录与命名**
+
+- [ ] Adapter 位于仓库根目录 `adapters/<id>/`（不是 `extension/adapters/`），`<id>` 使用站点域名，如 `example.com`。
+- [ ] 目录至少包含 `manifest.json`；命令实现放在 `adapters/<id>/extension/commands/*.js`，可选 `guidance.md`、`icon.svg` 或 `icon.png`（见 [Adapter Icons](docs/adapter_icons.md)、[Adapter 指导](docs/adapter_guidance.md)）。
+
+**manifest.json**
+
+- [ ] `schema_version` 为 `2`，`name` 与目录名 `<id>` 完全一致。
+- [ ] `description`、`match`、`requires_auth` 与实际站点一致；公开主页写在 `homepage_url`（可选，参照 `adapters/github.com/manifest.json`）。
+- [ ] 每个命令都有 `id`、`runtime`、`module`、`description`、`schema`、`safety`（`read` 或 `write`）和 `execution`。
+- [ ] 写操作标记为 `safety: "write"`，确认策略见 [Adapter 命令确认策略](docs/adapter_confirmation_policy.md)。
+
+**公开与安全**
+
+- [ ] 不含凭据、Cookie、登录态、私人数据、内部系统名称、私有域名或私网地址；示例使用 `example.com`、`localhost` 等占位信息。
+- [ ] 测试 Fixture 已脱敏，并已完成上文「敏感信息自检」。
+
+**同步配置与文档**
+
+- [ ] 新增、删除或重命名时同步 `weworker/build-profile.json` 的 `adapters` 列表。
+- [ ] 需要出现在首页时同步 `weworker/default-site.json`。
+- [ ] 同步 [docs/ADAPTERS.md](docs/ADAPTERS.md)，用户可见变化更新 `CHANGELOG.md`。
+- [ ] 不手工提交构建生成的 Adapter 索引、registry 和 `weworker/build/`（含 `build/adapters-dist/`）产物。
+
+**验证**
+
+- [ ] `node scripts/check-public-config.mjs`（校验构建 profile 引用的 Adapter 存在、`schema_version` 为 2、`name` 与目录一致）。
+- [ ] `node weworker/scripts/prepare-build.cjs`，确认 Adapter 能被打包。
+- [ ] 按改动范围运行聚焦测试，如先在 `webcli/` 执行 `npm ci`、再运行 prepare-build 后执行 `node --test weworker/scripts/__tests__/api-adapter-packaging.test.cjs`，或 `extension/test/` 下相关测试。
+- [ ] PR 中粘贴实际命令和输出；未运行的检查写明原因。涉及发送、发布、下单、支付、删除等外部操作的命令，说明确认边界，且不要在真实账号上自动执行。
 
 ## Pull Request 要求
 
