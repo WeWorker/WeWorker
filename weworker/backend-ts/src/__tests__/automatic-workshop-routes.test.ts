@@ -48,20 +48,22 @@ function fixture(fetchImpl: typeof fetch) {
   }
 }
 
-describe('saving main model automatically configures Adapter workshop', () => {
-  it('persists verified Anthropic sibling with saved credentials and preserves active chat protocol', async () => {
-    const f = fixture(async url => String(url).includes('?limit=1') ? Response.json({ data: [{ id: 'fixture-model' }] }) : Response.json({ choices: [{ message: { content: '{"ok":true}' } }] }))
-    const response = await f.save({ base_url: 'https://example.com/gateway', model: 'fixture-model', api_key: '',
-      openai_base_url: '', openai_model: 'fixture-model' })
+describe('saving main model uses unified single-interface configuration for Adapter workshop', () => {
+  it('keeps single-interface Anthropic saves clean without probing a second OpenAI endpoint', async () => {
+    const f = fixture(async () => { throw new Error('must not probe a second OpenAI endpoint') })
+    const response = await f.save({ base_url: 'https://example.com/gateway', model: 'fixture-model', api_key: '' })
     expect(f.state().model_configurations!.fixture).toMatchObject({
-      weworker_protocol: 'anthropic_messages', openai_base_url: 'https://example.com/gateway/v1',
-      openai_api_key: 'fixture-key', openai_model: 'fixture-model',
+      weworker_protocol: 'anthropic_messages',
+      base_url: 'https://example.com/gateway',
+      model: 'fixture-model',
     })
     expect(f.state().active_weworker_protocol).toBe('anthropic_messages')
     expect(resolveWebwrightModelConfig(f.state())).toMatchObject({
-      protocol: 'openai_chat_completions', base_url: 'https://example.com/gateway/v1', api_key: 'fixture-key',
+      protocol: 'anthropic_messages',
+      model_class: 'anthropic',
+      base_url: 'https://example.com/gateway',
+      api_key: 'fixture-key',
     })
-    expect(response.providers.fixture.openai_base_url).toBe('https://example.com/gateway/v1')
     expect(JSON.stringify(response)).not.toContain('fixture-key')
   })
 
@@ -71,22 +73,37 @@ describe('saving main model automatically configures Adapter workshop', () => {
     expect(f.state().model_configurations!.fixture).toMatchObject({ model: 'fixture-next-model', openai_base_url: '' })
   })
 
-  it('configures OpenAI chat directly and preserves main protocol', async () => {
+  it('configures OpenAI chat directly and routes Workshop via the local Anthropic relay', async () => {
     const f = fixture(async () => { throw new Error('no probe needed') })
     await f.save({ base_url: 'https://example.org/v1', weworker_protocol: 'openai_chat_completions' })
     expect(f.state().model_configurations!.fixture.openai_base_url).toBe('')
-    expect(resolveWebwrightModelConfig(f.state())).toMatchObject({ protocol: 'openai_chat_completions',
-      base_url: 'https://example.org/v1', api_key: 'fixture-key', model: 'fixture-model' })
+    expect(resolveWebwrightModelConfig(f.state(), undefined, {
+      resolveOpenAiRelayBaseUrl: () => 'http://127.0.0.1:8765/internal/webwright/llm-relay/abcdef0123456789abcdef0123456789',
+    })).toMatchObject({
+      protocol: 'anthropic_messages',
+      base_url: 'http://127.0.0.1:8765/internal/webwright/llm-relay/abcdef0123456789abcdef0123456789',
+      api_key: 'fixture-key',
+      model: 'fixture-model',
+    })
     expect(f.state().active_weworker_protocol).toBe('openai_chat_completions')
   })
 
-  it('also handles the legacy custom configuration path', async () => {
-    const f = fixture(async url => String(url).includes('?limit=1') ? Response.json({ data: [{ id: 'fixture-model' }] }) : Response.json({ choices: [{ message: { content: '{"ok":true}' } }] }))
+  it('also handles the legacy custom configuration path without second-protocol probing', async () => {
+    const f = fixture(async () => { throw new Error('no probe needed') })
     f.state().active_model_configuration = ''
     await f.save({ api_key: 'fixture-legacy-key', model: 'fixture-model',
       base_url: 'https://example.org/anthropic', weworker_protocol: 'anthropic_messages' }, 'custom')
-    expect(f.state()).toMatchObject({ openai_base_url_custom: 'https://example.org/anthropic/v1',
-      openai_api_key_custom: 'fixture-legacy-key', openai_model_custom: 'fixture-model',
-      active_weworker_protocol: 'anthropic_messages' })
+    expect(f.state()).toMatchObject({
+      base_url_custom: 'https://example.org/anthropic',
+      api_key_custom: 'fixture-legacy-key',
+      model_custom: 'fixture-model',
+      active_weworker_protocol: 'anthropic_messages',
+    })
+    expect(resolveWebwrightModelConfig(f.state())).toMatchObject({
+      protocol: 'anthropic_messages',
+      base_url: 'https://example.org/anthropic',
+      api_key: 'fixture-legacy-key',
+      model: 'fixture-model',
+    })
   })
 })

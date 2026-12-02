@@ -62,18 +62,10 @@ function getBuiltinRuntimeProvider(provider: ProviderEntry, env: NodeJS.ProcessE
   if (!mainBaseUrl || (mainBaseUrl !== defaultMain && !hasDeploymentKey)) throw new Error(BUILTIN_NOT_CONFIGURED)
 
   const workshop = provider.webwright as BuiltinWorkshopGateway
-  const defaultWorkshop = validBuiltinBaseUrl(workshop.baseUrl)
-  const workshopOverride = deploymentValue(env, workshop.baseUrlEnv)
-  // A different chat gateway needs an explicit Workshop address.
-  const workshopBaseUrl = workshopOverride ? validBuiltinBaseUrl(workshopOverride)
-    : mainBaseUrl === defaultMain ? defaultWorkshop : ''
-  // Embedded credentials are scoped to the bundled endpoints.
-  const canUseWorkshop = workshop.protocol === 'openai_chat_completions'
-    && (workshopBaseUrl === defaultWorkshop || hasDeploymentKey)
   return {
     ...provider,
     weworker: { ...provider.weworker, baseUrl: mainBaseUrl },
-    webwright: { ...workshop, baseUrl: canUseWorkshop ? workshopBaseUrl : '' },
+    webwright: { ...workshop, baseUrl: mainBaseUrl },
   }
 }
 

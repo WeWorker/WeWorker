@@ -12,22 +12,33 @@ const settings = (patch: Partial<Settings> = {}) => ({
 } as Settings)
 
 describe('exploration configuration references', () => {
-  it.each(['glm', 'deepseek'])('uses the configured %s OpenAI interface', id => {
+  it.each(['glm', 'deepseek'])('uses the configured %s primary Anthropic interface', id => {
     const value = settings({ exploration_model_selection: { provider: id, model: 'session-model' },
       ['api_key_' + id]: 'placeholder-preset-key' })
-    expect(resolveWebwrightModelConfig(value)).toMatchObject({ provider_id: id, protocol: 'openai_chat_completions',
-      base_url: getProvider(id)!.webwright.baseUrl, api_key: 'placeholder-preset-key', model: 'session-model' })
+    expect(resolveWebwrightModelConfig(value)).toMatchObject({
+      provider_id: id,
+      protocol: 'anthropic_messages',
+      model_class: 'anthropic',
+      base_url: getProvider(id)!.weworker.baseUrl,
+      api_key: 'placeholder-preset-key',
+      model: 'session-model',
+    })
   })
 
   it.each(['anthropic_messages', 'openai_chat_completions', 'openai_responses'] as const)('ignores old independent %s transport and credentials', protocol => {
     const value = settings({ exploration_active_provider: 'example-config', exploration_providers: { 'example-config': {
       api_key: 'placeholder-stale-key', model: 'old-model', base_url: 'https://example.com/old', protocol, auth_type: 'api_key' } },
       exploration_model_selection: { provider: '__exploration__', model: 'session-model' } })
-    expect(resolveWebwrightModelConfig(value)).toMatchObject({ protocol: 'openai_chat_completions',
-      model_class: 'openai_chat', api_key: 'placeholder-explore-key', base_url: 'https://example.org/exploration', model: 'session-model' })
+    expect(resolveWebwrightModelConfig(value)).toMatchObject({
+      protocol: 'anthropic_messages',
+      model_class: 'anthropic',
+      api_key: 'placeholder-chat-key',
+      base_url: 'https://example.com/chat',
+      model: 'session-model',
+    })
   })
 
-  it('inherits only the referenced configuration key when its OpenAI key is blank', () => {
+  it('uses the referenced primary configuration key directly', () => {
     const value = settings()
     value.model_configurations!['example-config'].openai_api_key = ''
     const selected = { ...value, exploration_model_selection: { provider: '__exploration__:example-config', model: 'session-model' } }
@@ -42,10 +53,10 @@ describe('exploration configuration references', () => {
     expect(value.model).toBe('main-model')
   })
 
-  it('does not revive an independent-only entry without a configured OpenAI interface', () => {
+  it('does not revive an independent-only entry without a configured primary interface', () => {
     const value = settings({ exploration_model_selection: { provider: '__exploration__:custom', model: 'session-model' },
       exploration_providers: { custom: { api_key: 'placeholder-stale-key', model: 'old', base_url: 'https://example.com/old',
         protocol: 'openai_chat_completions', auth_type: 'api_key' } } })
-    expect(() => resolveWebwrightModelConfig(value)).toThrow(/Adapter|探索/)
+    expect(() => resolveWebwrightModelConfig(value)).toThrow(/API Key|接口地址/)
   })
 })

@@ -6,11 +6,11 @@ import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 import { buildProviderProbeTargets } from '../utils/model-selection.js'
 
-test('model availability checks include both conversation and exploration interfaces', () => {
-  assert.deepEqual(buildProviderProbeTargets(), ['weworker', 'webwright'])
+test('model availability checks probe only the unified primary interface', () => {
+  assert.deepEqual(buildProviderProbeTargets(), ['weworker'])
 })
 
-test('settings checklist probes both built-in interfaces and displays separate results and logs', async () => {
+test('settings checklist probes the unified primary interface and displays results and logs', async () => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost', pretendToBeVisual: true })
   const replacements = {
     window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
@@ -36,17 +36,14 @@ test('settings checklist probes both built-in interfaces and displays separate r
       active_provider: 'builtin', model: 'ark-code-latest', providers: { builtin: { provider_id: 'builtin', has_key: true, model: 'ark-code-latest' } },
     })
     if (path === '/settings/provider/probe') {
-      const exploration = body.target === 'webwright'
-      const result = exploration
-        ? (failExplore
-          ? { ok: false, error: 'auth_failed', detail: 'Fixture exploration authentication failed', protocol: 'openai_chat_completions' }
-          : { ok: true, model: 'fixture-explore', protocol: 'openai_chat_completions' })
+      const result = failExplore
+        ? { ok: false, error: 'auth_failed', detail: 'Fixture authentication failed', protocol: 'anthropic_messages' }
         : { ok: true, model: 'fixture-chat', protocol: 'anthropic_messages' }
-      const retryCount = exploration ? 1 : 0
+      const retryCount = failExplore ? 1 : 0
       return new Response([
         { type: 'attempt', retry_count: 0 },
         ...(retryCount ? [{ type: 'attempt', retry_count: retryCount }] : []),
-        { type: 'result', result: { ...result, retry_count: retryCount, attempt_elapsed_ms: exploration ? 3000 : 1000 } },
+        { type: 'result', result: { ...result, retry_count: retryCount, attempt_elapsed_ms: failExplore ? 3000 : 1000 } },
       ].map(event => JSON.stringify(event) + '\n').join(''), { headers: { 'Content-Type': 'application/x-ndjson' } })
     }
     throw new Error('Unexpected fixture request: ' + path)
@@ -67,7 +64,7 @@ test('settings checklist probes both built-in interfaces and displays separate r
     const save = [...document.querySelectorAll('button')].find(element => element.textContent === '保存')
     await act(async () => save.click())
     assert.ok(document.querySelector('[aria-label="连通性检查"]'))
-    assert.deepEqual(calls.filter(c => c.path.endsWith('/provider/probe')).map(c => c.body.target), ['weworker', 'webwright'])
+    assert.deepEqual(calls.filter(c => c.path.endsWith('/provider/probe')).map(c => c.body.target), ['weworker'])
     assert.equal(calls.filter(call => call.path === '/settings/provider').length, 1)
     const runCheck = async () => {
       const button = [...document.querySelectorAll('button')].find(e => e.textContent.includes('测试连通性'))
@@ -78,37 +75,29 @@ test('settings checklist probes both built-in interfaces and displays separate r
       return checklist
     }
     let checklist = await runCheck()
-    assert.equal(checklist.querySelectorAll('[role="listitem"]').length, 2)
-    assert.match(checklist.textContent, /WeWorker 对话接口.*连接成功 · fixture-chat/)
-    assert.match(checklist.textContent, /Adapter工坊·探索接口.*连接成功 · fixture-explore/)
+    assert.equal(checklist.querySelectorAll('[role="listitem"]').length, 1)
+    assert.match(checklist.textContent, /WeWorker 模型接口.*连接成功 · fixture-chat/)
     assert.match(checklist.textContent, /全部通过/)
-    assert.doesNotMatch(checklist.textContent, /WeWorker 对话接口.*\（1\/30s/)
-    assert.match(checklist.textContent, /Adapter工坊·探索接口.*（3\/30s，重试1次）/)
+    assert.doesNotMatch(checklist.textContent, /WeWorker 模型接口.*\（1\/30s/)
     const probeCalls = () => calls.filter(c => c.path.endsWith('/provider/probe')).map(c => [c.body.target, c.body.probe_timeout_seconds])
-    assert.deepEqual(probeCalls(), [['weworker', 30], ['webwright', 30], ['weworker', 30], ['webwright', 30]])
+    assert.deepEqual(probeCalls(), [['weworker', 30], ['weworker', 30]])
     const nav = name => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === name)
     assert.equal(document.querySelector('input[aria-label="WeWorker 对话接口超时（秒）"]'), null)
     localStorage.setItem('model_probe_timeout_weworker', '42')
     await act(async () => nav('网络').click())
     const chatTimeout = document.querySelector('input[aria-label="WeWorker 对话接口超时（秒）"]')
-    const exploreTimeout = document.querySelector('input[aria-label="Adapter 工坊探索接口超时（秒）"]')
     assert.equal(chatTimeout.value, '42')
-    assert.equal(exploreTimeout.value, '30')
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(exploreTimeout, '57')
-      exploreTimeout.dispatchEvent(new window.Event('input', { bubbles: true }))
-    })
-    assert.equal(localStorage.getItem('model_probe_timeout_webwright'), '57')
+    assert.equal(document.querySelector('input[aria-label="Adapter 工坊探索接口超时（秒）"]'), null)
     await act(async () => nav('模型').click())
     failExplore = true
     checklist = await runCheck()
-    assert.deepEqual(probeCalls().slice(-2), [['weworker', 42], ['webwright', 57]])
+    assert.deepEqual(probeCalls().slice(-1), [['weworker', 42]])
     assert.match(checklist.textContent, /检查未通过（仍可切换）/)
-    assert.match(checklist.querySelector('.is-failure').textContent, /Adapter工坊·探索接口.*Fixture exploration authentication failed/)
+    assert.match(checklist.querySelector('.is-failure').textContent, /WeWorker 模型接口.*Fixture authentication failed/)
     const logs = [...checklist.querySelectorAll('button')].find(e => e.textContent === '显示日志')
     await act(async () => logs.click())
-    assert.match(checklist.textContent, /WeWorker 对话接口.*（1\/42s，重试0次）/)
-    assert.match(checklist.querySelector('.model-probe-checklist__message.is-expanded').closest('[role="list"]').textContent, /fixture-chat.*Fixture exploration authentication failed/)
+    assert.match(checklist.textContent, /WeWorker 模型接口.*（3\/42s，重试1次）/)
+    assert.match(checklist.querySelector('.model-probe-checklist__message.is-expanded').closest('[role="list"]').textContent, /Fixture authentication failed/)
     await act(async () => useSettingsStore.setState({ activeProvider: 'deepseek' }))
     const switchButton = [...document.querySelectorAll('button')].find(button => button.textContent === '切换使用')
     assert.ok(switchButton)
@@ -132,7 +121,7 @@ test('settings checklist probes both built-in interfaces and displays separate r
     await act(async () => nav('保存').click())
     assert.ok(dialog())
     await act(async () => nav('确定').click())
-    assert.deepEqual(calls.slice(start).filter(c => ['/settings/provider/probe', '/settings/provider'].includes(c.path)).map(c => c.body.target || c.body.activate), ['weworker', 'webwright', true])
+    assert.deepEqual(calls.slice(start).filter(c => ['/settings/provider/probe', '/settings/provider'].includes(c.path)).map(c => c.body.target || c.body.activate), ['weworker', true])
     assert.equal(useSettingsStore.getState().activeProvider, 'builtin')
     assert.match(document.querySelector('[aria-label="连通性检查"]').textContent, /检查未通过/)
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)) })
@@ -149,10 +138,10 @@ test('settings checklist probes both built-in interfaces and displays separate r
     const openAiStart = calls.length
     await act(async () => nav('测试模型可用性').click())
     const openAiRequests = calls.slice(openAiStart).filter(c => c.path.endsWith('/provider/probe')).map(c => c.body)
-    assert.deepEqual(openAiRequests.map(body => body.target), ['weworker', 'webwright'])
+    assert.deepEqual(openAiRequests.map(body => body.target), ['weworker'])
     assert.ok(openAiRequests.every(body => body.model === 'fixture-chat' && body.openai_model === undefined && body.openai_base_url === undefined))
     await act(async () => row('Fixture Anthropic').click())
-    assert.ok(nav('高级配置'))
+    assert.equal(nav('高级配置'), undefined)
   } finally {
     await act(async () => root?.unmount())
     await server?.close()

@@ -74,8 +74,12 @@ class ManagedModelConfig:
         }
         if values["model_class"] not in expected_classes[values["protocol"]]:
             raise ManagedModelConfigError("WeWorker returned an incompatible model class.")
-        expected_output = {"anthropic_messages": "anthropic_json_schema", "openai_chat_completions": "openai_json_object", "openai_responses": "openai_json_schema"}[values["protocol"]]
-        if values["structured_output"] != expected_output:
+        expected_output = {
+            "anthropic_messages": {"anthropic_json_prompt", "anthropic_json_schema"},
+            "openai_chat_completions": {"openai_json_object"},
+            "openai_responses": {"openai_json_schema"},
+        }[values["protocol"]]
+        if values["structured_output"] not in expected_output:
             raise ManagedModelConfigError("WeWorker returned an incompatible structured-output mode.")
         parsed = urlparse(values["base_url"])
         if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password or (parsed.query and not full_url) or parsed.fragment:

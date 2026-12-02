@@ -94,22 +94,19 @@ describe('conversation-specific model configuration', () => {
   })
   it('pins the effective source model across global activation and reads the current Workshop credentials', () => {
     const settings = { ...defaults(), model_selection_revision: 'before' }
-    const a = settings.model_configurations!['example-a']
     const b = settings.model_configurations!['example-b']
-    a.openai_base_url = 'https://example.com/workshop'
-    a.openai_model = 'workshop-a'
-    const selected = selectGenerationModel(settings, { provider: '__exploration__:example-b', model: 'ignored-shared-model', selection_revision: 'before' })
-    expect(selected).toEqual({ provider: 'example-b', model: 'default-b', selection_revision: 'before' })
+    const selected = selectGenerationModel(settings, { provider: '__exploration__:example-b', model: 'session-b', selection_revision: 'before' })
+    expect(selected).toEqual({ provider: 'example-b', model: 'session-b', selection_revision: 'before' })
     const activated = { ...settings, model_selection_revision: 'after', model_configurations: {
       ...settings.model_configurations, 'example-b': { ...b, model: 'new-b', api_key: 'fixture-key-rotated' },
     } }
-    expect(selectGenerationModel(activated, selected)).toEqual({ provider: 'example-a', model: 'workshop-a', selection_revision: 'after' })
+    expect(selectGenerationModel(activated, selected)).toEqual({ provider: 'example-a', model: 'default-a', selection_revision: 'after' })
     const generationWork = { workId: 'owned', explorationId: 'example', runId: 'round-one' }
     expect(resolveWorkModelSettings('owned', activated, { ...generationWork, modelSelection: selected })).toMatchObject({
-      model: 'default-b', api_key: 'fixture-key-rotated', base_url: 'https://example.org/infer', base_url_is_full: true,
+      model: 'session-b', api_key: 'fixture-key-rotated', base_url: 'https://example.org/infer', base_url_is_full: true,
       active_weworker_protocol: 'openai_chat_completions', active_auth_type: 'auth_token', context_limit: 128000,
     })
-    expect(resolveWorkModelSettings('owned', activated, generationWork).model).toBe('workshop-a')
+    expect(resolveWorkModelSettings('owned', activated, generationWork).model).toBe('default-a')
   })
 
   it('returns a read-only Workshop status and refuses ordinary model overrides for generation', () => {

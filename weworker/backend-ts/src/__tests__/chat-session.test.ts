@@ -160,8 +160,9 @@ it('uses only the resolved Workshop runtime for an owned generation turn', async
     expect(sessions).toHaveLength(0)
     expect(await collect([message('u1', 'Example task')])).toEqual([expect.objectContaining({ type: 'error' })])
     const defaults = { ...settings, model_configurations: { 'fixture-config': {
-      provider_id: 'custom', model: 'ordinary-model', api_key: 'fixture-chat-key', auth_type: 'api_key' as const,
-      base_url: 'https://example.com/main', context_limit: 128_000, openai_base_url: 'https://example.org/workshop', openai_api_key: 'fixture-workshop-key',
+      provider_id: 'custom', model: 'ordinary-model', api_key: 'fixture-workshop-key', auth_type: 'api_key' as const,
+      weworker_protocol: 'openai_chat_completions' as const,
+      base_url: 'https://example.org/workshop', context_limit: 128_000, openai_base_url: '',
     } } }
     const workshopSettings = resolveWorkModelSettings('work-a', defaults)
     const events = await collect([message('u1', 'Example task')], { directRoute: { status: 'miss' } }, workshopSettings)

@@ -16,10 +16,10 @@
         "baseUrl": "https://ark.cn-beijing.volces.com/api/plan"
       },
       "webwright": {
-        "protocol": "openai_chat_completions",
-        "modelClass": "zhipu",
-        "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
-        "structuredOutput": "openai_json_object"
+        "protocol": "anthropic_messages",
+        "modelClass": "anthropic",
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/plan",
+        "structuredOutput": "anthropic_json_prompt"
       },
       "fixed": false,
       "builtin": true,
@@ -34,15 +34,16 @@
       "name": "智谱 GLM",
       "models": [],
       "defaultModel": "",
+      "modelsBaseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
       "weworker": {
         "protocol": "anthropic_messages",
         "baseUrl": "https://open.bigmodel.cn/api/anthropic"
       },
       "webwright": {
-        "protocol": "openai_chat_completions",
-        "modelClass": "zhipu",
-        "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
-        "structuredOutput": "openai_json_object"
+        "protocol": "anthropic_messages",
+        "modelClass": "anthropic",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "structuredOutput": "anthropic_json_prompt"
       },
       "fixed": true,
       "builtin": false,
@@ -60,15 +61,16 @@
       "name": "DeepSeek",
       "models": [],
       "defaultModel": "",
+      "modelsBaseUrl": "https://api.deepseek.com",
       "weworker": {
         "protocol": "anthropic_messages",
         "baseUrl": "https://api.deepseek.com/anthropic"
       },
       "webwright": {
-        "protocol": "openai_chat_completions",
-        "modelClass": "openai_chat",
-        "baseUrl": "https://api.deepseek.com",
-        "structuredOutput": "openai_json_object"
+        "protocol": "anthropic_messages",
+        "modelClass": "anthropic",
+        "baseUrl": "https://api.deepseek.com/anthropic",
+        "structuredOutput": "anthropic_json_prompt"
       },
       "fixed": true,
       "builtin": false,
@@ -91,10 +93,10 @@
         "baseUrl": "https://api.openai.com/v1"
       },
       "webwright": {
-        "protocol": "openai_chat_completions",
-        "modelClass": "openai_chat",
-        "baseUrl": "https://api.openai.com/v1",
-        "structuredOutput": "openai_json_object"
+        "protocol": "anthropic_messages",
+        "modelClass": "anthropic",
+        "baseUrl": "",
+        "structuredOutput": "anthropic_json_prompt"
       },
       "fixed": true,
       "builtin": false,
@@ -117,10 +119,10 @@
         "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1"
       },
       "webwright": {
-        "protocol": "openai_chat_completions",
-        "modelClass": "openai_chat",
-        "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        "structuredOutput": "openai_json_object"
+        "protocol": "anthropic_messages",
+        "modelClass": "anthropic",
+        "baseUrl": "",
+        "structuredOutput": "anthropic_json_prompt"
       },
       "fixed": true,
       "builtin": false,
@@ -143,10 +145,10 @@
         "baseUrl": ""
       },
       "webwright": {
-        "protocol": "openai_chat_completions",
-        "modelClass": "openai_chat",
+        "protocol": "anthropic_messages",
+        "modelClass": "anthropic",
         "baseUrl": "",
-        "structuredOutput": "openai_json_object"
+        "structuredOutput": "anthropic_json_prompt"
       },
       "fixed": false,
       "builtin": false,

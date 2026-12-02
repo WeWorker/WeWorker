@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import random
-from webwright.models.thinking import apply_thinking
 from typing import Any, Literal
+from urllib.parse import urlparse
+from webwright.models.thinking import apply_thinking
 
 from webwright.models.base import (
     BaseModel,
@@ -136,12 +137,35 @@ def _metrics_input_from_anthropic(
     return items
 
 
+def _is_local_relay_endpoint(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "http"
+        and parsed.hostname == "127.0.0.1"
+        and parsed.path.startswith("/internal/webwright/llm-relay/")
+    )
+
+
+def _strip_thinking_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    payload.pop("thinking", None)
+    output_config = payload.get("output_config")
+    if isinstance(output_config, dict):
+        output_config.pop("effort", None)
+        if not output_config:
+            payload.pop("output_config", None)
+    return payload
+
+
 class AnthropicModelConfig(BaseModelConfig):
     model_name: OptStr = "claude-opus-4-7"
     anthropic_api_key: OptStr = ""
     anthropic_endpoint: OptStr = "https://api.anthropic.com/v1/messages"
     anthropic_version: OptStr = "2023-06-01"
     anthropic_auth_type: Literal["api_key", "auth_token"] = "api_key"
+    structured_output: Literal["anthropic_json_prompt", "anthropic_json_schema"] = "anthropic_json_prompt"
     max_output_tokens: int = 40000
 
 
@@ -161,6 +185,11 @@ class AnthropicModel(BaseModel):
                else {"x-api-key": self.config.anthropic_api_key}),
             "anthropic-version": self.config.anthropic_version,
         }
+
+    def _json_mode_headers(self) -> dict[str, str]:
+        if _is_local_relay_endpoint(self._post_url()):
+            return {"X-WeWorker-Json-Mode": "object"}
+        return {}
 
     def _post_url(self) -> str:
         return self.config.anthropic_endpoint
@@ -184,11 +213,25 @@ class AnthropicModel(BaseModel):
             schema_name="playwright_step",
         )
 
+    def _build_repair_payload(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        raw_text: str,
+        error: str,
+    ) -> dict[str, Any]:
+        payload = self._build_payload(messages)
+        if not raw_text.strip() or "max_tokens" in error or "length" in error:
+            _strip_thinking_from_payload(payload)
+        return payload
+
     def _build_text_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload = self._build_payload(messages)
-        payload["output_config"].pop("format", None)
-        if not payload["output_config"]:
-            payload.pop("output_config")
+        output_config = payload.get("output_config")
+        if isinstance(output_config, dict):
+            output_config.pop("format", None)
+            if not output_config:
+                payload.pop("output_config", None)
         return payload
 
     def _build_structured_payload(
@@ -204,13 +247,33 @@ class AnthropicModel(BaseModel):
             "model": self.config.model_name,
             "messages": anth_messages,
             "max_tokens": self.config.max_output_tokens,
-            "output_config": {
-                "format": {"type": "json_schema", "schema": schema}
-            },
+            "stream": False,
         }
+        if self.config.structured_output == "anthropic_json_schema":
+            payload["output_config"] = {
+                "format": {"type": "json_schema", "schema": schema}
+            }
         if system_prompt:
             payload["system"] = system_prompt
         return apply_thinking(payload, effort=self.config.thinking_effort, model=self.config.model_name, protocol="anthropic")
+
+    def _build_structured_repair_payload(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        schema: dict[str, Any],
+        schema_name: str,
+        raw_text: str,
+        error: str,
+    ) -> dict[str, Any]:
+        payload = self._build_structured_payload(
+            messages,
+            schema=schema,
+            schema_name=schema_name,
+        )
+        if not raw_text.strip() or "max_tokens" in error or "length" in error:
+            _strip_thinking_from_payload(payload)
+        return payload
 
     def _request_metrics_input(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         return _metrics_input_from_anthropic(payload.get("system"), payload.get("messages") or [])

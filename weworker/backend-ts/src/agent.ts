@@ -1225,7 +1225,7 @@ export async function* streamChat(...args: Parameters<typeof streamChatWithBaseU
   if (workId && isExplorationConversation(workId)) {
     if (args[3]?.warmupOnly) return
     if (!isGenerationModelSettings(args[1])) {
-      yield { type: 'error', content: 'Adapter 工坊模型不可用，请检查对应的 OpenAI 接口配置' }
+      yield { type: 'error', content: 'Adapter 工坊模型不可用，请检查对应的模型配置' }
       return
     }
     args[3] = { ...args[3], directRoute: undefined, thinkingEffort: args[1].exploration_thinking_effort }

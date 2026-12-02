@@ -15,7 +15,7 @@ import { useWebsiteExplorationStore } from '../../store/website-exploration.js'
 import '../chat/model-selector.css'
 
 const selectionProvider = item => item.selection_provider || `__exploration__:${item.id}`
-const hasExplorationEndpoint = item => item?.has_key && item.base_url && item.protocol === 'openai_chat_completions'
+const hasExplorationEndpoint = item => Boolean(item?.has_key && item.base_url)
 
 export default function ExplorationModelSelector({ disabled, usage, conversationId, draftModelKey = 'site/new/instruction/model', onPendingChange, onReadyChange, children }) {
   const providers = useSettingsStore(s => s.providers)
@@ -54,7 +54,7 @@ export default function ExplorationModelSelector({ disabled, usage, conversation
       if (!entry) {
         selectionRef.current = null
         setConfig({ ...available, selection: null, selected_provider: '', effective_model: '' })
-        setError('请先在设置 → 模型中配置 Adapter 工坊 OpenAI 接口')
+        setError('请先在设置 → 模型中配置可用模型')
         return
       }
       const selection = { provider: selectionProvider(entry), model: previous ? saved.model : entry.model,
@@ -118,7 +118,7 @@ export default function ExplorationModelSelector({ disabled, usage, conversation
   }
   async function providerSelection(entry) {
     if (!entry?.configured) {
-      if (!hasExplorationEndpoint(entry)) throw new Error('请先在设置 → 模型中配置该供应商的 Adapter 工坊 OpenAI 接口')
+      if (!hasExplorationEndpoint(entry)) throw new Error('请先在设置 → 模型中配置该供应商的模型接口')
       const catalog = await api.listExplorationModels({ provider: selectionProvider(entry) })
       const model = catalog.models?.find(value => typeof value === 'string' && value.trim())
       if (!model) throw new Error('未获取到可用模型，请在设置 → 模型中选择或填写模型')
@@ -148,7 +148,7 @@ export default function ExplorationModelSelector({ disabled, usage, conversation
       setError(''); setKeyProvider(entry); return
     }
     if (!entry.configured && !hasExplorationEndpoint(entry)) {
-      setError('请先在设置 → 模型中配置该供应商的 Adapter 工坊 OpenAI 接口'); return
+      setError('请先在设置 → 模型中配置该供应商的模型接口'); return
     }
     await save({ provider: id, model: entry.configured ? entry.model : '' })
   }
@@ -160,7 +160,7 @@ export default function ExplorationModelSelector({ disabled, usage, conversation
       await useSettingsStore.getState().saveProvider(keyProvider.id, { api_key: apiKey })
       const available = await api.getExplorationModel()
       const entry = available.providers?.find(item => item.id === keyProvider.id)
-      if (!entry?.configured && !hasExplorationEndpoint(entry)) throw new Error('API Key 已保存，请在设置 → 模型中配置该供应商的 Adapter 工坊 OpenAI 接口')
+      if (!entry?.configured && !hasExplorationEndpoint(entry)) throw new Error('API Key 已保存，请在设置 → 模型中配置该供应商的模型接口')
       await persistSelection(await providerSelection(entry))
     } finally {
       pendingRef.current = false; setPending(false); onPendingChange?.(false)

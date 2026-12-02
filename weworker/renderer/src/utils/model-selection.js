@@ -123,10 +123,8 @@ export function buildProbeResultRows(results) {
   })
 }
 
-export function buildProviderProbeTargets(providerId, openAiBaseUrl, weworkerProtocol) {
-  const sharedWorkshop = weworkerProtocol === 'openai_chat_completions' || weworkerProtocol === 'openai_responses'
-  if (providerId === 'custom' && !sharedWorkshop && !String(openAiBaseUrl || '').trim()) return ['weworker']
-  return ['weworker', 'webwright']
+export function buildProviderProbeTargets() {
+  return ['weworker']
 }
 
 export function buildChatProviderOptions(providerList, providers, activeProvider) {

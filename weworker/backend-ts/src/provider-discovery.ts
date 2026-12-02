@@ -232,12 +232,11 @@ export async function discoverLocalProviders(options: DiscoveryOptions = {}) {
     const timeoutMs = options.validateTimeoutMs ?? 6000
     await Promise.all(grouped.map(async (item) => {
       const config = item.configuration
-      const { validation, workshop, preset } = await detectValidatedWorkshop(config, fetchImpl, timeoutMs)
+      const { validation } = await detectValidatedWorkshop(config, fetchImpl, timeoutMs)
       item.validation = validation
       if (!validation.ok) return
-      Object.assign(config, workshop)
-      item.presetWorkshop = preset
-      item.workshopUnavailable = !workshop.openai_base_url
+      item.presetWorkshop = false
+      item.workshopUnavailable = false
     }))
   }
   return { providers: grouped, issues: [...issues] }

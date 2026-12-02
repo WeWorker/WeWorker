@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { Express } from 'express'
 import type { Settings } from './config.js'
-import type { ProviderEntry } from './llm-egress.js'
-import { probeProviderProtocol, listProviderModels, type ProtocolProbeResult } from './provider-model-services.js'
-import { builtinExplorationAccess, defaultWebwrightModelSelection, modelSettingsExplorationEntry, resolveWebwrightModelConfig } from './webwright-model-config.js'
+import { isOpenAiProtocol, type ProviderEntry } from './llm-egress.js'
+import { probeMainConnection, listProviderModels, type ProtocolProbeResult } from './provider-model-services.js'
+import { builtinExplorationAccess, defaultWebwrightModelSelection, modelSettingsExplorationEntry, resolveWebwrightModelConfig, resolveWebwrightUpstreamConfig } from './webwright-model-config.js'
 import { resolveConversationModelSettings, parseConversationModel, type ConversationModel } from './conversation-models.js'
 import { getProvider, PROVIDERS } from './provider-registry.js'
 import { buildModelConfigurationNames, getModelConfiguration } from './model-configurations.js'
@@ -54,7 +54,7 @@ export function createExplorationModelService(fetchImpl: typeof fetch = fetch) {
     try { formMain = resolveConversationModelSettings(settings, { provider: selectedExplorationProvider,
       model: saved?.model || formProvider?.defaultModel || selection.model }) } catch { /* Incomplete configuration. */ }
     const builtin = formProvider?.builtin ? builtinExplorationAccess(formProvider) : undefined
-    const candidateUrl = saved?.base_url || builtin?.openaiBaseUrl || ''
+    const candidateUrl = saved?.base_url || builtin?.anthropicBaseUrl || ''
     const scoped = configurationId ? { ...settings, exploration_model_selection: {
       provider: configurationId, model: saved?.model || formProvider?.defaultModel || '', thinking_effort: 'off' as const,
       ...(settings.model_selection_revision ? { selection_revision: settings.model_selection_revision } : {}),
@@ -62,11 +62,13 @@ export function createExplorationModelService(fetchImpl: typeof fetch = fetch) {
     if (configurationId) {
       try { effective = resolveWebwrightModelConfig(scoped) } catch { effective = undefined }
     }
+    let upstream: ReturnType<typeof resolveWebwrightUpstreamConfig> | undefined
+    try { upstream = resolveWebwrightUpstreamConfig(scoped) } catch { upstream = undefined }
     const names = buildModelConfigurationNames(settings)
     return {
       model_selection_revision: settings.model_selection_revision || '',
       health_scope: effective ? createHash('sha256').update(JSON.stringify([
-        effective.provider_id, effective.protocol, effective.base_url, effective.base_url_is_full, effective.api_key, effective.auth_type,
+        effective.provider_id, upstream?.protocol || effective.protocol, effective.base_url, effective.base_url_is_full, effective.api_key, effective.auth_type,
       ])).digest('hex') : '',
       selected_provider: selection.provider,
       effective_model: effective?.model || '',
@@ -80,7 +82,7 @@ export function createExplorationModelService(fetchImpl: typeof fetch = fetch) {
       configured_base_url: candidateUrl,
       has_independent_key: false,
       main_model: formMain?.model || settings.model,
-      use_main_key: saved?.use_main_key ?? true,
+      use_main_key: true,
       has_key: Boolean(effective?.api_key),
       status: verified === fingerprint(scoped) ? 'connected' : 'pending',
       active_provider: selectedExplorationProvider,
@@ -88,8 +90,8 @@ export function createExplorationModelService(fetchImpl: typeof fetch = fetch) {
       fixed_provider: Boolean(formProvider && formProvider.id !== 'custom'),
       fixed_model: formProvider?.fixedModel === true,
       builtin: formProvider?.builtin === true,
-      protocol: 'openai_chat_completions' as const,
-      auth_type: 'auth_token',
+      protocol: upstream?.protocol || saved?.protocol || formProvider?.weworker.protocol || 'anthropic_messages',
+      auth_type: upstream?.auth_type || saved?.auth_type || formProvider?.authType || 'api_key',
       candidate_url_is_full: saved?.base_url_is_full === true,
       configured_model: saved?.model || (formProvider?.builtin ? formProvider.defaultModel : ''),
       configured_base_url_is_full: saved?.base_url_is_full === true,
@@ -110,10 +112,10 @@ export function createExplorationModelService(fetchImpl: typeof fetch = fetch) {
           fixed_provider: id === provider.id && provider.fixed === true,
           builtin: provider.builtin === true,
           saved_exploration: Boolean(saved),
-          base_url: provider.builtin ? builtin?.openaiBaseUrl || '' : provider.id === 'custom' ? saved?.base_url || '' : provider.webwright.baseUrl,
-          protocol: provider.id === 'custom' ? saved?.protocol || 'openai_chat_completions' : provider.webwright.protocol,
+          base_url: provider.builtin ? builtin?.anthropicBaseUrl || '' : saved?.base_url || provider.weworker.baseUrl,
+          protocol: provider.builtin ? builtin?.provider.weworker.protocol || provider.weworker.protocol : saved?.protocol || provider.weworker.protocol,
           base_url_is_full: saved?.base_url_is_full === true,
-          auth_type: provider.builtin ? 'auth_token' : saved?.auth_type || 'api_key',
+          auth_type: provider.builtin ? builtin?.anthropicAuthType || provider.authType || 'auth_token' : saved?.auth_type || provider.authType || 'api_key',
           has_key: Boolean(builtin || saved?.api_key),
           configured: Boolean(names[id] && (builtin?.model || (saved?.api_key && saved.model && saved.base_url))),
         }
@@ -122,20 +124,33 @@ export function createExplorationModelService(fetchImpl: typeof fetch = fetch) {
   }
   async function check(settings: Settings, force = false): Promise<ProtocolProbeResult> {
     const id = fingerprint(settings)
-    const config = resolveWebwrightModelConfig(settings)
-    if (!force && verified === id) return { ok: true, target: 'webwright', protocol: config.protocol, model: config.model }
+    const upstream = resolveWebwrightUpstreamConfig(settings)
+    if (!force && verified === id) return { ok: true, target: 'webwright', protocol: upstream.protocol, model: upstream.model }
     if (pending.has(id)) return pending.get(id)!
+    const baseProvider = getProvider(upstream.provider_id)
     const provider: ProviderEntry = {
-      id: config.provider_id === 'builtin_dev' ? config.provider_id : 'custom',
+      id: baseProvider && baseProvider.id !== 'custom' ? baseProvider.id : 'custom',
       name: 'Adapter工坊·探索模型', models: [], defaultModel: '',
-      weworker: { protocol: 'anthropic_messages', baseUrl: '' },
-      webwright: { protocol: config.protocol, baseUrl: config.base_url, modelClass: config.model_class, structuredOutput: config.structured_output },
+      weworker: { protocol: upstream.protocol, baseUrl: upstream.base_url },
+      webwright: { protocol: 'anthropic_messages', baseUrl: upstream.base_url, modelClass: 'anthropic', structuredOutput: 'anthropic_json_prompt' },
     }
-    const request = probeProviderProtocol({ provider, apiKey: config.api_key, model: config.model, target: 'webwright', verifyResponse: true,
-      anthropicBaseUrl: config.base_url, openaiBaseUrl: config.base_url,
-      anthropicFullUrl: config.base_url_is_full === true, openaiFullUrl: config.base_url_is_full === true,
-      anthropicAuthType: config.auth_type }, fetchImpl)
-      .then(result => { if (result.ok) verified = id; else if (verified === id) verified = ''; return result })
+    const openai = isOpenAiProtocol(upstream.protocol)
+    const request = probeMainConnection({
+      provider, apiKey: upstream.api_key, model: upstream.model,
+      weworkerProtocol: upstream.protocol, weworkerBaseUrl: upstream.base_url, weworkerFullUrl: upstream.base_url_is_full === true,
+      anthropicBaseUrl: openai ? undefined : upstream.base_url,
+      anthropicFullUrl: !openai && upstream.base_url_is_full === true,
+      openaiBaseUrl: openai ? upstream.base_url : undefined,
+      openaiFullUrl: openai && upstream.base_url_is_full === true,
+      anthropicAuthType: upstream.auth_type,
+      autoAuth: false,
+    }, fetchImpl)
+      .then(result => {
+        const mapped: ProtocolProbeResult = { ...result, target: 'webwright' }
+        if (mapped.ok) verified = id
+        else if (verified === id) verified = ''
+        return mapped
+      })
       .finally(() => pending.delete(id))
     pending.set(id, request)
     return request
@@ -213,20 +228,37 @@ export function registerExplorationModelRoutes(app: Express, deps: {
       if (!provider) throw new Error('请选择有效的网站探索供应商')
       if (provider.builtin && provider.fixedModel) { res.json({ models: [provider.defaultModel], source: 'fallback' }); return }
       const saved = modelSettingsExplorationEntry(settings, id)
-      if (!saved?.api_key) throw new Error('请先在模型配置中保存 Adapter 工坊的 API Key')
+      if (!saved?.api_key) throw new Error('请先在模型配置中保存 API Key')
       // Catalog discovery needs endpoint credentials before the user has a
       // model. This temporary resolver value is never saved or sent to a model.
-      const config = resolveWebwrightModelConfig(settings, {
+      const upstream = resolveWebwrightUpstreamConfig(settings, {
         provider: `__exploration__:${id}`, model: req.body?.model || saved.model || configuration?.model || settings.model || 'model-catalog',
       })
-      const entry: ProviderEntry = { ...provider, id: 'custom', weworker: { protocol: config.protocol, baseUrl: config.base_url },
-        webwright: { protocol: config.protocol, baseUrl: config.base_url, modelClass: config.model_class, structuredOutput: config.structured_output } }
-      const catalog = await listProviderModels({ provider: entry, apiKey: config.api_key, openaiApiKey: config.api_key,
-        target: 'webwright', openaiBaseUrl: config.base_url, openaiFullUrl: config.base_url_is_full,
-        openaiModelsUrl: saved.models_url,
-        openaiModelsUrlIsFull: saved.models_url_is_full,
+      const openai = isOpenAiProtocol(upstream.protocol)
+      const entry: ProviderEntry = {
+        ...provider,
+        id: provider.id === 'custom' ? 'custom' : provider.id,
+        weworker: { protocol: upstream.protocol, baseUrl: upstream.base_url },
+        webwright: { protocol: 'anthropic_messages', baseUrl: upstream.base_url, modelClass: 'anthropic', structuredOutput: 'anthropic_json_prompt' },
+      }
+      const catalog = await listProviderModels({
+        provider: entry,
+        apiKey: upstream.api_key,
+        openaiApiKey: upstream.api_key,
+        target: 'weworker',
+        weworkerProtocol: upstream.protocol,
+        weworkerBaseUrl: upstream.base_url,
+        weworkerFullUrl: upstream.base_url_is_full,
+        anthropicBaseUrl: openai ? undefined : upstream.base_url,
+        anthropicFullUrl: !openai && upstream.base_url_is_full,
+        openaiBaseUrl: openai ? upstream.base_url : undefined,
+        openaiFullUrl: openai && upstream.base_url_is_full,
+        anthropicAuthType: upstream.auth_type,
+        modelsUrl: saved.models_url,
+        modelsUrlIsFull: saved.models_url_is_full,
+        modelsAuthType: saved.models_auth_type,
       }, deps.fetchImpl)
-      const redact = (value: string) => value.split(config.api_key).join('[REDACTED]')
+      const redact = (value: string) => value.split(upstream.api_key).join('[REDACTED]')
       res.json({ ...catalog, models: catalog.models.map(redact), ...(catalog.warning ? { warning: redact(catalog.warning) } : {}) })
     } catch (error) { res.status(400).json({ detail: error instanceof Error ? error.message : '获取模型列表失败' }) }
   })

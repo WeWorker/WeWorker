@@ -132,7 +132,7 @@ test('discovery opens a preview dialog and imports only a clicked row without sw
   assert.equal(document.querySelector('.app-dropdown-select__removable-option'), null)
 })
 
-test('discovery shows only a verified OpenAI sibling alongside the original Anthropic protocol', async () => {
+test('discovery displays only the primary protocol without a separate OpenAI workshop section', async () => {
   detectResponse = () => Response.json({ candidates: [
     { ...candidates[0], openai_base_url: 'https://example.com/v1', openai_model: 'fixture-model' },
     { ...candidates[0], source_id: 'fixture-failed', name: 'Failed sibling', validation: { ok: false, detail: 'HTTP 401' } },
@@ -142,9 +142,8 @@ test('discovery shows only a verified OpenAI sibling alongside the original Anth
   await click(button('自动识别'))
   const rows = document.querySelectorAll('.local-model-discovery__list li')
   assert.match(rows[0].textContent, /Anthropic/)
-  assert.match(rows[0].textContent, /OpenAI Chat Completions/)
-  assert.match(rows[0].textContent, /https:\/\/example.com\/v1/)
-  assert.equal(rows[0].querySelector('[aria-label="已验证的 OpenAI 接口"]') !== null, true)
+  assert.doesNotMatch(rows[0].textContent, /OpenAI Chat Completions/)
+  assert.equal(rows[0].querySelector('[aria-label="已验证的 OpenAI 接口"]'), null)
   assert.doesNotMatch(rows[1].textContent, /OpenAI/)
   assert.match(rows[1].textContent, /HTTP 401/)
 })
@@ -254,60 +253,26 @@ test('model settings put Add and Discover first in the model list below search',
   assert.ok(document.querySelector('[data-model-configuration="model-fixture"].is-selected'))
 })
 
-test('custom configurations keep separate conversation and exploration interfaces', async t => {
+test('custom configurations use a single unified model interface without an OpenAI workshop section', async t => {
   const timeout = globalThis.setTimeout
   t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => delay === 2000 ? 0 : timeout(callback, delay, ...args))
   state.providers['model-fixture'] = { ...imported, openai_base_url: 'https://example.org/old', openai_model: 'old-model', has_openai_key: true }
   store.setState({ providers: state.providers, activeProvider: 'model-fixture' })
   await act(async () => root.render(React.createElement(SettingsPage)))
   assert.ok(document.querySelector('[aria-label="WeWorker 对话接口"]'))
-  assert.ok(button('高级配置'))
-  await click(button('高级配置'))
-  assert.equal(document.querySelector('[aria-label="OpenAI 接口地址"]').value, 'https://example.org/old')
-  assert.match(document.querySelector('[aria-label="Adapter工坊探索模型"]').textContent, /old-model/)
+  assert.equal(button('高级配置'), undefined)
+  assert.equal(document.querySelector('[aria-label="OpenAI 接口地址"]'), null)
+  assert.equal(document.querySelector('[aria-label="Adapter工坊探索模型"]'), null)
   const catalogs = calls.filter(c => c.endpoint === '/settings/provider/models')
   assert.ok(catalogs.some(c => JSON.parse(c.body).target === 'weworker'))
-  assert.ok(catalogs.some(c => JSON.parse(c.body).target === 'webwright'))
   await click(button('测试模型可用性'))
   const probes = calls.filter(c => c.endpoint === '/settings/provider/probe')
-  assert.deepEqual(probes.map(c => JSON.parse(c.body).target), ['weworker', 'webwright'])
-  assert.equal(JSON.parse(probes[1].body).openai_base_url, 'https://example.org/old')
+  assert.deepEqual(probes.map(c => JSON.parse(c.body).target), ['weworker'])
   await click(button('保存'))
   const saved = JSON.parse(calls.find(c => c.endpoint === '/settings/provider').body)
-  assert.equal(saved.openai_base_url, 'https://example.org/old')
-  assert.equal(saved.openai_model, 'old-model')
   assert.equal(saved.model, imported.model)
   assert.equal(saved.base_url, imported.base_url)
-  assert.equal(saved.openai_api_key, undefined, 'blank exploration key retains its saved value')
   assert.equal(calls.some(c => c.endpoint === '/settings/provider/activate'), false, 'saving does not activate the configuration')
-})
-
-test('saving reloads the automatically configured OpenAI workshop fields from the backend', async t => {
-  const timeout = globalThis.setTimeout
-  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => delay === 2000 ? 0 : timeout(callback, delay, ...args))
-  state.providers['model-fixture'] = { ...imported, openai_base_url: '', weworker_protocol: 'anthropic_messages' }
-  store.setState({ providers: state.providers, activeProvider: 'model-fixture' })
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async (url, options) => {
-    if (new URL(url).pathname === '/settings/provider') {
-      state.providers['model-fixture'] = { ...state.providers['model-fixture'],
-        openai_base_url: 'https://example.com/v1', openai_model: 'fixture-model', has_openai_key: true }
-    }
-    return originalFetch(url, options)
-  }
-  await act(async () => root.render(React.createElement(SettingsPage)))
-  await click(button('高级配置'))
-  const addressInput = document.querySelector('[aria-label="WeWorker 对话接口地址"]')
-  assert.ok(addressInput)
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(addressInput, 'https://example.com/')
-    addressInput.dispatchEvent(new window.Event('input', { bubbles: true }))
-  })
-  await click(button('保存'))
-  assert.equal(dialogs.getState().queue[0]?.title, '连通性检查未通过')
-  await act(async () => dialogs.getState().resolve(true))
-  assert.equal(document.querySelector('[aria-label="OpenAI 接口地址"]').value, 'https://example.com/v1')
-  assert.equal(document.querySelector('[aria-label="WeWorker 对话接口地址"]').value, 'https://example.com')
 })
 
 test('preset configurations use their predefined exploration interfaces without extra forms', async () => {

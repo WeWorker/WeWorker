@@ -19,20 +19,20 @@ function settings(): Settings {
 }
 
 describe('exploration composer configuration', () => {
-  it('lists named exploration configurations using their settings names and excludes chat-only entries', () => {
+  it('lists all configured primary configurations using their settings names including chat-only entries', () => {
     const saved = settings()
     saved.model_configurations!['chat-only'] = { ...saved.model_configurations!['example-config'], name: 'Chat only', openai_base_url: '' }
     saved.exploration_providers = { 'example-config': { api_key: 'placeholder-explore-key', model: 'explorer',
       base_url: 'https://example.org/explore', protocol: 'anthropic_messages', auth_type: 'api_key' } }
     const before = structuredClone(saved)
     const data = createExplorationModelService().status(saved)
-    expect(data.providers.find(item => item.id === 'example-config')).toMatchObject({ name: 'Example', configured: true, model: 'example-explorer' })
-    expect(data.providers.find(item => item.id === 'chat-only')).toMatchObject({ name: 'Chat only', configured: false })
+    expect(data.providers.find(item => item.id === 'example-config')).toMatchObject({ name: 'Example', configured: true, model: 'example-chat' })
+    expect(data.providers.find(item => item.id === 'chat-only')).toMatchObject({ name: 'Chat only', configured: true })
     expect(data.providers.find(item => item.id === 'builtin')).toMatchObject({ selection_provider: 'builtin', configured: true })
     expect(JSON.stringify(data)).not.toContain('placeholder-')
     expect(saved).toEqual(before)
     expect(resolveWebwrightModelConfig({ ...saved, exploration_model_selection: { provider: '__exploration__:example-config', model: 'session-model' } }))
-      .toMatchObject({ base_url: 'https://example.org/exploration/completions', api_key: 'placeholder-exploration-key', protocol: 'openai_chat_completions', model: 'session-model' })
+      .toMatchObject({ base_url: 'https://example.com/anthropic', api_key: 'placeholder-main-config-key', protocol: 'anthropic_messages', model: 'session-model' })
   })
   it.each(['/settings/exploration-model', '/settings/exploration-model/activate'])('rejects retired independent writes at %s', async route => {
     const saved = settings(), before = structuredClone(saved)
@@ -47,21 +47,22 @@ describe('exploration composer configuration', () => {
     expect(data.detail).toContain('模型配置')
     expect(saved).toEqual(before)
   })
-  it('uses only the exploration model catalog and credentials without saving another configuration', async () => {
+  it('uses the primary model catalog and credentials without saving another configuration', async () => {
     const saved = settings(), calls: any[] = [], handlers = new Map<string, Function>()
     saved.model_configurations!['example-config'].models_url = 'https://example.com/chat-catalog'
     saved.model_configurations!['example-config'].openai_models_url = 'https://example.org/exploration-catalog'
     const before = structuredClone(saved)
     registerExplorationModelRoutes({ get() {}, post: (p: string, h: Function) => handlers.set(p, h) } as unknown as Express,
       { getSettings: () => saved, updateSettings: () => { throw new Error('must not write') }, fetchImpl: async (url, options) => {
-        calls.push({ url, key: new Headers(options?.headers).get('authorization') })
+        const headers = new Headers(options?.headers)
+        calls.push({ url, key: headers.get('x-api-key') || headers.get('authorization') })
         return Response.json({ data: [{ id: 'explorer-next' }] })
       } })
     let data: any
     const res = { json(value: unknown) { data = value; return this }, status() { return this } }
     await handlers.get('/settings/exploration-model/models')!({ body: { provider: '__exploration__:example-config', model: 'explorer' } }, res)
     expect(data.models).toContain('explorer-next')
-    expect(calls).toEqual([{ url: 'https://example.org/exploration-catalog', key: 'Bearer placeholder-exploration-key' }])
+    expect(calls).toEqual([{ url: 'https://example.com/chat-catalog', key: 'placeholder-main-config-key' }])
     expect(saved).toEqual(before)
     expect(applySecrets(clearSecretsOnDisk(saved), extractSecrets(saved)).model_configurations).toEqual(saved.model_configurations)
   })
@@ -87,7 +88,7 @@ describe('exploration composer configuration', () => {
     registerExplorationModelRoutes({ get() {}, post: (p: string, h: Function) => handlers.set(p, h) } as unknown as Express,
       { getSettings: () => saved, updateSettings: () => { writes++; return saved }, fetchImpl: async (url, options) => {
         calls.push({ url, body: JSON.parse(String(options?.body)) })
-        return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] })
+        return Response.json({ content: [{ type: 'tool_use', name: 'connection_check', input: { status: 'ok' } }] })
       } })
     let data: any
     const res = { json(value: unknown) { data = value; return this }, status() { return this } }
@@ -96,15 +97,15 @@ describe('exploration composer configuration', () => {
     expect(data).toMatchObject({ selection, effective_model: 'session-example', context_limit: 128000 })
     await handlers.get('/settings/exploration-model/check')!({ body: { selection } }, res)
     expect(data.ok).toBe(true)
-    expect(calls[0]).toMatchObject({ url: 'https://example.org/exploration/completions', body: { model: 'session-example' } })
+    expect(calls[0]).toMatchObject({ url: 'https://example.com/anthropic/v1/messages', body: { model: 'session-example' } })
     expect(writes).toBe(0)
     expect(saved).toEqual(before)
   })
-  it('selects the exploration endpoint, key, model and context without mutating main chat', () => {
+  it('selects the primary endpoint, key, model and context without mutating main chat', () => {
     const saved = settings()
     const original = structuredClone(saved)
     const config = resolveWebwrightModelConfig({ ...saved, exploration_model_selection: { provider: 'example-config', model: 'example-new' }, exploration_thinking_effort: 'high' })
-    expect(config).toMatchObject({ base_url: 'https://example.org/exploration/completions', protocol: 'openai_chat_completions', api_key: 'placeholder-exploration-key', model: 'example-new', context_limit: 128000, thinking_effort: 'high' })
+    expect(config).toMatchObject({ base_url: 'https://example.com/anthropic', protocol: 'anthropic_messages', api_key: 'placeholder-main-config-key', model: 'example-new', context_limit: 128000, thinking_effort: 'high' })
     expect(saved).toEqual(original)
   })
 
@@ -152,13 +153,13 @@ describe('exploration menu model probes', () => {
     }
   }
 
-  it('probes only the requested model with the exploration endpoint/key and never changes settings', async () => {
+  it('probes only the requested model with the primary endpoint/key and never changes settings', async () => {
     const calls: any[] = []
     const saved = settings()
     const before = structuredClone(saved)
     const api = harness(saved, async (url, options) => {
-      calls.push({ url, headers: options?.headers, body: JSON.parse(String(options?.body)) })
-      return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] })
+      calls.push({ url, headers: new Headers(options?.headers), body: JSON.parse(String(options?.body)) })
+      return Response.json({ content: [{ type: 'tool_use', name: 'connection_check', input: { status: 'ok' } }] })
     })
     const { status, data } = await api.probe({ provider: 'example-config', model: 'example-candidate' })
     expect(status).toBe(200)
@@ -166,8 +167,9 @@ describe('exploration menu model probes', () => {
     expect(data.elapsed_ms).toBeGreaterThan(0)
     expect(data.checked_at).toBeGreaterThan(0)
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toMatchObject({ url: 'https://example.org/exploration/completions', headers: { authorization: 'Bearer placeholder-exploration-key' },
-      body: { model: 'example-candidate', response_format: { type: 'json_object' } } })
+    expect(calls[0].url).toBe('https://example.com/anthropic/v1/messages')
+    expect(calls[0].headers.get('x-api-key')).toBe('placeholder-main-config-key')
+    expect(calls[0].body).toMatchObject({ model: 'example-candidate', stream: false })
     expect(api.saved).toEqual(before)
     expect(api.writes).toBe(0)
     expect(JSON.stringify(data)).not.toContain('placeholder-')
@@ -216,7 +218,7 @@ describe('exploration menu model probes', () => {
     expect(scope).toMatch(/^[a-f0-9]{64}$/)
     expect(service.status({ ...saved, exploration_thinking_effort: 'high', exploration_model_selection: { provider: 'example-config', model: 'example-next' } }).health_scope).toBe(scope)
     const changed = structuredClone(saved)
-    changed.model_configurations!['example-config'].openai_api_key = 'placeholder-new-key'
+    changed.model_configurations!['example-config'].api_key = 'placeholder-new-key'
     expect(service.status(changed).health_scope).not.toBe(scope)
   })
 })

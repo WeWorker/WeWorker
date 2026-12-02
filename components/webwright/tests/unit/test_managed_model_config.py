@@ -271,16 +271,71 @@ def test_custom_empty_structured_repair_does_not_send_provider_specific_thinking
     assert "thinking" not in request
 
 
-def test_anthropic_payload_uses_native_json_schema() -> None:
+def test_anthropic_payload_defaults_to_prompt_json_mode_without_output_config() -> None:
     model = AnthropicModel(anthropic_api_key="secret", model_name="claude-test")
     request = model._build_payload([{"role": "user", "content": "next"}])
+    assert request["stream"] is False
+    assert "output_config" not in request
+    assert "thinking" not in request
+    assert model._json_mode_headers() == {}
+    assert "output_config" not in model._build_text_payload([{"role": "user", "content": "hello"}])
+
+
+def test_anthropic_payload_supports_explicit_json_schema_mode() -> None:
+    model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="claude-test",
+        structured_output="anthropic_json_schema",
+    )
+    request = model._build_payload([{"role": "user", "content": "next"}])
+    assert request["stream"] is False
     assert request["output_config"]["format"]["type"] == "json_schema"
     assert request["output_config"]["format"]["schema"]["additionalProperties"] is False
     assert "output_config" not in model._build_text_payload([{"role": "user", "content": "hello"}])
 
 
-def test_anthropic_developer_payload_uses_supplied_json_schema() -> None:
-    model = AnthropicModel(anthropic_api_key="secret", model_name="claude-test")
+def test_anthropic_local_relay_adds_json_mode_header_and_empty_repair_disables_thinking() -> None:
+    model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="claude-sonnet-4-6",
+        anthropic_endpoint="http://127.0.0.1:8765/internal/webwright/llm-relay/route-1/v1/messages",
+        thinking_effort="high",
+    )
+    assert model._json_mode_headers() == {"X-WeWorker-Json-Mode": "object"}
+    initial = model._build_payload([{"role": "user", "content": "next"}])
+    assert initial["thinking"] == {"type": "adaptive"}
+    assert initial["output_config"] == {"effort": "high"}
+    repaired = model._build_repair_payload(
+        [{"role": "user", "content": "next"}],
+        raw_text="",
+        error="Unable to parse JSON output (truncated by max_tokens)",
+    )
+    assert "thinking" not in repaired
+    assert "output_config" not in repaired
+
+
+def test_managed_model_config_accepts_anthropic_json_prompt() -> None:
+    config = ManagedModelConfig.from_payload({
+        "provider_id": "custom",
+        "protocol": "anthropic_messages",
+        "model_class": "anthropic",
+        "base_url": "https://example.test",
+        "model": "example-model",
+        "api_key": "secret",
+        "structured_output": "anthropic_json_prompt",
+        "auth_type": "auth_token",
+    })
+    assert config.protocol == "anthropic_messages"
+    assert config.structured_output == "anthropic_json_prompt"
+    assert config.request_endpoint == "https://example.test/v1/messages"
+
+
+def test_anthropic_developer_payload_uses_supplied_json_schema_when_configured() -> None:
+    model = AnthropicModel(
+        anthropic_api_key="secret",
+        model_name="claude-test",
+        structured_output="anthropic_json_schema",
+    )
     schema = {
         "type": "object",
         "properties": {"code": {"type": "string"}},
@@ -293,6 +348,7 @@ def test_anthropic_developer_payload_uses_supplied_json_schema() -> None:
         schema_name="developer_slot",
     )
 
+    assert request["stream"] is False
     assert request["output_config"]["format"] == {
         "type": "json_schema",
         "schema": schema,

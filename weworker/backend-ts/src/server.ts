@@ -91,6 +91,7 @@ import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publ
 import { configuredModel, desktopAccountKey } from './provider-config.js'
 import { DEFAULT_CONTEXT_LIMIT, MODEL_CONTEXT_LIMIT_ERROR, parseModelContextLimit } from './context-window.js'
 import { explorationResetPatch, isAuthorizedModelConfigRequest, resolveWebwrightModelConfig } from './webwright-model-config.js'
+import { createOpenAiRelayRegistry } from './anthropic-openai-compat.js'
 import { assertAllowedWeixinBaseUrl, buildAllowedWeixinBaseUrls } from './channel-egress.js'
 import { agentConversationPermission, resolveDesktopChatPermission } from './chat-permission-mode.js'
 import { cancelWeixinQrSession } from './weixin-qr-cancel.js'
@@ -354,6 +355,15 @@ app.use(cors({
   maxAge: 600,
 }))
 
+const workshopRelayRegistry = createOpenAiRelayRegistry()
+
+app.post('/internal/webwright/llm-relay/:routeId/v1/messages', (req, res) => {
+  const routeId = String(req.params.routeId || '')
+  if (!/^[a-f0-9]{32}$/.test(routeId) || !workshopRelayRegistry.handle(routeId, req, res)) {
+    res.status(404).end()
+  }
+})
+
 app.get('/internal/webwright/model-config', (req, res) => {
   if (!isAuthorizedModelConfigRequest(req.header('Authorization'), MODEL_CONFIG_TOKEN)) {
     res.status(401).json({ detail: 'Unauthorized' })
@@ -363,7 +373,14 @@ app.get('/internal/webwright/model-config', (req, res) => {
     const header = req.header('X-WeWorker-Model-Selection')
     if (header && header.length > 2048) throw new Error('会话模型配置无效')
     const selection = header ? JSON.parse(Buffer.from(header, 'base64url').toString('utf8')) : undefined
-    const config = resolveWebwrightModelConfig(explorationConversationSettings(getSettings(), selection))
+    const config = resolveWebwrightModelConfig(explorationConversationSettings(getSettings(), selection), undefined, {
+      resolveOpenAiRelayBaseUrl: ({ baseUrl, fullUrl, protocol, model }) => {
+        const port = req.socket.localPort
+        if (!port) throw new Error('本地模型中转端口不可用')
+        const routeId = workshopRelayRegistry.register({ baseUrl, fullUrl, protocol, options: { model } })
+        return `http://127.0.0.1:${port}/internal/webwright/llm-relay/${routeId}`
+      },
+    })
     res.setHeader('Cache-Control', 'no-store')
     res.json(config)
   } catch (error) {

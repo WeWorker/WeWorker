@@ -247,7 +247,12 @@ async def run_development(spec: dict[str, Any]) -> dict[str, Any]:
             )
         )
         try:
-            response = await model._post_with_retries(payload)
+            extra_headers = model._json_mode_headers()
+            response = (
+                await model._post_with_retries(payload, extra_headers=extra_headers)
+                if extra_headers
+                else await model._post_with_retries(payload)
+            )
         except json.JSONDecodeError as exc:
             raise DeveloperRunError(
                 "model_response_invalid",
