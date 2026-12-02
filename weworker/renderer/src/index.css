@@ -6064,3 +6064,34 @@ html.dark .complex-task-plan__row-detail {
     box-shadow: none;
   }
 }
+
+.chat-history-placeholder {
+  flex: 1;
+  min-height: 0;
+  padding: 24px;
+  color: var(--text-secondary);
+}
+
+.chat-history-skeleton {
+  max-width: 680px;
+  margin: 0 auto;
+  animation: chat-history-reveal 0s 200ms backwards;
+}
+
+@keyframes chat-history-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.chat-history-skeleton span {
+  display: block;
+  width: 48%;
+  height: 12px;
+  margin: 12px 0;
+  border-radius: 6px;
+  background: currentColor;
+  opacity: 0.1;
+}
+
+.chat-history-skeleton span:first-child { width: 28%; margin: 0 0 26px auto; }
+.chat-history-skeleton span:last-child { width: 34%; }
