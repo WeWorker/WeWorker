@@ -9,6 +9,8 @@ export function buildThinkingExtraBody(effort: ThinkingEffort, existing?: string
     const parsed: unknown = JSON.parse(existing || '{}')
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = { ...parsed }
   } catch { /* The SDK also ignores invalid extra-body JSON. */ }
+  // The SDK merges this body after its own parameters. Keep the model selected by WeWorker.
+  delete body.model
   // Let the SDK select its supported enabled/adaptive representation when on.
   // The explicit UI choice takes precedence over an inherited thinking override.
   delete body.thinking
