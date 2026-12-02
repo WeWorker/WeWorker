@@ -82,12 +82,11 @@ import { registerExplorationModelRoutes, explorationConversationSettings } from 
 import { conversationModels, currentConversationModel, defaultConversationModel, initialConversationContextLimit, parseConversationModel, registerConversationModelRoutes, resolveConversationModelSettings, resolveWorkModelSettings, workModelSelection, type ConversationModel } from './conversation-models.js'
 import { activateCheckedModelSettings, prepareCheckedModelSave, type ModelActivationCheck } from './model-settings-activation.js'
 import { resolveThinkingEffort } from './thinking-effort.js'
-import { buildProviderVisibility } from './provider-visibility.js'
-import { activateModelConfiguration, createModelConfiguration, getModelConfiguration, updateModelConfiguration, updatePresetConfiguration, publicModelConfigurations, buildModelConfigurationNames, renameModelConfiguration, deleteModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
+import { activateModelConfiguration, createModelConfiguration, getModelConfiguration, updateModelConfiguration, updatePresetConfiguration, publicProviderSettings, renameModelConfiguration, deleteModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
 import { discoverLocalProviders, importDiscoveredProviders, publicDiscoveredProviders } from './provider-discovery.js'
 import { automaticWorkshopUpdate, sharedOpenAiWorkshopAddress, workshopSettingsEdited } from './adapter-workshop-config.js'
 import { buildAnthropicAuthHeaders, isAnthropicAuthType } from './anthropic-auth.js'
-import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
+import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider } from './builtin-provider.js'
 import { configuredModel, desktopAccountKey } from './provider-config.js'
 import { DEFAULT_CONTEXT_LIMIT, MODEL_CONTEXT_LIMIT_ERROR, parseModelContextLimit } from './context-window.js'
 import { explorationResetPatch, isAuthorizedModelConfigRequest, resolveWebwrightModelConfig } from './webwright-model-config.js'
@@ -473,8 +472,6 @@ function buildDefaultOpenBrowserAllowedOrigins(): string[] {
 }
 
 function buildSettingsResponse(s: ReturnType<typeof getSettings>) {
-  const visible = buildProviderVisibility(s)
-  const names = buildModelConfigurationNames(s)
   return {
     active_provider: s.active_model_configuration || s.active_provider,
     model_selection_revision: s.model_selection_revision || '',
@@ -499,19 +496,7 @@ function buildSettingsResponse(s: ReturnType<typeof getSettings>) {
     compaction_ratio: s.compaction_ratio ?? 80,
     compaction_max_attempts: s.compaction_max_attempts ?? 3,
     has_api_key: !!s.api_key,
-    providers: Object.fromEntries(Object.entries({
-      ...publicBuiltinProviders(PROVIDERS, process.env, s.builtin_context_limits),
-      ...Object.fromEntries(PROVIDERS.filter(p => ['openai', 'qwen'].includes(p.id)).map(p => [p.id, {
-        has_key: false, model: p.defaultModel, context_limit: DEFAULT_CONTEXT_LIMIT, visible: true,
-      }])),
-      anthropic: { has_key: !!s.api_key_anthropic, model: configuredModel('anthropic', s.model_anthropic || ''), context_limit: s.context_limit_anthropic, added: s.added_providers.includes('anthropic'), visible: visible('anthropic') },
-      bank_coding: { has_key: !!s.api_key_bank_coding, model: configuredModel('bank_coding', s.model_bank_coding || ''), context_limit: s.context_limit_bank_coding || DEFAULT_CONTEXT_LIMIT, added: s.added_providers.includes('bank_coding'), visible: visible('bank_coding') },
-      glm:       { has_key: !!s.api_key_glm,       model: configuredModel('glm', s.model_glm || ''), context_limit: s.context_limit_glm, added: s.added_providers.includes('glm'), visible: visible('glm') },
-      deepseek:  { has_key: !!s.api_key_deepseek,  model: configuredModel('deepseek', s.model_deepseek || ''), context_limit: s.context_limit_deepseek, added: s.added_providers.includes('deepseek'), visible: visible('deepseek') },
-      custom:    { models_url_is_full: s.models_url_is_full_custom ?? Boolean(s.models_url_custom), openai_models_url_is_full: s.openai_models_url_is_full_custom ?? Boolean(s.openai_models_url_custom), models_url: s.models_url_custom || '', models_auth_type: s.models_auth_type_custom || 'inherit', openai_models_url: s.openai_models_url_custom || '', has_key: !!s.api_key_custom, openai_has_key: !!s.openai_api_key_custom || !!s.api_key_custom, model: configuredModel('custom', s.model_custom || ''), openai_model: s.openai_model_custom || s.model_custom, context_limit: s.context_limit_custom, base_url: s.base_url_custom, base_url_is_full: s.base_url_is_full_custom === true, weworker_protocol: s.weworker_protocol_custom || 'anthropic_messages', openai_base_url: s.openai_base_url_custom, openai_base_url_is_full: s.openai_base_url_is_full_custom === true, auth_type: s.custom_auth_type, added: s.added_providers.includes('custom'), visible: visible('custom') },
-      ...publicModelConfigurations(s),
-    }).filter(([id]) => ALLOWED_PROVIDER_IDS.has(id) || Boolean(getModelConfiguration(s, id)))
-      .map(([id, configuration]) => [id, { ...configuration, name: names[id] }])),
+    providers: publicProviderSettings(s),
     zcf_default_role: s.zcf_default_role,
     zcf_enabled_roles: s.zcf_enabled_roles,
     zcf_custom_roles: s.zcf_custom_roles,
@@ -530,7 +515,8 @@ function saveDirectorySetting(rawValue: string | undefined, key: 'user_directory
 }
 
 app.get('/settings', (_req, res) => {
-  res.json(buildSettingsResponse(getSettings()))
+  try { res.json(buildSettingsResponse(getSettings())) }
+  catch { res.status(500).json({ detail: '无法读取设置' }) }
 })
 
 // Complete the first-run model setup. Built-in providers need no user input;

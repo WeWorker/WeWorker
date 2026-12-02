@@ -49,16 +49,16 @@ function deploymentValue(env: NodeJS.ProcessEnv, name: string | undefined): stri
   return name ? env[name]?.trim() || '' : ''
 }
 
-function validBuiltinBaseUrl(value: string): string {
+function validDeploymentBaseUrl(value: string): string {
   try { return value ? normalizeLlmBaseUrl(value) : '' }
   catch { return '' }
 }
 
 function getBuiltinRuntimeProvider(provider: ProviderEntry, env: NodeJS.ProcessEnv, hasDeploymentKey: boolean): ProviderEntry {
   if (provider.id !== 'builtin_dev') return provider
-  const defaultMain = validBuiltinBaseUrl(provider.weworker.baseUrl)
+  const defaultMain = validDeploymentBaseUrl(provider.weworker.baseUrl)
   const mainOverride = deploymentValue(env, provider.baseUrlEnv)
-  const mainBaseUrl = mainOverride ? validBuiltinBaseUrl(mainOverride) : defaultMain
+  const mainBaseUrl = mainOverride ? validDeploymentBaseUrl(mainOverride) : defaultMain
   if (!mainBaseUrl || (mainBaseUrl !== defaultMain && !hasDeploymentKey)) throw new Error(BUILTIN_NOT_CONFIGURED)
 
   const workshop = provider.webwright as BuiltinWorkshopGateway
@@ -77,8 +77,12 @@ export function getBuiltinApiKey(id: string, env: NodeJS.ProcessEnv = process.en
 }
 
 export function isBuiltinProviderConfigured(provider: ProviderEntry, env: NodeJS.ProcessEnv = process.env): boolean {
-  try { return Boolean(builtinProviderAccess(provider, env).apiKey) }
+  const configured = configuredProvider(provider.id)
+  if (!configured?.builtin) return false
+  const hasDeploymentKey = Boolean(deploymentValue(env, configured.apiKeyEnv))
+  try { getBuiltinRuntimeProvider(configured, env, hasDeploymentKey) }
   catch { return false }
+  return hasDeploymentKey || Boolean(configuredEncryptedApiKey(provider.id))
 }
 
 export function normalizeBuiltinContextLimits(value: unknown): Record<string, number> {
@@ -162,7 +166,9 @@ export function resolveBankCodingProvider(provider: ProviderEntry, env: NodeJS.P
   if (provider.weworker.baseUrl && !(env[provider.baseUrlEnv || ''] || '').trim()) return provider
   const baseUrl = bankCodingDeployment(env).baseUrl
   if (!baseUrl) return provider
-  const normalized = normalizeLlmBaseUrl(baseUrl)
+  // A malformed optional deployment must not break other providers' catalogs or allowlists.
+  const normalized = validDeploymentBaseUrl(baseUrl)
+  if (!normalized) return { ...provider, weworker: { ...provider.weworker, baseUrl: '' }, webwright: { ...provider.webwright, baseUrl: '' } }
   const workshopBaseUrl = provider.webwright.protocol === 'openai_chat_completions' && !/\/v1$/i.test(normalized)
     ? `${normalized}/v1` : normalized
   return { ...provider, weworker: { ...provider.weworker, baseUrl: normalized }, webwright: { ...provider.webwright, baseUrl: workshopBaseUrl } }

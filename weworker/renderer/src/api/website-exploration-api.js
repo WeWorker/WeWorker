@@ -1,4 +1,4 @@
-import { backendFetch } from './http.js'
+import { backendFetch, readBackendJson } from './http.js'
 import { consumeSSE } from './website-exploration-events.js'
 
 export const PREFIX = '/api/website-exploration'
@@ -7,9 +7,7 @@ async function modelRequest(path = '', body, signal) {
     signal,
     ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.detail || '网站探索模型连接失败')
-  return data
+  return readBackendJson(response, '网站探索模型连接失败')
 }
 export const getExplorationModel = (signal, configuration) => modelRequest(configuration ? `?configuration=${encodeURIComponent(configuration)}` : '', undefined, signal)
 export const checkExplorationModel = (force = false, selection, signal) => modelRequest('/check', { force, selection }, signal)
@@ -34,9 +32,7 @@ export async function request(path, options = {}) {
     headers: { 'Content-Type': 'application/json', ...options.headers },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   })
-  const payload = await response.json()
-  if (!response.ok) throw Object.assign(new Error(payload?.error?.message || payload?.detail || payload?.message || '操作失败'), { status: response.status })
-  return payload
+  return readBackendJson(response, '操作失败')
 }
 export async function resourceBlob(path, signal) {
   const response = await backendFetch(resourcePath(path), { signal })

@@ -50,6 +50,9 @@ describe('exploration reads the unified primary model configuration', () => {
   it.each(['configured-custom', '__exploration__:configured-custom', '__exploration__'])('resolves %s from primary model settings only', provider => {
     const saved = { ...settings(), exploration_active_provider: 'configured-custom',
       exploration_model_selection: { provider, model: 'session-model' } }
+    expect(resolveConversationModelSettings(saved, saved.exploration_model_selection)).toMatchObject({
+      api_key: 'placeholder-chat-key', base_url: 'https://example.com/chat', model: 'session-model',
+    })
     expect(resolveWebwrightModelConfig(saved)).toMatchObject({
       api_key: 'placeholder-chat-key',
       base_url: 'https://example.com/chat',
@@ -105,6 +108,7 @@ describe('exploration reads the unified primary model configuration', () => {
     saved.model_configurations!['configured-custom'].api_key = 'placeholder-updated-key'
     expect(resolveWebwrightModelConfig({ ...saved, exploration_model_selection: selection }).api_key).toBe('placeholder-updated-key')
     saved.model_configurations!['configured-custom'].base_url = ''
+    saved.base_url_custom = 'https://example.org/unrelated'
     expect(() => resolveWebwrightModelConfig({ ...saved, exploration_model_selection: selection })).toThrow(/接口地址/)
   })
 

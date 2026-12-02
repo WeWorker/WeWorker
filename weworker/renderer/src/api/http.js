@@ -59,6 +59,30 @@ export async function backendFetch(pathOrUrl, options = {}) {
   }
 }
 
+// For JSON endpoints only: a successful HTTP probe may legitimately report { ok: false }.
+export async function readBackendJson(response, fallback = '请求失败') {
+  let data
+  try {
+    data = await response.json()
+  } catch (error) {
+    if (error.name !== 'SyntaxError') throw error // Preserve cancellation and transport failures.
+    // Never include a proxy/login page or the JSON parser's body excerpt in UI errors.
+    throw Object.assign(new Error(`${fallback}（HTTP ${response.status}，后端未返回有效 JSON）`), {
+      status: response.status, code: 'INVALID_JSON',
+    })
+  }
+  if (!response.ok) {
+    const detail = data?.detail
+    const message = [data?.error?.message, detail, detail?.message, data?.message, data?.error]
+      .find(value => typeof value === 'string' && value.trim())
+    throw Object.assign(new Error(message || `${fallback}（HTTP ${response.status}）`), {
+      status: response.status, code: data?.error?.code ?? data?.code ?? 'HTTP_ERROR', detail,
+      ...(data?.model_checks ? { modelChecks: data.model_checks } : {}),
+    })
+  }
+  return data
+}
+
 export async function streamBackendEvents(onEvent, signal, onOpen) {
   const res = await backendFetch('/events', { signal })
   if (!res.ok) {

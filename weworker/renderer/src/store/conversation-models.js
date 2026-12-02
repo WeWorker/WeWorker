@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import { backendFetch } from '../api/http.js'
+import { backendFetch, readBackendJson } from '../api/http.js'
 import { useSettingsStore } from './settings.js'
+import { configuredProvider } from '../utils/provider-config.js'
 
 export const modelSelectionPayload = value => ({ provider: value.provider, model: value.model, thinking_effort: value.thinking_effort || 'off',
   ...(value.selection_revision ? { selection_revision: value.selection_revision } : {}) })
@@ -9,9 +10,7 @@ async function request(path, body, method = 'POST') {
   const response = await backendFetch(path, body === undefined ? {} : {
     method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
-  const value = await response.json()
-  if (!response.ok) throw new Error(value.detail || '会话模型配置失败')
-  return value
+  return readBackendJson(response, '会话模型配置失败')
 }
 export function createConversationModelsStore(send = request) {
   const loads = new Map()
@@ -89,6 +88,11 @@ export function useConversationModel(scope = 'welcome', { workshopOwned = false 
   const settingsLoaded = useSettingsStore(s => s.loaded)
   const revision = useSettingsStore(s => s.modelSelectionRevision)
   const workshopProviders = useSettingsStore(s => workshopOwned ? s.providers : null)
+  const selectedId = stored?.provider || provider
+  const accountUnavailable = useSettingsStore(s => {
+    const summary = s.providers[selectedId]
+    return configuredProvider(summary?.provider_id || selectedId)?.desktopAccount === true && !summary?.has_key
+  })
   const fallback = useMemo(() => ({ provider, model, context_limit: contextLimit, thinking_effort: 'off', ...(revision ? { selection_revision: revision } : {}) }), [provider, model, contextLimit, revision])
   useEffect(() => {
     if (workshopOwned || settingsLoaded) void useConversationModelsStore.getState().load(scope, workshopOwned)
@@ -97,5 +101,8 @@ export function useConversationModel(scope = 'welcome', { workshopOwned = false 
     const selection = stored?.read_only ? stored : EMPTY_WORKSHOP_MODEL
     return { selection, pending, error, loaded: Boolean(selection.model && !selection.unavailable && !error) }
   }
-  return { selection: stored || fallback, pending, error, loaded: settingsLoaded && (!scope.startsWith('work:') || Boolean(stored && !stored.unavailable)) }
+  return { selection: stored || fallback, pending,
+    error: error || (settingsLoaded && accountUnavailable ? '当前模型账号未绑定，请在设置中绑定账号或选择其他供应商' : ''),
+    loaded: settingsLoaded && !accountUnavailable && (!scope.startsWith('work:') || Boolean(stored && !stored.unavailable)) }
+
 }

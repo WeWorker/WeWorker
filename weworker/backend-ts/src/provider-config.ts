@@ -31,6 +31,11 @@ export const configuredModel = (id: string, model: string) => {
   return provider?.fixedModel ? provider.defaultModel : model || provider?.defaultModel || ''
 }
 
+// Metadata only: do not materialize a process-bound credential to draw a picker.
+export function hasDesktopAccountBinding(reference: string | undefined): boolean {
+  return Boolean(process.env.WEWORKER_MODEL_ACCOUNT_NONCE && reference?.split('.').at(-1))
+}
+
 // Stored account references are scoped to this desktop process before use on loopback.
 export function desktopAccountKey(reference: string | undefined): string {
   const nonce = process.env.WEWORKER_MODEL_ACCOUNT_NONCE

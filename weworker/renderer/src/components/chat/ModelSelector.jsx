@@ -16,8 +16,16 @@ import { ModelHealthIndicator, ModelHealthToolbar } from './ModelHealth.jsx'
 import { useConversationModel, useConversationModelsStore } from '../../store/conversation-models.js'
 import './model-selector.css'
 
-export default function ModelSelector({ disabled, onPendingChange, thinkingEffort = 'off', onThinkingEffortChange, conversationScope = 'welcome' }) {
+export default function ModelSelector({ conversationScope = 'welcome', ...props }) {
   const session = useConversationModel(conversationScope)
+  const save = selection => useConversationModelsStore.getState().save(conversationScope, selection)
+  return <SessionModelSelector {...props} session={session} conversationScope={conversationScope} onSave={save} />
+}
+
+// Both entry points use the same public catalog. The session owner decides where
+// a selection is saved and which connection check applies to that conversation.
+export function SessionModelSelector({ session, conversationScope, onSave, disabled, onPendingChange,
+  thinkingEffort = 'off', onThinkingEffortChange, effortOptions, useHealth = useModelHealthStore, protocolLabel }) {
   const activeProvider = session.selection.provider
   const model = session.selection.model
   const providers = useSettingsStore(state => state.providers)
@@ -26,7 +34,7 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
   const saveProvider = useSettingsStore(state => state.saveProvider)
   const saveSelection = patch => {
     if (revision !== useSettingsStore.getState().modelSelectionRevision) throw new Error('全局模型已切换，请重新选择')
-    return useConversationModelsStore.getState().save(conversationScope, { ...session.selection, ...patch })
+    return onSave({ ...session.selection, ...patch })
   }
   const [discoveryOpen, setDiscoveryOpen] = useState(false)
   const [keyProvider, setKeyProvider] = useState(null)
@@ -36,17 +44,18 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
   const fixedModel = hasFixedModel(providers[activeProvider]?.provider_id || activeProvider)
   const pendingRef = useRef(false)
   const autoCheckProvider = useRef(null)
-  const healthResults = useModelHealthStore(state => state.results)
-  const checking = useModelHealthStore(state => state.checking)
-  const running = useModelHealthStore(state => Boolean(state.running[activeProvider]))
-  const checkModels = useModelHealthStore(state => state.checkModels)
-  const checkModel = useModelHealthStore(state => state.checkModel)
+  const healthResults = useHealth(state => state.results)
+  const checking = useHealth(state => state.checking)
+  const running = useHealth(state => Boolean(state.running[activeProvider]))
+  const checkModels = useHealth(state => state.checkModels)
+  const checkModel = useHealth(state => state.checkModel)
 
   useEffect(() => {
     const controller = new AbortController()
     setCatalog(null)
-    if (!loaded) return () => controller.abort()
+    if (!loaded || !activeProvider || session.loading) return () => controller.abort()
     const definition = PROVIDERS.find(item => item.id === (providers[activeProvider]?.provider_id || activeProvider))
+    if (definition?.desktopAccount && !providers[activeProvider]?.has_key) return () => controller.abort()
     const finishCatalog = (data) => {
       if (controller.signal.aborted) return
       setCatalog({ ...data, provider: activeProvider })
@@ -68,31 +77,39 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
       .then(finishCatalog)
       .catch(() => finishCatalog({ models: definition?.models || [] }))
     return () => controller.abort()
-  }, [activeProvider, providers, loaded, conversationScope])
+  }, [activeProvider, providers, loaded, conversationScope, session.loading])
 
-  useEffect(() => () => useModelHealthStore.getState().cancelBatch(activeProvider), [activeProvider])
+  useEffect(() => () => useHealth.getState().cancelBatch(activeProvider), [useHealth, activeProvider])
+
+  const providerModel = async value => {
+    const stored = useSettingsStore.getState().providers[value]
+    const model = stored?.model || PROVIDERS.find(item => item.id === (stored?.provider_id || value))?.defaultModel
+    if (model) return model
+    const catalog = await fetchProviderModels({ provider: value, target: 'weworker' })
+    const first = catalog.models?.find(item => typeof item === 'string' && item.trim())
+    if (!first) throw new Error('未获取到可用模型，请在模型配置中选择或填写模型名称')
+    return first
+  }
 
   const changeSelection = async (value, kind) => {
     if (disabled || !loaded || pendingRef.current) return
+    const definition = PROVIDERS.find(item => item.id === (providers[value]?.provider_id || value))
+    if (kind === 'provider' && definition?.desktopAccount && !providers[value]?.has_key) {
+      setError('请先在模型设置中绑定此账号，或选择其他供应商'); return
+    }
     if (kind === 'provider' && !isBuiltinProvider(value) && !providers[value]?.has_key) {
       if (isFixedProvider(value)) { setError(''); setKeyProvider(value) }
       return
     }
     if (kind === 'model' && fixedModel) return
-    if (value === (kind === 'provider' ? activeProvider : model)) return
+    if (value === (kind === 'provider' ? activeProvider : model) && !session.error) return
     pendingRef.current = true
     setPending(true)
     onPendingChange?.(true)
     setError('')
     try {
       if (kind === 'provider') {
-        let nextModel = providers[value]?.model || PROVIDERS.find(item => item.id === value)?.defaultModel || ''
-        if (!nextModel) {
-          const catalog = await fetchProviderModels({ provider: value, target: 'weworker' })
-          const firstModel = catalog.models?.find(item => typeof item === 'string' && item.trim())
-          if (!firstModel) throw new Error('已导入 API 配置，请在模型配置中选择或填写模型名称')
-          nextModel = firstModel
-        }
+        const nextModel = await providerModel(value)
         autoCheckProvider.current = value
         await saveSelection({ provider: value, model: nextModel })
       }
@@ -117,8 +134,7 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
     try {
       autoCheckProvider.current = keyProvider
       await saveProvider(keyProvider, { api_key: apiKey })
-      const entry = useSettingsStore.getState().providers[keyProvider]
-      await saveSelection({ provider: keyProvider, model: entry?.model || PROVIDERS.find(item => item.id === keyProvider)?.defaultModel || '' })
+      await saveSelection({ provider: keyProvider, model: await providerModel(keyProvider) })
     } catch (failure) {
       autoCheckProvider.current = null
       throw failure
@@ -136,7 +152,7 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
   const modelOptions = buildModelOptions(modelSource, model, { annotateCurrent: false })
   const unavailable = disabled || pending || session.pending || !loaded || (!session.loaded && !session.error) || Boolean(keyProvider)
   const errorTitle = error || session.error ? `模型切换失败：${error || session.error}` : undefined
-  const thinkingOptions = getThinkingEffortOptions(activeProvider, model)
+  const thinkingOptions = effortOptions || getThinkingEffortOptions(activeProvider, model)
   const normalizedThinkingEffort = normalizeThinkingEffort(thinkingEffort, thinkingOptions)
 
   useEffect(() => {
@@ -147,11 +163,11 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
     if (!option) return null
     const key = modelHealthKey(activeProvider, option.value)
     return <ModelHealthIndicator model={option.value} result={healthResults[key]} busy={checking[key]}
-      disabled={unavailable} onCheck={interactive ? () => { void checkModel(activeProvider, option.value) } : undefined} />
+      protocolLabel={protocolLabel} disabled={unavailable} onCheck={interactive ? () => { void checkModel(activeProvider, option.value) } : undefined} />
   }
 
   return (
-    <div className="chat-model-selector" aria-busy={pending} title={errorTitle || '仅用于当前对话'}>
+    <div className={`chat-model-selector${errorTitle ? ' chat-model-selector--error' : ''}`} aria-busy={pending} title={errorTitle || '仅用于当前对话'}>
       <AppDropdownSelect
         className="chat-model-selector__provider"
         menuClassName="app-dropdown-menu chat-model-selector-menu provider-icons-menu"
@@ -173,13 +189,14 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
           </div>
         )}
         renderOptionPrefix={option => <ProviderIcon provider={providers[option.value]?.provider_id || option.value} size={18} />}
-        renderOptionSuffix={option => option?.keyConfigured === undefined ? null : (
-          <span className={`provider-key-status${option.keyConfigured ? ' is-configured' : ''}`}
-            title={option.keyConfigured ? '已填写 API Key' : '未填写 API Key，点击配置'}
-            aria-label={option.keyConfigured ? '已填写 API Key' : '未填写 API Key'}>
+        renderOptionSuffix={option => {
+          if (option?.keyConfigured === undefined) return null
+          const isAccount = PROVIDERS.find(item => item.id === (providers[option.value]?.provider_id || option.value))?.desktopAccount
+          const label = isAccount ? (option.keyConfigured ? '账号已绑定' : '账号未绑定') : (option.keyConfigured ? '已填写 API Key' : '未填写 API Key')
+          return <span className={`provider-key-status${option.keyConfigured ? ' is-configured' : ''}`} title={label} aria-label={label}>
             {option.keyConfigured ? <CheckCircleFilled /> : <KeyOutlined />}
           </span>
-        )}
+        }}
       />
       <AppDropdownSelect
         className="chat-model-selector__model"
@@ -196,7 +213,7 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
         searchPlaceholder="搜索或输入模型名"
         renderOptionSuffix={renderModelHealth}
         renderOptionAction={option => renderModelHealth(option, true)}
-        menuHeader={<ModelHealthToolbar running={running} disabled={!modelOptions.length || unavailable}
+        menuHeader={<ModelHealthToolbar running={running} protocolLabel={protocolLabel} disabled={!modelOptions.length || unavailable}
           onCheck={() => { void checkModels(activeProvider, modelOptions.map(item => item.value)) }} />}
       />
       <Tooltip text={`思考：${thinkingOptions.find(option => option.value === normalizedThinkingEffort)?.label || '关'}`}>
@@ -213,6 +230,7 @@ export default function ModelSelector({ disabled, onPendingChange, thinkingEffor
           minMenuWidth={88}
         />
       </Tooltip>
+      {errorTitle && <span className="chat-model-selector__error" role="alert">{error || session.error}</span>}
       {discoveryOpen && <LocalModelDiscoveryDialog onClose={() => setDiscoveryOpen(false)} />}
       {keyProvider && <PresetKeyDialog
         providerName={PROVIDERS.find(item => item.id === keyProvider)?.name || keyProvider}
