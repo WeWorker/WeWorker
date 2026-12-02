@@ -137,7 +137,7 @@ const login = await ensureLogin(adapterId)
 ```
 
 - **本子项目（1）**：只定义接口与降级——`ok: false` → 该站全部命令标**未覆盖**（记 `reason`）并参与覆盖率统计；**不静默通过**
-- **子项目 2**：实现接口——按站点维护多套账密账号，自动登录复用既有 `passport.weoa.com.login_with_password` / `check_login_status`，登录态落 `session-store`
+- **子项目 2**：实现接口——按站点维护多套账密账号，自动登录复用既有 `auth.example.com.login_with_password` / `check_login_status`，登录态落 `session-store`
 - 接口在子项目 2 落地前，默认实现是"查 `session-store` + 探一次 `check_login_status`"，能力不足时如实返回 `no-account`
 
 ### 登录态健康本身也算巡检项

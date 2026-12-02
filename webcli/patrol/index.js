@@ -200,7 +200,7 @@ async function patrolAdapter({ adapterId, samples, options, env, ensureLogin, no
   const list = buildPatrolList({ adapterId, tools, samples, baseline })
 
   // Host CLI 可用性一次性探测:公开 build 的 executeHostCli 确定性抛
-  // HOST_CLI_UNAVAILABLE,cli-* 命令必败且每条白等一个超时(dpms/pace 136 条 ≈ 68 分钟)。
+  // HOST_CLI_UNAVAILABLE,cli-* 命令必败且每条白等一个超时(批量命令会累积等待时间)。
   // 探测到不可用时,cli-* 命令直接标 needs-internal-dist 跳过,不进探针。
   if (options.hostCliAvailable === undefined) options.hostCliAvailable = await probeHostCliAvailable()
   const isHostCliCommand = (tool) => /\.(cli-|host-)/.test(tool)

@@ -42,7 +42,7 @@ describe('compareSemver', () => {
 })
 
 describe('checkForUpdate', () => {
-  const base = { currentVersion: '1.1.8', pkgName: '@webank/webcli', registry: 'http://x:8001' }
+  const base = { currentVersion: '1.1.8', pkgName: '@example/webcli', registry: 'http://x:8001' }
 
   it('缓存落后 → 返回提示(零网络)', async () => {
     const file = tmpFile()
@@ -75,9 +75,9 @@ describe('checkForUpdate', () => {
 
 describe('resolveRegistry', () => {
   it('按包名自推导,可覆盖', () => {
-    expect(resolveRegistry('@webank/webcli')).toBe('http://wnpm.weoa.com:8001')
+    expect(resolveRegistry('@example/webcli')).toBe('http://registry.example.com:8001')
     expect(resolveRegistry('weworker-webcli')).toBe('https://registry.npmjs.org')
-    expect(resolveRegistry('@webank/webcli', 'http://override:8001')).toBe('http://override:8001')
+    expect(resolveRegistry('@example/webcli', 'http://override:8001')).toBe('http://override:8001')
   })
 })
 ```
@@ -85,7 +85,7 @@ describe('resolveRegistry', () => {
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/version-check.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/version-check.test.js
 ```
 预期:FAIL——模块不存在。
 
@@ -105,9 +105,9 @@ import { homedir } from "os";
 
 export const CHECK_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** 包名 → 默认 registry(行内 wnpm / 公开 npmjs)。WEBCLI_UPGRADE_REGISTRY 或 --registry 可覆盖。 */
+/** 包名 → 默认 registry(行内 private registry / 公开 npmjs)。WEBCLI_UPGRADE_REGISTRY 或 --registry 可覆盖。 */
 const PACKAGE_REGISTRIES = {
-  "@webank/webcli": "http://wnpm.weoa.com:8001",
+  "@example/webcli": "http://registry.example.com:8001",
   "weworker-webcli": "https://registry.npmjs.org",
 };
 
@@ -173,7 +173,7 @@ export async function checkForUpdate({ currentVersion, pkgName, registry, file, 
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/version-check.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/version-check.test.js
 ```
 预期:全部 PASS。
 
@@ -207,14 +207,14 @@ describe('fetchLatestVersion', () => {
 
 describe('buildInstallCommand', () => {
   it('npm -g 安装带 registry', () => {
-    expect(buildInstallCommand('@webank/webcli', '1.1.11', 'http://wnpm.weoa.com:8001'))
-      .toBe('npm install -g @webank/webcli@1.1.11 --registry=http://wnpm.weoa.com:8001')
+    expect(buildInstallCommand('@example/webcli', '1.1.11', 'http://registry.example.com:8001'))
+      .toBe('npm install -g @example/webcli@1.1.11 --registry=http://registry.example.com:8001')
   })
 })
 
 describe('runUpgrade', () => {
   const mk = (over = {}) => ({
-    pkgName: '@webank/webcli', currentVersion: '1.1.8',
+    pkgName: '@example/webcli', currentVersion: '1.1.8',
     fetchImpl: async () => ({ ok: true, json: async () => ({ version: '1.1.11' }) }),
     spawnImpl: async () => ({ code: 0 }),
     removeImpl: async () => {}, existsImpl: async () => true,
@@ -256,7 +256,7 @@ describe('runUpgrade', () => {
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/upgrade.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/upgrade.test.js
 ```
 预期:FAIL——模块不存在。
 
@@ -265,7 +265,7 @@ cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/upgrade.test.js
 ```js
 /**
  * webcli upgrade —— 一条命令升级全局安装的 webcli 并自动清理 Service Worker 缓存。
- * 包名/registry 取自运行中包自身身份(@webank/webcli → 行内 wnpm;weworker-webcli → npmjs),
+ * 包名/registry 取自运行中包自身身份(@example/webcli → 行内 private registry;weworker-webcli → npmjs),
  * WEBCLI_UPGRADE_REGISTRY env 或 --registry 参数可覆盖。
  * 桌面端内嵌模式(WEBCLI_EMBEDDED=1)不做任何动作:桌面端自带 webcli 随应用更新。
  */
@@ -347,7 +347,7 @@ export async function runUpgrade({
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/upgrade.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/upgrade.test.js
 ```
 预期:全部 PASS。
 
@@ -439,14 +439,14 @@ import { resolveRegistry as resolveRegistryShim } from "./version-check.js";
 - [ ] **Step 3: 语法与冒烟校验**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && node --check index.js && node index.js --version && node index.js upgrade --check --json
+cd ./WeWorker/webcli && node --check index.js && node index.js --version && node index.js upgrade --check --json
 ```
-预期:版本号正常打印;upgrade --check --json 输出 `{"current":...,"latest":...,"registry":"http://wnpm.weoa.com:8001","updateAvailable":...}`(行内网络可达时)。
+预期:版本号正常打印;upgrade --check --json 输出 `{"current":...,"latest":...,"registry":"http://registry.example.com:8001","updateAvailable":...}`(行内网络可达时)。
 
 - [ ] **Step 4: 全量测试**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/version-check.test.js __tests__/upgrade.test.js __tests__/metrics.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/version-check.test.js __tests__/upgrade.test.js __tests__/metrics.test.js
 ```
 预期:全部 PASS。
 
@@ -483,7 +483,7 @@ server.ts 的 execFile env 构造处同样加 `WEBCLI_EMBEDDED: '1'`(找到该 e
 - [ ] **Step 2: 类型构建校验**
 
 ```bash
-cd D:/github/WeWorker-fork/weworker/backend-ts && npx tsc --noEmit -p tsconfig.json 2>&1 | head -5
+cd ./WeWorker/weworker/backend-ts && npx tsc --noEmit -p tsconfig.json 2>&1 | head -5
 ```
 预期:无新增错误(与改动无关的既有告警可忽略,记录即可)。
 
@@ -501,14 +501,14 @@ git commit -m "feat(desktop): 内嵌 webcli 标记 WEBCLI_EMBEDDED,关闭版本�
 - [ ] **Step 1: 全量测试**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/version-check.test.js __tests__/upgrade.test.js __tests__/metrics.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/version-check.test.js __tests__/upgrade.test.js __tests__/metrics.test.js
 ```
 预期:全部 PASS。
 
 - [ ] **Step 2: 手动冒烟(行内网络环境)**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli
+cd ./WeWorker/webcli
 # 首次:写缓存后台刷新
 node index.js --help; sleep 3; cat ~/.webcli/version-check.json
 # 第二次:应看到 stderr 提示(当前本地版本 < registry latest 时)

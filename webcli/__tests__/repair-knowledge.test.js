@@ -15,7 +15,7 @@ async function tmpFile(name = 'knowledge.json') {
   return join(root, name)
 }
 
-const ENTRY = { site: 'wekm', runtime: 'wewright', symptom: 'exited with code 1: TypeError title', rootCause: 'SSO 过期后 fetch 返回登录页', fixStrategy: '先探登录态,失效返回 needs-login 引导', outcome: 'fixed' }
+const ENTRY = { site: 'articles', runtime: 'wewright', symptom: 'exited with code 1: TypeError title', rootCause: 'SSO 过期后 fetch 返回登录页', fixStrategy: '先探登录态,失效返回 needs-login 引导', outcome: 'fixed' }
 
 describe('recordExperience', () => {
   it('新增 + 同 pattern 去重合并(hits+1)', async () => {
@@ -63,8 +63,8 @@ describe('searchExperience', () => {
     const f = await tmpFile()
     recordExperience(f, ENTRY)
     recordExperience(f, { ...ENTRY, site: 'other', symptom: 'exited with code 1: TypeError title' })
-    const hits = searchExperience(f, { site: 'wekm', runtime: 'wewright', errSignature: 'TypeError title' }, 3)
-    expect(hits[0].site).toBe('wekm')
+    const hits = searchExperience(f, { site: 'articles', runtime: 'wewright', errSignature: 'TypeError title' }, 3)
+    expect(hits[0].site).toBe('articles')
     expect(hits).toHaveLength(2)
   })
 })
@@ -72,8 +72,8 @@ describe('searchExperience', () => {
 describe('injectContext', () => {
   it('有条目输出格式化块;空库输出提示', () => {
     expect(injectContext([])).toContain('暂无相关条目')
-    const text = injectContext([{ site: 'wekm', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 2 }])
-    expect(text).toContain('[wekm/wewright]')
+    const text = injectContext([{ site: 'articles', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 2 }])
+    expect(text).toContain('[articles/wewright]')
     expect(text).toContain('策略: f')
     expect(text).toContain('出现 2 次')
   })
@@ -97,7 +97,7 @@ describe('playbook', () => {
     expect(hits[0].playbook.fixTemplate).toContain('NEEDS_LOGIN')
   })
   it('injectContext 渲染 playbook 块与 failed 警示', () => {
-    const text = injectContext([{ site: 'wekm', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 1, lastOutcome: 'failed', playbook: PB }])
+    const text = injectContext([{ site: 'articles', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 1, lastOutcome: 'failed', playbook: PB }])
     expect(text).toContain('检测片段')
     expect(text).toContain('修复模板')
     expect(text).toContain('最近一次复现失败')

@@ -20,10 +20,10 @@
   "generatedAt": "2026-11-26T08:00:00Z",
   "runId": "patrol-20261126-0800",
   "adapters": [
-    { "adapterId": "costplus.weoa.com", "runtime": "extension",
+    { "adapterId": "catalog.example.com", "runtime": "extension",
       "entries": [
-        { "tool": "costplus.weoa.com.list-subsidy-ledgers", "verdict": "degraded", "diff": "types.amount: number→string", "sample": {} },
-        { "tool": "costplus.weoa.com.get-document-detail", "verdict": "needs-regeneration", "diff": "页面重构:表单容器不存在" }
+        { "tool": "catalog.example.com.list-records", "verdict": "degraded", "diff": "types.amount: number→string", "sample": {} },
+        { "tool": "catalog.example.com.get-document-detail", "verdict": "needs-regeneration", "diff": "页面重构:表单容器不存在" }
       ] }
   ]
 }
@@ -65,7 +65,7 @@ describe('playbook', () => {
     expect(hits[0].playbook.fixTemplate).toContain('NEEDS_LOGIN')
   })
   it('injectContext 渲染 playbook 块与 failed 警示', () => {
-    const text = injectContext([{ site: 'wekm', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 1, lastOutcome: 'failed', playbook: PB }])
+    const text = injectContext([{ site: 'articles', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 1, lastOutcome: 'failed', playbook: PB }])
     expect(text).toContain('检测片段')
     expect(text).toContain('修复模板')
     expect(text).toContain('最近一次复现失败')
@@ -114,7 +114,7 @@ git commit -m "feat(repair): 经验库 playbook 化 + 修复成本元数据"
 
 - [ ] **Step 1: fixture + 失败测试**
 
-fixture `webcli/__tests__/fixtures/patrol-report.json`(本文件头部「巡检报告输入契约」示例的完整版,含 we123 一条 degraded + costplus 一条 needs-regeneration + 一条 login-blocked)。
+fixture `webcli/__tests__/fixtures/patrol-report.json`(本文件头部「巡检报告输入契约」示例的完整版,含 workspace 一条 degraded + catalog 一条 needs-regeneration + 一条 login-blocked)。
 
 追加测试:
 
@@ -129,7 +129,7 @@ describe('tasksFromPatrol', () => {
     expect(tasks).toHaveLength(1)
     expect(tasks[0].source).toBe('patrol')
     expect(tasks[0].failures[0].lastErr).toContain('degraded')
-    expect(tasks[0].patrol.needsRegenerationTools).toEqual(['costplus.weoa.com.get-document-detail'])
+    expect(tasks[0].patrol.needsRegenerationTools).toEqual(['catalog.example.com.get-document-detail'])
   })
   it('空 entries / 非法报告 → 空数组', () => {
     expect(tasksFromPatrol({})).toEqual([])
@@ -219,9 +219,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { openDb, upsertExperience, listExperiences } from '../db.js'
 
-const E = { id: 'k1', site: 'wekm', runtime: 'wewright', root_cause: 'login-expired',
+const E = { id: 'k1', site: 'articles', runtime: 'wewright', root_cause: 'login-expired',
   symptom: 'exited code 1', fix_strategy: '探登录态', playbook: JSON.stringify({ detect: 'd' }),
-  outcome: 'fixed', reporter: 'rickhuang' }
+  outcome: 'fixed', reporter: 'example-user' }
 
 test('upsert 去重 hits+1;failed 保留旧策略', () => {
   const db = openDb(':memory:')
@@ -238,7 +238,7 @@ test('list 按 site/runtime/root_cause 过滤,hits 降序', () => {
   const db = openDb(':memory:')
   upsertExperience(db, E)
   upsertExperience(db, { ...E, id: 'k2', site: 'other' })
-  assert.equal(listExperiences(db, { site: 'wekm' })[0].id, 'k1')
+  assert.equal(listExperiences(db, { site: 'articles' })[0].id, 'k1')
   assert.equal(listExperiences(db, { site: 'nomatch' }).length, 0)
 })
 ```
@@ -349,7 +349,7 @@ import { describe, it, expect } from 'vitest'
 import { reportExperienceToHub, fetchHubExperiences } from '../repair/hub-sync.js'
 
 const HUB = 'http://hub.example.test/adapterhub'
-const ENTRY = { id: 'k1', site: 'wekm', runtime: 'wewright', root_cause: 'login-expired', symptom: 's', fix_strategy: 'f', outcome: 'fixed' }
+const ENTRY = { id: 'k1', site: 'articles', runtime: 'wewright', root_cause: 'login-expired', symptom: 's', fix_strategy: 'f', outcome: 'fixed' }
 
 describe('reportExperienceToHub', () => {
   it('POST 到 experiences 端点,带 PAT;hub 不可达静默不抛', async () => {
@@ -367,10 +367,10 @@ describe('reportExperienceToHub', () => {
 describe('fetchHubExperiences', () => {
   it('GET 过滤参数,返回 items 并标 shared:true', async () => {
     const fetchImpl = async (url) => {
-      expect(String(url)).toContain('/api/v1/experiences?site=wekm&k=3')
+      expect(String(url)).toContain('/api/v1/experiences?site=articles&k=3')
       return { ok: true, json: async () => ({ items: [ENTRY] }) }
     }
-    const items = await fetchHubExperiences({ registry: HUB, site: 'wekm', k: 3, fetchImpl })
+    const items = await fetchHubExperiences({ registry: HUB, site: 'articles', k: 3, fetchImpl })
     expect(items[0].shared).toBe(true)
   })
   it('hub 失败 → 空数组(静默)', async () => {

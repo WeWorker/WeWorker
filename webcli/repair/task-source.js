@@ -2,7 +2,7 @@
 import { buildTask } from "./task.js";
 
 // adapterId 允许字符:open_browser 等会把整段 URL 记进工具名(如
-// `open.https:\todo.weoa.com/...`),派生的 adapterId 含 :/\ 非法字符,
+// `open.https:\tasks.example.com/...`),派生的 adapterId 含 :/\ 非法字符,
 // 会让 saveTask 写文件 ENOENT 并污染任务列表——此类脏数据直接跳过。
 const SAFE_ADAPTER_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 

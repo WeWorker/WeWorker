@@ -8,7 +8,7 @@ import { buildTask } from '../repair/task.js'
 import { recordExperience, loadKnowledge } from '../repair/knowledge.js'
 
 const HUB = 'http://hub.example.test/adapterhub'
-const ENTRY = { id: 'k1', site: 'wekm', runtime: 'wewright', root_cause: 'login-expired', symptom: 's', fix_strategy: 'f', outcome: 'fixed' }
+const ENTRY = { id: 'k1', site: 'articles', runtime: 'wewright', root_cause: 'login-expired', symptom: 's', fix_strategy: 'f', outcome: 'fixed' }
 
 describe('reportExperienceToHub', () => {
   it('POST 到 experiences 端点,带 PAT', async () => {
@@ -18,7 +18,7 @@ describe('reportExperienceToHub', () => {
     expect(ok).toBe(true)
     expect(called.url).toBe(`${HUB}/api/v1/experiences`)
     expect(called.opts.headers.authorization).toBe('Bearer ahp_t')
-    expect(JSON.parse(called.opts.body).site).toBe('wekm')
+    expect(JSON.parse(called.opts.body).site).toBe('articles')
   })
   it('缺 registry/token → false 不发请求', async () => {
     let called = 0
@@ -50,17 +50,17 @@ describe('reportExperienceToHub', () => {
 describe('fetchHubExperiences', () => {
   it('GET 过滤参数,返回 items 标 shared:true', async () => {
     const fetchImpl = async (url) => {
-      expect(String(url)).toContain('/api/v1/experiences?site=wekm&runtime=wewright&k=3')
+      expect(String(url)).toContain('/api/v1/experiences?site=articles&runtime=wewright&k=3')
       return { ok: true, json: async () => ({ items: [ENTRY] }) }
     }
-    const items = await fetchHubExperiences({ registry: HUB, site: 'wekm', runtime: 'wewright', k: 3, fetchImpl })
+    const items = await fetchHubExperiences({ registry: HUB, site: 'articles', runtime: 'wewright', k: 3, fetchImpl })
     expect(items[0].shared).toBe(true)
   })
   it('服务端 snake_case 行补 camelCase 别名,playbook JSON 字符串解析回对象(injectContext 可直接渲染)', async () => {
     const fetchImpl = async () => ({ ok: true, json: async () => ({ items: [{
       ...ENTRY, hits: 2, last_outcome: 'failed', playbook: JSON.stringify({ detect: 'd', detectSnippet: 'dp', fixTemplate: 'ft' }),
     }] }) })
-    const [item] = await fetchHubExperiences({ registry: HUB, site: 'wekm', k: 3, fetchImpl })
+    const [item] = await fetchHubExperiences({ registry: HUB, site: 'articles', k: 3, fetchImpl })
     expect(item.rootCause).toBe('login-expired')
     expect(item.fixStrategy).toBe('f')
     expect(item.lastOutcome).toBe('failed')

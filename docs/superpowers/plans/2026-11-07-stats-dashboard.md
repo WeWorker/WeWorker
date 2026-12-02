@@ -69,7 +69,7 @@ test("queryStats:噪音工具(flag 误用 / 名单首段含 wecli)不计入", ()
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:FAIL,`resolveWindow` 未导出(`The module ... does not provide an export named 'resolveWindow'`);wecli 用例 FAIL(现 SQL 排除名单不含 wecli 时 `wecli.mgmt.call` 会计入)。
 
@@ -114,7 +114,7 @@ export function resolveWindow({ since = "30d", from = null, to = null } = {}) {
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:全部 PASS(含既有用例——替换 `noiseExcludeClause()` 后语义不变)。
 
@@ -184,8 +184,8 @@ test("queryStats by=user:from/to 生效", () => {
 
 test("queryVisits:from/to 生效", () => {
   const db = freshDb();
-  insertVisit(db, { ip: "10.0.0.1", ts: Date.parse("2026-01-05T10:00:00Z") });
-  insertVisit(db, { ip: "10.0.0.2", ts: Date.parse("2026-01-09T10:00:00Z") });
+  insertVisit(db, { ip: "192.0.2.1", ts: Date.parse("2026-01-05T10:00:00Z") });
+  insertVisit(db, { ip: "192.0.2.2", ts: Date.parse("2026-01-09T10:00:00Z") });
   const { totalPv, totalUv } = queryVisits(db, { since: "30d", from: "2026-01-05", to: "2026-01-07" });
   assert.equal(totalPv, 1);
   assert.equal(totalUv, 1);
@@ -195,7 +195,7 @@ test("queryVisits:from/to 生效", () => {
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:4 个新用例 FAIL。注意:fixture 用 2026-01 绝对日期,`since: "30d"` 相对窗(相对当下)在实现前会把它们全部排除,所以失败表现为 `0 !== 2` 之类,而非「3/2/2/2」——断言失败即红,语义成立。
 
@@ -430,7 +430,7 @@ export function queryVisits(db, { since = "30d", from = null, to = null } = {}) 
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:全部 PASS。
 
@@ -505,7 +505,7 @@ test("queryStats by=active:kind 过滤与噪音排除生效", () => {
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:FAIL——`by=active` 落到默认 domain 聚合,返回结构是 `{key,...}` 而非 `{day,dau}`。
 
@@ -564,7 +564,7 @@ function queryActiveUsers(db, { since = "30d", from = null, to = null, kind = nu
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:全部 PASS。
 
@@ -632,7 +632,7 @@ test("handle:GET /v1/stats?by=active 返回 rows+mau", async () => {
 
 test("handle:GET /v1/visits from/to 透传", async () => {
   const db = freshDb();
-  insertVisit(db, { ip: "10.0.0.1", ts: Date.parse("2026-01-05T10:00:00Z") });
+  insertVisit(db, { ip: "192.0.2.1", ts: Date.parse("2026-01-05T10:00:00Z") });
   const res = await captureHandle("GET", "/v1/visits?from=2026-01-05&to=2026-01-06", db);
   assert.equal(res.status, 200);
   assert.equal(res.body.totalPv, 1);
@@ -642,7 +642,7 @@ test("handle:GET /v1/visits from/to 透传", async () => {
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:FAIL——`dayParam` 未导出;`by=active` 请求 200 但 body 无 mau;visits 路由忽略 from/to。
 
@@ -726,7 +726,7 @@ export function dayParam(url, name) {
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:全部 PASS。
 
@@ -911,7 +911,7 @@ export async function fetchVisits({ since = '7d', from = null, to = null } = {})
 - [ ] **Step 3: 构建 sanity check**
 
 ```bash
-cd D:/github/WeWorker-fork/officialWeb && npm run build
+cd ./WeWorker/officialWeb && npm run build
 ```
 预期:构建成功(vite build 会做语法/引用检查)。
 
@@ -1065,7 +1065,7 @@ const VIEW_OPTIONS = ['adapter', 'user', 'err']
 - [ ] **Step 6: 构建 sanity check**
 
 ```bash
-cd D:/github/WeWorker-fork/officialWeb && npm run build
+cd ./WeWorker/officialWeb && npm run build
 ```
 预期:构建成功。
 
@@ -1181,7 +1181,7 @@ git commit -m "feat(officialWeb): 时间筛选新增近90天与自定义日期�
 - [ ] **Step 5: 构建 sanity check**
 
 ```bash
-cd D:/github/WeWorker-fork/officialWeb && npm run build
+cd ./WeWorker/officialWeb && npm run build
 ```
 预期:构建成功。
 
@@ -1309,7 +1309,7 @@ import { fetchStats, groupByDomain, groupByUser, fetchActiveUsers } from '../lib
 - [ ] **Step 5: 构建 sanity check**
 
 ```bash
-cd D:/github/WeWorker-fork/officialWeb && npm run build
+cd ./WeWorker/officialWeb && npm run build
 ```
 预期:构建成功。
 
@@ -1329,14 +1329,14 @@ git commit -m "feat(officialWeb): 新增用户活跃区块(逐日 DAU + 近30天
 - [ ] **Step 1: 后端全量测试**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:全部 PASS。
 
 - [ ] **Step 2: 种子数据 + 起 metrics-server**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server
+cd ./WeWorker/metrics-server
 node -e "
 import('./db.js').then(({ openDb, insertBatch, insertVisit }) => {
   const db = openDb('e2e-seed.db');
@@ -1346,14 +1346,14 @@ import('./db.js').then(({ openDb, insertBatch, insertVisit }) => {
   recs.push({ ts: now, tool: 'skill.list', domain: 'skill', kind: 'adapter', ok: false, ms: 5, traceID: 'noise1', err: 'UNKNOWN_COMMAND' });
   recs.push({ ts: now - 2 * 86400000, tool: 'mail.163.com.get', domain: 'mail.163.com', kind: 'adapter', ok: false, ms: 30, traceID: 'err1', err: 'HTTP_ERROR' });
   // 固定时间戳(在 from=2026-11-01~to=2026-11-07 验证窗内),保证 from/to 的 curl 检查非空转
-  recs.push({ ts: Date.parse('2026-11-05T10:00:00Z'), tool: 'dpms.example.com.list_items', domain: 'dpms.example.com', kind: 'adapter', ok: true, ms: 80, traceID: 'ft1' });
-  recs.push({ ts: Date.parse('2026-11-12T10:00:00Z'), tool: 'dpms.example.com.list_items', domain: 'dpms.example.com', kind: 'adapter', ok: true, ms: 80, traceID: 'ft2' });
-  insertBatch(db, { clientId: 'seed1', user: 'rickhuang', batch: recs });
-  insertVisit(db, { ip: '10.0.0.1', ts: now });
+  recs.push({ ts: Date.parse('2026-11-05T10:00:00Z'), tool: 'inventory.example.com.list_items', domain: 'inventory.example.com', kind: 'adapter', ok: true, ms: 80, traceID: 'ft1' });
+  recs.push({ ts: Date.parse('2026-11-12T10:00:00Z'), tool: 'inventory.example.com.list_items', domain: 'inventory.example.com', kind: 'adapter', ok: true, ms: 80, traceID: 'ft2' });
+  insertBatch(db, { clientId: 'seed1', user: 'example-user', batch: recs });
+  insertVisit(db, { ip: '192.0.2.1', ts: now });
   console.log('seeded', recs.length + 1);
 });
 "
-METRICS_TOKEN=devtoken METRICS_DB=e2e-seed.db node server.js
+METRICS_TOKEN=example-token METRICS_DB=e2e-seed.db node server.js
 ```
 (后台跑,或另开终端。预期 stderr:`listening on :8787 (db=e2e-seed.db, auth=on)`)
 
@@ -1361,24 +1361,24 @@ METRICS_TOKEN=devtoken METRICS_DB=e2e-seed.db node server.js
 
 ```bash
 # 噪音不出现(skill.list 不在 rows,UNKNOWN_COMMAND 不在 err rows)
-curl -s -H "Authorization: Bearer devtoken" "http://127.0.0.1:8787/v1/stats?by=domain&since=30d&kind=adapter"
-curl -s -H "Authorization: Bearer devtoken" "http://127.0.0.1:8787/v1/stats?by=err&since=30d"
+curl -s -H "Authorization: Bearer example-token" "http://127.0.0.1:8787/v1/stats?by=domain&since=30d&kind=adapter"
+curl -s -H "Authorization: Bearer example-token" "http://127.0.0.1:8787/v1/stats?by=err&since=30d"
 # by=active 形态
-curl -s -H "Authorization: Bearer devtoken" "http://127.0.0.1:8787/v1/stats?by=active&since=30d&kind=adapter"
+curl -s -H "Authorization: Bearer example-token" "http://127.0.0.1:8787/v1/stats?by=active&since=30d&kind=adapter"
 # from/to
-curl -s -H "Authorization: Bearer devtoken" "http://127.0.0.1:8787/v1/stats?by=domain&from=2026-11-01&to=2026-11-07&kind=adapter"
-curl -s -H "Authorization: Bearer devtoken" "http://127.0.0.1:8787/v1/visits?from=2026-11-01&to=2026-11-07"
+curl -s -H "Authorization: Bearer example-token" "http://127.0.0.1:8787/v1/stats?by=domain&from=2026-11-01&to=2026-11-07&kind=adapter"
+curl -s -H "Authorization: Bearer example-token" "http://127.0.0.1:8787/v1/visits?from=2026-11-01&to=2026-11-07"
 # 非法日期 → 400
-curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer devtoken" "http://127.0.0.1:8787/v1/stats?from=bad"
+curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer example-token" "http://127.0.0.1:8787/v1/stats?from=bad"
 ```
-预期:domain rows 只含 `tickets.example.com`;err rows 只含 `HTTP_ERROR`(UNKNOWN_COMMAND 属噪音被排除);active 返回 `{rows:[{day,dau}],mau}`;非法 from 返回 400;from/to 用例应返回 `dpms.example.com` 且 totalCalls=1(11-05 在窗内,11-12 在窗外——若 rows 为空说明种子或窗口有误,须排查而非视为通过)。
+预期:domain rows 只含 `tickets.example.com`;err rows 只含 `HTTP_ERROR`(UNKNOWN_COMMAND 属噪音被排除);active 返回 `{rows:[{day,dau}],mau}`;非法 from 返回 400;from/to 用例应返回 `inventory.example.com` 且 totalCalls=1(11-05 在窗内,11-12 在窗外——若 rows 为空说明种子或窗口有误,须排查而非视为通过)。
 
 - [ ] **Step 4: 页面实测**
 
 另开终端:
 
 ```bash
-cd D:/github/WeWorker-fork/officialWeb && METRICS_TOKEN=devtoken METRICS_TARGET=http://127.0.0.1:8787 npm run dev
+cd ./WeWorker/officialWeb && METRICS_TOKEN=example-token METRICS_TARGET=http://127.0.0.1:8787 npm run dev
 ```
 
 浏览器开 `http://localhost:5173/stats`,逐项确认:
@@ -1392,7 +1392,7 @@ cd D:/github/WeWorker-fork/officialWeb && METRICS_TOKEN=devtoken METRICS_TARGET=
 - [ ] **Step 5: 清理验证产物**
 
 ```bash
-rm -f D:/github/WeWorker-fork/metrics-server/e2e-seed.db
+rm -f ./WeWorker/metrics-server/e2e-seed.db
 ```
 
 ---
@@ -1404,7 +1404,7 @@ rm -f D:/github/WeWorker-fork/metrics-server/e2e-seed.db
 - [ ] **Step 1: 提交范围检查**
 
 ```bash
-cd D:/github/WeWorker-fork && git status --short && git diff upstream/dev-1.1.0 --stat
+cd ./WeWorker && git status --short && git diff upstream/dev-1.1.0 --stat
 ```
 预期:仅含 metrics-server 三个文件、officialWeb 三个文件与 spec;`webcli/login-recovery*`、`docs/superpowers/plans/` 等无关文件必须保持未跟踪、绝不 add。
 
@@ -1413,7 +1413,7 @@ cd D:/github/WeWorker-fork && git status --short && git diff upstream/dev-1.1.0 
 ```bash
 git diff upstream/dev-1.1.0 | grep -inE "token|secret|password|Bearer [A-Za-z0-9]" | grep -v "METRICS_TOKEN\|checkAuth\|unauthorized\|authorization\|token 注入\|不进前端 bundle\|Bearer \${" || echo "clean"
 ```
-预期:clean(测试里 `devtoken` 属本地值,若出现确认无真实凭据)。
+预期:clean(测试里 `example-token` 属本地值,若出现确认无真实凭据)。
 
 - [ ] **Step 3: 推 fork 并建 PR**
 

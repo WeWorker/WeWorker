@@ -6,8 +6,8 @@ import { buildTask, transition, saveTask, loadTask, listTasks, tasksDir, TASK_ST
 
 describe('buildTask', () => {
   it('正常构建:id 含日期、status=open、runtime=null', () => {
-    const t = buildTask({ source: 'errdetail', adapterId: 'wekm', failures: [{ tool: 'wekm.get-article', count: 27, lastErr: 'exited code 1' }], now: Date.parse('2026-11-23T00:00:00Z') })
-    expect(t.id).toBe('rt-2026-11-23-wekm')
+    const t = buildTask({ source: 'errdetail', adapterId: 'articles', failures: [{ tool: 'articles.get-article', count: 27, lastErr: 'exited code 1' }], now: Date.parse('2026-11-23T00:00:00Z') })
+    expect(t.id).toBe('rt-2026-11-23-articles')
     expect(t.status).toBe('open')
     expect(t.runtime).toBe(null)
     expect(t.createdAt).toBe('2026-11-23T00:00:00.000Z')
@@ -45,9 +45,9 @@ describe('持久化 round-trip', () => {
   it('save→load→list 一致(tmpdir 隔离)', async () => {
     const dir = join(await mkdtemp(join(tmpdir(), 'repair-tasks-')), 'tasks')
     expect(tasksDir('/h')).toBe(join('/h', '.webcli', 'repair-tasks'))
-    const t = buildTask({ source: 'manual', adapterId: 'wekm', failures: [{ tool: 'wekm.get-article', count: 5, lastErr: 'x' }] })
+    const t = buildTask({ source: 'manual', adapterId: 'articles', failures: [{ tool: 'articles.get-article', count: 5, lastErr: 'x' }] })
     saveTask(t, dir)
-    expect(loadTask(t.id, dir).adapterId).toBe('wekm')
+    expect(loadTask(t.id, dir).adapterId).toBe('articles')
     expect(listTasks(dir)).toHaveLength(1)
   })
 })

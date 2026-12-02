@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { openCatalog, upsertExperience, listExperiences } from './db.js'
 
-const E = { id: 'k1', site: 'wekm', runtime: 'wewright', root_cause: 'login-expired',
+const E = { id: 'k1', site: 'articles', runtime: 'wewright', root_cause: 'login-expired',
   symptom: 'exited code 1', fix_strategy: '探登录态', playbook: JSON.stringify({ detect: 'd' }),
-  outcome: 'fixed', reporter: 'rickhuang' }
+  outcome: 'fixed', reporter: 'example-user' }
 
 test('upsert 去重 hits+1；failed 保留旧策略与 playbook', () => {
   const db = openCatalog(':memory:')
@@ -25,8 +25,8 @@ test('list 过滤 site/runtime/root_cause，hits 降序，k 封顶', () => {
   upsertExperience(db, { ...E, id: 'x1', site: 'other' })
   const all = listExperiences(db, {})
   assert.equal(all.length, 20) // k 默认 20 封顶
-  const wekm = listExperiences(db, { site: 'wekm', k: 5 })
-  assert.ok(wekm.length >= 1 && wekm.every((r) => r.site === 'wekm'))
+  const articles = listExperiences(db, { site: 'articles', k: 5 })
+  assert.ok(articles.length >= 1 && articles.every((r) => r.site === 'articles'))
   assert.equal(listExperiences(db, { site: 'nomatch' }).length, 0)
   const byCause = listExperiences(db, { root_cause: 'login-expired', k: 50 })
   assert.ok(byCause.every((r) => r.root_cause === 'login-expired'))
@@ -101,7 +101,7 @@ async function getItems(base) {
 test('路由：GET 匿名可读（空库 items:[]）；POST 无 Authorization 401', async () => {
   await withServer(async ({ base }) => {
     assert.deepEqual(await getItems(base), [])
-    const res = await postExperience(base, { site: 'wekm', symptom: 's' })
+    const res = await postExperience(base, { site: 'articles', symptom: 's' })
     assert.equal(res.status, 401)
     assert.equal((await res.json()).error.code, 'UNAUTHORIZED')
   })
@@ -111,7 +111,7 @@ test('路由：合法 PAT + 完整条目 POST 200，随后匿名 GET 可见', as
   await withServer(async ({ base, db }) => {
     const token = createAccessToken(db, 'pat-user', 'test', 60_000).token
     const res = await postExperience(base, {
-      id: 'k-route', site: 'wekm', runtime: 'wewright', root_cause: 'login-expired',
+      id: 'k-route', site: 'articles', runtime: 'wewright', root_cause: 'login-expired',
       symptom: 'exited code 1', fix_strategy: '探登录态',
       playbook: { detect: 'd' }, outcome: 'fixed',
     }, token)
@@ -127,12 +127,12 @@ test('路由：合法 PAT + 完整条目 POST 200，随后匿名 GET 可见', as
 test('路由：缺 symptom 400；缺 id 补齐为 sha1(site|runtime|symptom) 前 12 位', async () => {
   await withServer(async ({ base, db }) => {
     const token = createAccessToken(db, 'pat-user', 'test', 60_000).token
-    const missing = await postExperience(base, { site: 'wekm' }, token)
+    const missing = await postExperience(base, { site: 'articles' }, token)
     assert.equal(missing.status, 400)
     const symptom = 'exited code 1'
-    const res = await postExperience(base, { site: 'wekm', runtime: 'wewright', symptom }, token)
+    const res = await postExperience(base, { site: 'articles', runtime: 'wewright', symptom }, token)
     assert.equal(res.status, 200)
-    const expectedId = createHash('sha1').update(`wekm|wewright|${symptom}`).digest('hex').slice(0, 12)
+    const expectedId = createHash('sha1').update(`articles|wewright|${symptom}`).digest('hex').slice(0, 12)
     assert.equal((await res.json()).id, expectedId)
     assert.equal((await getItems(base))[0].id, expectedId)
   })
@@ -142,9 +142,9 @@ test('路由：缺 id 时 >500 字符 symptom 按截断后（500）哈希补齐�
   await withServer(async ({ base, db }) => {
     const token = createAccessToken(db, 'pat-user', 'test', 60_000).token
     const symptom = 'x'.repeat(600)
-    const res = await postExperience(base, { site: 'wekm', runtime: 'wewright', symptom }, token)
+    const res = await postExperience(base, { site: 'articles', runtime: 'wewright', symptom }, token)
     assert.equal(res.status, 200)
-    const expectedId = createHash('sha1').update(`wekm|wewright|${symptom.slice(0, 500)}`).digest('hex').slice(0, 12)
+    const expectedId = createHash('sha1').update(`articles|wewright|${symptom.slice(0, 500)}`).digest('hex').slice(0, 12)
     assert.equal((await res.json()).id, expectedId)
     assert.equal((await getItems(base))[0].id, expectedId)
   })
@@ -154,7 +154,7 @@ test('路由：超长字段截断（10000 字符 symptom 落库 ≤500）；非�
   await withServer(async ({ base, db }) => {
     const token = createAccessToken(db, 'pat-user', 'test', 60_000).token
     const res = await postExperience(base, {
-      site: 'wekm', symptom: 'x'.repeat(10000), root_cause: 'r'.repeat(500),
+      site: 'articles', symptom: 'x'.repeat(10000), root_cause: 'r'.repeat(500),
       fix_strategy: 'f'.repeat(3000), outcome: 'maybe',
     }, token)
     assert.equal(res.status, 200)
@@ -171,7 +171,7 @@ test('路由：playbook 序列化超 4KB 整体置 null（INSERT 路径存 NULL�
   await withServer(async ({ base, db }) => {
     const token = createAccessToken(db, 'pat-user', 'test', 60_000).token
     const res = await postExperience(base, {
-      site: 'wekm', symptom: 's', playbook: { blob: 'y'.repeat(5000) },
+      site: 'articles', symptom: 's', playbook: { blob: 'y'.repeat(5000) },
     }, token)
     assert.equal(res.status, 200)
     assert.equal((await getItems(base))[0].playbook, null)
@@ -191,7 +191,7 @@ test('路由：200KB site 落库截断 ≤200，GET 回显与落库一致', asyn
 test('路由：超长 provided id 封顶 64 字符（防超大主键回显）', async () => {
   await withServer(async ({ base, db }) => {
     const token = createAccessToken(db, 'pat-user', 'test', 60_000).token
-    const res = await postExperience(base, { id: 'z'.repeat(1000), site: 'wekm', symptom: 's' }, token)
+    const res = await postExperience(base, { id: 'z'.repeat(1000), site: 'articles', symptom: 's' }, token)
     assert.equal(res.status, 200)
     assert.equal((await res.json()).id.length, 64)
     assert.equal((await getItems(base))[0].id.length, 64)
@@ -201,7 +201,7 @@ test('路由：超长 provided id 封顶 64 字符（防超大主键回显）', 
 test('路由：请求体超 256KB 返回 413 PAYLOAD_TOO_LARGE', async () => {
   await withServer(async ({ base, db }) => {
     const token = createAccessToken(db, 'pat-user', 'test', 60_000).token
-    const res = await postExperience(base, { site: 'wekm', symptom: 's', root_cause: 'r'.repeat(300 * 1024) }, token)
+    const res = await postExperience(base, { site: 'articles', symptom: 's', root_cause: 'r'.repeat(300 * 1024) }, token)
     assert.equal(res.status, 413)
     assert.equal((await res.json()).error.code, 'PAYLOAD_TOO_LARGE')
   })

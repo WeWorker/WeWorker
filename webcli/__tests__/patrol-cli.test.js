@@ -168,7 +168,7 @@ describe('planBaselineUpdate', () => {
 
 describe('mapHostCliLimited', () => {
   it('Host CLI 依赖失败重定性为 uncovered needs-internal-dist', () => {
-    const row = { adapterId: 'dpms.weoa.com', tool: 'dpms.weoa.com.cli-status', verdict: 'failed', kind: 'error',
+    const row = { adapterId: 'host.example.com', tool: 'host.example.com.cli-status', verdict: 'failed', kind: 'error',
       details: { stderrTail: 'Host CLI request failed.' }, parsed: { ok: false, error: { message: 'Host CLI request failed.' } } }
     const out = mapHostCliLimited(row)
     expect(out.verdict).toBe('uncovered')

@@ -29,9 +29,9 @@ test("insertBatch 身份修正:userSource=hrm 改写该机器存量降级行", (
   // 先以降级名入库
   insertBatch(db, { clientId: "c1", user: "client-ab12cd34", batch: [rec({ ts: now, traceID: "f1" })] });
   // 解析成功后的上报(userSource=hrm)
-  insertBatch(db, { clientId: "c1", user: "rickhuang", userSource: "hrm", batch: [rec({ ts: now, traceID: "f2" })] });
+  insertBatch(db, { clientId: "c1", user: "example-user", userSource: "hrm", batch: [rec({ ts: now, traceID: "f2" })] });
   const rows = db.prepare("SELECT user FROM metrics WHERE client_id='c1'").all();
-  assert.ok(rows.length === 2 && rows.every((r) => r.user === "rickhuang"), "存量与新行都应是真实名");
+  assert.ok(rows.length === 2 && rows.every((r) => r.user === "example-user"), "存量与新行都应是真实名");
 });
 
 test("insertBatch 身份修正:只改降级行,whoami 真实名不动;其他机器不受影响", () => {
@@ -40,36 +40,36 @@ test("insertBatch 身份修正:只改降级行,whoami 真实名不动;其他机�
   insertBatch(db, { clientId: "c1", user: "alice", batch: [rec({ ts: now, traceID: "g1" })] });
   insertBatch(db, { clientId: "c1", user: "client-ab12cd34", batch: [rec({ ts: now, traceID: "g2" })] });
   insertBatch(db, { clientId: "c2", user: "client-xxxxxxxx", batch: [rec({ ts: now, traceID: "g3" })] });
-  insertBatch(db, { clientId: "c1", user: "rickhuang", userSource: "hrm-cache", batch: [rec({ ts: now, traceID: "g4" })] });
+  insertBatch(db, { clientId: "c1", user: "example-user", userSource: "hrm-cache", batch: [rec({ ts: now, traceID: "g4" })] });
   const byTrace = Object.fromEntries(db.prepare("SELECT trace_id, user FROM metrics").all().map((r) => [r.trace_id, r.user]));
   assert.equal(byTrace.g1, "alice");            // whoami 真实行不动
-  assert.equal(byTrace.g2, "rickhuang");        // 降级行被修正
+  assert.equal(byTrace.g2, "example-user");        // 降级行被修正
   assert.equal(byTrace.g3, "client-xxxxxxxx");  // 其他机器不受影响
-  assert.equal(byTrace.g4, "rickhuang");
+  assert.equal(byTrace.g4, "example-user");
 });
 
 test("insertBatch 身份修正:空 user 行(unknown 源)也修正;无 userSource 不触发;幂等", () => {
   const db = freshDb();
   const now = Date.now();
   insertBatch(db, { clientId: "c1", batch: [rec({ ts: now, traceID: "h1" })] }); // user 缺失 → NULL
-  insertBatch(db, { clientId: "c1", user: "rickhuang", batch: [rec({ ts: now, traceID: "h2" })] }); // 无 userSource
+  insertBatch(db, { clientId: "c1", user: "example-user", batch: [rec({ ts: now, traceID: "h2" })] }); // 无 userSource
   let rows = db.prepare("SELECT trace_id, user FROM metrics WHERE client_id='c1' ORDER BY trace_id").all();
   assert.equal(rows.find((r) => r.trace_id === "h1").user, null); // 未触发
   // 触发一次
-  insertBatch(db, { clientId: "c1", user: "rickhuang", userSource: "hrm", batch: [rec({ ts: now, traceID: "h3" })] });
+  insertBatch(db, { clientId: "c1", user: "example-user", userSource: "hrm", batch: [rec({ ts: now, traceID: "h3" })] });
   rows = db.prepare("SELECT user FROM metrics WHERE client_id='c1'").all();
-  assert.ok(rows.every((r) => r.user === "rickhuang"));
+  assert.ok(rows.every((r) => r.user === "example-user"));
   // 重复触发无害
-  insertBatch(db, { clientId: "c1", user: "rickhuang", userSource: "hrm", batch: [rec({ ts: now, traceID: "h3" })] });
+  insertBatch(db, { clientId: "c1", user: "example-user", userSource: "hrm", batch: [rec({ ts: now, traceID: "h3" })] });
   rows = db.prepare("SELECT user FROM metrics WHERE client_id='c1'").all();
-  assert.ok(rows.every((r) => r.user === "rickhuang"));
+  assert.ok(rows.every((r) => r.user === "example-user"));
 });
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:3 个新用例 FAIL(现实现不改写存量;h1 行为 null、f1/g2 行为 client-*)。
 
@@ -94,7 +94,7 @@ cd D:/github/WeWorker-fork/metrics-server && node --test
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/metrics-server && node --test
+cd ./WeWorker/metrics-server && node --test
 ```
 预期:全部 PASS。
 
@@ -122,16 +122,16 @@ import { loadIdentityCache, saveIdentityCache, buildUploadConfig } from '../metr
 describe('身份缓存与 buildUploadConfig 优先级', () => {
   it('save/load 往返与合并', async () => {
     const file = join(os.tmpdir(), `identity-${randomUUID()}.json`)
-    await saveIdentityCache({ user: 'rickhuang', resolvedAt: 1 }, file)
+    await saveIdentityCache({ user: 'example-user', resolvedAt: 1 }, file)
     await saveIdentityCache({ lastFailedAt: 2 }, file)
     const cache = await loadIdentityCache(file)
-    expect(cache).toEqual({ user: 'rickhuang', resolvedAt: 1, lastFailedAt: 2 })
+    expect(cache).toEqual({ user: 'example-user', resolvedAt: 1, lastFailedAt: 2 })
   })
   it('缓存真实名优先于 whoami,来源 hrm-cache', async () => {
     const file = join(os.tmpdir(), `identity-${randomUUID()}.json`)
-    await saveIdentityCache({ user: 'rickhuang' }, file)
+    await saveIdentityCache({ user: 'example-user' }, file)
     const cfg = await buildUploadConfig({ webcliVersion: 't', identityCacheFile: file })
-    expect(cfg.meta.user).toBe('rickhuang')
+    expect(cfg.meta.user).toBe('example-user')
     expect(cfg.meta.userSource).toBe('hrm-cache')
   })
   it('无缓存走 whoami;whoami 失败降级 client-<id8>', async () => {
@@ -150,7 +150,7 @@ describe('身份缓存与 buildUploadConfig 优先级', () => {
 - [ ] **Step 2: 跑测试确认失败**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/metrics.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/metrics.test.js
 ```
 预期:FAIL——`loadIdentityCache` 未导出;buildUploadConfig 不吃 identityCacheFile/whoamiImpl。
 
@@ -219,7 +219,7 @@ export async function buildUploadConfig({ webcliVersion, identityCacheFile = nul
 - [ ] **Step 4: 跑测试确认全绿**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli && npx vitest --run __tests__/metrics.test.js
+cd ./WeWorker/webcli && npx vitest --run __tests__/metrics.test.js
 ```
 预期:新 3 例 PASS,既有用例不破。
 
@@ -298,7 +298,7 @@ import 区(metrics.js 的导入行)把 `reportMetric, buildUploadConfig` 扩为
   } else if (msg.type === "identity_fetch") {
     (async () => {
       try {
-        const resp = await fetch("https://weoa.com/weoa/api/hrm/getUserInfo", { credentials: "include" });
+        const resp = await fetch("https://identity.example.org/api/profile", { credentials: "include" });
         const data = await resp.json().catch(() => null);
         const user = extractIdentityUsername(data);
         sendToNative({ type: "identity_fetch_result", id: msg.id, ok: !!user, ...(user ? { user } : { error: "no username in HRM response" }) });
@@ -329,7 +329,7 @@ function extractIdentityUsername(data) {
 - [ ] **Step 4: 语法校验**
 
 ```bash
-cd D:/github/WeWorker-fork && node --check webcli/bridge.js && node --check extension/background/service-worker.js && npx vitest --run __tests__/metrics.test.js
+cd ./WeWorker && node --check webcli/bridge.js && node --check extension/background/service-worker.js && npx vitest --run __tests__/metrics.test.js
 ```
 预期:无语法错误,metrics 测试全绿。(扩展无独立测试设施,以 node --check + Task 4 端到端验证;这是对 spec 测试清单的已注明的简化。)
 
@@ -346,11 +346,11 @@ git commit -m "feat(webcli/extension): whoami 失败时经扩展代取 HRM 用�
 
 - [ ] **Step 1: HRM 真实响应字段确认**(登录态;二选一)
 
-用 sessionbridge 技能(读浏览器 cookie)请求 `https://weoa.com/weoa/api/hrm/getUserInfo`,
+用 sessionbridge 技能(读浏览器 cookie)请求 `https://identity.example.org/api/profile`,
 或让用户在已登录桌面端/浏览器环境执行:
 
 ```bash
-curl -s --noproxy '*' -b "<登录cookie>" "https://weoa.com/weoa/api/hrm/getUserInfo"
+curl -s --noproxy '*' -b "<登录cookie>" "https://identity.example.org/api/profile"
 ```
 
 确认 username 实际字段名;若不在探测链里,补进 `extractIdentityUsername`(并同步调整测试计划备注)。
@@ -358,7 +358,7 @@ curl -s --noproxy '*' -b "<登录cookie>" "https://weoa.com/weoa/api/hrm/getUser
 - [ ] **Step 2: 本地链路冒烟**
 
 ```bash
-cd D:/github/WeWorker-fork/webcli
+cd ./WeWorker/webcli
 WEBCLI_METRICS_UPLOAD=on WEBCLI_METRICS_ENDPOINT=http://127.0.0.1:8787/v1/metrics/batch node index.js --version
 ```
 预期:正常打印版本(解析在 bridge 模式触发,--version 不经 bridge;此步只验证 import 无损)。

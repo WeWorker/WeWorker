@@ -13,7 +13,7 @@
 ## 执行前置
 
 ```bash
-cd D:/github/WeWorker-fork
+cd ./WeWorker
 git fetch upstream dev-1.1.2 -q
 git switch -c feat/adapter-self-evolution-dev112 upstream/dev-1.1.2
 ```
@@ -42,8 +42,8 @@ import { buildTask, transition, saveTask, loadTask, listTasks, tasksDir, TASK_ST
 
 describe('buildTask', () => {
   it('正常构建:id 含日期、status=open、runtime=null', () => {
-    const t = buildTask({ source: 'errdetail', adapterId: 'wekm', failures: [{ tool: 'wekm.get-article', count: 27, lastErr: 'exited code 1' }], now: Date.parse('2026-11-23T00:00:00Z') })
-    expect(t.id).toBe('rt-2026-11-23-wekm')
+    const t = buildTask({ source: 'errdetail', adapterId: 'articles', failures: [{ tool: 'articles.get-article', count: 27, lastErr: 'exited code 1' }], now: Date.parse('2026-11-23T00:00:00Z') })
+    expect(t.id).toBe('rt-2026-11-23-articles')
     expect(t.status).toBe('open')
     expect(t.runtime).toBe(null)
     expect(t.createdAt).toBe('2026-11-23T00:00:00.000Z')
@@ -75,9 +75,9 @@ describe('持久化 round-trip', () => {
   it('save→load→list 一致(tmpdir 隔离)', async () => {
     const dir = join(await mkdtemp(join(tmpdir(), 'repair-tasks-')), 'tasks')
     expect(tasksDir('/h')).toBe(join('/h', '.webcli', 'repair-tasks'))
-    const t = buildTask({ source: 'manual', adapterId: 'wekm', failures: [{ tool: 'wekm.get-article', count: 5, lastErr: 'x' }] })
+    const t = buildTask({ source: 'manual', adapterId: 'articles', failures: [{ tool: 'articles.get-article', count: 5, lastErr: 'x' }] })
     saveTask(t, dir)
-    expect(loadTask(t.id, dir).adapterId).toBe('wekm')
+    expect(loadTask(t.id, dir).adapterId).toBe('articles')
     expect(listTasks(dir)).toHaveLength(1)
   })
 })
@@ -187,15 +187,15 @@ import { adapterIdOfTool, tasksFromErrDetail, fetchErrDetail } from '../repair/t
 const ERRDETAIL = {
   rows: [
     { err: 'Toolkit Adapter exited with code 1', tools: [
-      { tool: 'wekm.get-article', calls: 27 }, { tool: 'wekm.list-articles', calls: 19 }, { tool: 'wekm.probe-charset', calls: 3 } ] },
+      { tool: 'articles.get-article', calls: 27 }, { tool: 'articles.list-articles', calls: 19 }, { tool: 'articles.probe-charset', calls: 3 } ] },
     { err: 'Toolkit Adapter exited with code 1', tools: [ { tool: 'lowpkg.one', calls: 2 } ] },
   ],
 }
 
 describe('adapterIdOfTool', () => {
   it('取最后一个点之前;无点返回 null', () => {
-    expect(adapterIdOfTool('wekm.get-article')).toBe('wekm')
-    expect(adapterIdOfTool('auto-weoa-cnc-portal-tools.check-subsys-process')).toBe('auto-weoa-cnc-portal-tools')
+    expect(adapterIdOfTool('articles.get-article')).toBe('articles')
+    expect(adapterIdOfTool('example-portal-tools.check-subsys-process')).toBe('example-portal-tools')
     expect(adapterIdOfTool('open_browser')).toBe(null)
   })
 })
@@ -204,9 +204,9 @@ describe('tasksFromErrDetail', () => {
   it('按 adapter 聚合、阈值过滤(minCalls=3)、failures 降序', () => {
     const tasks = tasksFromErrDetail(ERRDETAIL, { minCalls: 3, now: Date.parse('2026-11-23T00:00:00Z') })
     expect(tasks).toHaveLength(1)
-    expect(tasks[0].adapterId).toBe('wekm')
+    expect(tasks[0].adapterId).toBe('articles')
     expect(tasks[0].source).toBe('errdetail')
-    expect(tasks[0].failures.map((f) => f.tool)).toEqual(['wekm.get-article', 'wekm.list-articles', 'wekm.probe-charset'])
+    expect(tasks[0].failures.map((f) => f.tool)).toEqual(['articles.get-article', 'articles.list-articles', 'articles.probe-charset'])
     expect(tasks[0].failures[0].count).toBe(27)
     expect(tasks[0].failures[0].lastErr).toContain('exited code 1')
   })
@@ -221,7 +221,7 @@ describe('fetchErrDetail', () => {
       return { ok: true, json: async () => ({ rows: [] }) }
     }
     const data = await fetchErrDetail({ token: 't', since: '7d', fetchImpl })
-    expect(called.url).toBe('http://weworker.weoa.com/v1/stats?by=errdetail&kind=adapter&since=7d')
+    expect(called.url).toBe('http://metrics.example.com/v1/stats?by=errdetail&kind=adapter&since=7d')
     expect(called.opts.headers.authorization).toBe('Bearer t')
     expect(data).toEqual({ rows: [] })
   })
@@ -264,7 +264,7 @@ export function tasksFromErrDetail(errdetail, { minCalls = 3, now = Date.now() }
   return tasks;
 }
 
-export async function fetchErrDetail({ registry = process.env.METRICS_STATS_ENDPOINT || "http://weworker.weoa.com", token = process.env.METRICS_STATS_TOKEN, since = "7d", fetchImpl = fetch } = {}) {
+export async function fetchErrDetail({ registry = process.env.METRICS_STATS_ENDPOINT || "http://metrics.example.com", token = process.env.METRICS_STATS_TOKEN, since = "7d", fetchImpl = fetch } = {}) {
   if (!token) throw new Error("缺少 METRICS_STATS_TOKEN 环境变量(工作台机器配置 errdetail 查询令牌)");
   const url = `${String(registry).replace(/\/$/, "")}/v1/stats?by=errdetail&kind=adapter&since=${encodeURIComponent(since)}`;
   const res = await fetchImpl(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
@@ -637,7 +637,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadKnowledge, recordExperience, searchExperience, injectContext, KNOWLEDGE_LIMIT } from '../repair/knowledge.js'
 
-const ENTRY = { site: 'wekm', runtime: 'wewright', symptom: 'exited code 1: TypeError title', rootCause: 'SSO 过期后 fetch 返回登录页', fixStrategy: '先探登录态,失效返回 needs-login 引导', outcome: 'fixed' }
+const ENTRY = { site: 'articles', runtime: 'wewright', symptom: 'exited code 1: TypeError title', rootCause: 'SSO 过期后 fetch 返回登录页', fixStrategy: '先探登录态,失效返回 needs-login 引导', outcome: 'fixed' }
 
 describe('recordExperience', () => {
   it('新增 + 同 pattern 去重合并(hits+1)', () => {
@@ -666,8 +666,8 @@ describe('searchExperience', () => {
     const f = join(tmpdir(), `rk-${Math.random().toString(36).slice(2)}.json`)
     recordExperience(f, ENTRY)
     recordExperience(f, { ...ENTRY, site: 'other', symptom: 'exited code 1: TypeError title' })
-    const hits = searchExperience(f, { site: 'wekm', runtime: 'wewright', errSignature: 'TypeError title' }, 3)
-    expect(hits[0].site).toBe('wekm')
+    const hits = searchExperience(f, { site: 'articles', runtime: 'wewright', errSignature: 'TypeError title' }, 3)
+    expect(hits[0].site).toBe('articles')
     expect(hits).toHaveLength(2)
   })
 })
@@ -675,8 +675,8 @@ describe('searchExperience', () => {
 describe('injectContext', () => {
   it('有条目输出格式化块;空库输出提示', () => {
     expect(injectContext([])).toContain('暂无相关条目')
-    const text = injectContext([{ site: 'wekm', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 2 }])
-    expect(text).toContain('[wekm/wewright]')
+    const text = injectContext([{ site: 'articles', runtime: 'wewright', symptom: 's', rootCause: 'r', fixStrategy: 'f', outcome: 'fixed', hits: 2 }])
+    expect(text).toContain('[articles/wewright]')
     expect(text).toContain('策略: f')
   })
 })
@@ -1163,17 +1163,17 @@ describe('formatUpdateNotice', () => {
   it('空 → null;upgrade/install 各出对应命令', () => {
     expect(formatUpdateNotice([])).toBe(null)
     const text = formatUpdateNotice([
-      { adapter: 'wekm', local: '1.0.9', hub: '1.1.0', action: 'upgrade' },
+      { adapter: 'articles', local: '1.0.9', hub: '1.1.0', action: 'upgrade' },
       { adapter: 'newone', local: null, hub: '1.0.0', action: 'install' },
     ])
-    expect(text).toContain('wekm 1.0.9 → 1.1.0')
-    expect(text).toContain('webgo adapterhub upgrade wekm')
+    expect(text).toContain('articles 1.0.9 → 1.1.0')
+    expect(text).toContain('webgo adapterhub upgrade articles')
     expect(text).toContain('webgo adapterhub install newone')
   })
 })
 
 describe('checkAdapterUpdates', () => {
-  const ROWS = [{ adapter: 'wekm', local: '1.0.9', hub: '1.1.0', action: 'upgrade' }]
+  const ROWS = [{ adapter: 'articles', local: '1.0.9', hub: '1.1.0', action: 'upgrade' }]
   it('缓存新鲜 → 不回源,直接返回缓存', async () => {
     const file = join(await mkdtemp(join(tmpdir(), 'ahc-')), 'c.json')
     const now = Date.now()
@@ -1315,15 +1315,15 @@ git commit -m "feat(adapterhub): 更新静默感知(24h TTL 后台刷新,只提�
 
 ---
 
-### Task 9: 真实验收(wekm,人工主导)
+### Task 9: 真实验收(articles,人工主导)
 
 **Files:** 无新代码;产出验收记录 `docs/superpowers/plans/2026-11-23-adapter-self-evolution-acceptance.md`
 
-- [ ] **Step 1: 拉取 wekm 到工作台**
+- [ ] **Step 1: 拉取 articles 到工作台**
 
 ```bash
-webgo adapterhub install wekm
-webgo adapterhub info wekm --json
+webgo adapterhub install articles
+webgo adapterhub info articles --json
 ```
 
 - [ ] **Step 2: 生成修复任务(真实 errdetail)**
@@ -1334,7 +1334,7 @@ webgo repair task --from errors --since 7d --min-calls 3
 webgo repair list
 ```
 
-Expected: 列表含 `rt-<date>-wekm`(failures 含 get-article/list-articles,带真实 lastErr)
+Expected: 列表含 `rt-<date>-articles`(failures 含 get-article/list-articles,带真实 lastErr)
 
 - [ ] **Step 3: 聊天内执行修复(agent 注入真实 LLM)**
 

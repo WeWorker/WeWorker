@@ -6,7 +6,7 @@
 
 ## 一、背景
 
-- Toolkit(wewright/Python)adapter 的失败长尾真实存在:近 7 天 `Toolkit Adapter exited with code 1` 146 次 / 26 工具 / 22 用户(errdetail 下钻确认),wekm 单包 46 次为重灾区
+- Toolkit Adapter 退出时可能只报告退出码。错误详情用于定位失败命令并生成修复任务。
 - 现有 repair 交互工作流(`exploration-repair.js`)明确只支持 Extension/HTTP 包,拒绝 wewright——占比最大的失败类型没有修复通道
 - 巡检执行器(每日自动探活 + 基线 diff + 需重新取证清单)已完成设计但未实现,其设计文档明确把「自愈」留作下一个子项目
 - 修复经验(登录态失效、字段改版、参数惯例)散落在个人经验里,下次探索/修复无法复用
@@ -62,14 +62,14 @@
 
 ```json
 {
-  "id": "rt-20261123-wekm",
+  "id": "rt-20261123-articles",
   "source": "errdetail | patrol | manual",
-  "adapterId": "wekm",
+  "adapterId": "articles",
   "runtime": "wewright",
   "failures": [
-    { "tool": "wekm.get-article", "count": 27, "lastErr": "exited code 1: TypeError ...", "lastSeen": "2026-11-23", "users": ["v_wbvincentli"] }
+    { "tool": "articles.get-article", "count": 27, "lastErr": "exited code 1: TypeError ...", "lastSeen": "2026-11-23", "users": ["v_wbvincentli"] }
   ],
-  "repro": { "command": "webgo call wekm.get-article --keyword=x", "sample": { "keyword": "x" } },
+  "repro": { "command": "webgo call articles.get-article --keyword=x", "sample": { "keyword": "x" } },
   "status": "open | diagnosing | draft-ready | published | archived | needs-login | needs-regeneration"
 }
 ```
@@ -119,7 +119,7 @@
 hub 系 adapter 的更新天然与客户端解耦(用户级目录不受客户端更新影响,`adapterhub check/upgrade` 已存在),本方案补「自动感知」一环,仿 `version-check.js` 成熟模式:
 
 - CLI/聊天会话启动时**后台异步**查询已装 adapter 的远端版本(24h TTL 缓存;离线/超时完全静默,零阻塞)
-- 有更新 → 下次调用输出提示:`[webgo] adapter wekm 有新版本 1.0.9 → 1.1.0(含官方修复)——运行 webgo adapterhub upgrade wekm`
+- 有更新 → 下次调用输出提示:`[webgo] adapter articles 有新版本 1.0.9 → 1.1.0(含官方修复)——运行 webgo adapterhub upgrade articles`
 - **只提示不自动装**:升级时机由用户/聊天 agent 决定,避免任务执行中 adapter 行为突变
 - 「经巡检验证的紧急修复自动下发」不在一期;修复管线跑稳后再评估
 
@@ -140,7 +140,7 @@ hub 系 adapter 的更新天然与客户端解耦(用户级目录不受客户端
 4. 验证器:静态层 + 复现重放层(Webwright 实跑,fixture 环境跑测)
 5. 经验库读写、检索、注入
 6. **合成故障 adapter 端到端**:故意写坏的 python 模块 fixture(如缺登录分支)全链路跑通
-7. **真实验收**:实修一个真实失败 adapter(wekm 优先,与 v_wbvincentli 侧复现环境对齐;或取 wekm 包在工作台复现)
+7. **真实验收**:实修一个真实失败 adapter(articles 优先,与 v_wbvincentli 侧复现环境对齐;或取 articles 包在工作台复现)
 8. **分发收敛**:adapterhub 启动静默 check + 升级提示(仿 version-check 后台刷新模式,带单测)
 
 ## 十五、测试策略

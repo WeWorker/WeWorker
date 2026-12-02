@@ -9,17 +9,17 @@ describe('formatUpdateNotice', () => {
   it('空 → null;upgrade/install 各出对应命令', () => {
     expect(formatUpdateNotice([])).toBe(null)
     const text = formatUpdateNotice([
-      { adapter: 'wekm', local: '1.0.9', hub: '1.1.0', action: 'upgrade' },
+      { adapter: 'articles', local: '1.0.9', hub: '1.1.0', action: 'upgrade' },
       { adapter: 'newone', local: null, hub: '1.0.0', action: 'install' },
     ])
-    expect(text).toContain('wekm 1.0.9 → 1.1.0')
-    expect(text).toContain('webgo adapterhub upgrade wekm')
+    expect(text).toContain('articles 1.0.9 → 1.1.0')
+    expect(text).toContain('webgo adapterhub upgrade articles')
     expect(text).toContain('webgo adapterhub install newone')
   })
 })
 
 describe('checkAdapterUpdates', () => {
-  const ROWS = [{ adapter: 'wekm', local: '1.0.9', hub: '1.1.0', action: 'upgrade' }]
+  const ROWS = [{ adapter: 'articles', local: '1.0.9', hub: '1.1.0', action: 'upgrade' }]
   it('缓存新鲜 → 不回源,直接返回缓存', async () => {
     const file = join(await mkdtemp(join(tmpdir(), 'ahc-')), 'c.json')
     const now = Date.now()
