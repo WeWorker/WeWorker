@@ -11,7 +11,10 @@ const fixture = vi.hoisted(() => ({
 vi.mock('../agent.js', () => ({ streamChat: fixture.streamChat }))
 vi.mock('../conversation-models.js', () => ({ resolveWorkModelSettings: fixture.resolveModel }))
 vi.mock('../routed-turn.js', () => ({ tryRoutedTurn: fixture.route, historyBeforeLastUser: (messages: Message[]) => messages.slice(0, -1) }))
-vi.mock('../config.js', () => ({ getSettings: () => ({ api_key: 'example-placeholder-key' }) }))
+vi.mock('../config.js', () => ({
+  getSettings: () => ({ api_key: 'example-placeholder-key' }),
+  getUserDirectory: () => process.cwd(),
+}))
 vi.mock('../style-settings.js', () => ({ resolveStyleId: () => null }))
 vi.mock('../title-utils.js', () => ({ generateTitle: () => 'Example', generateTitleWithLLM: async () => null }))
 vi.mock('../tools.js', () => ({ resolveToolDisplayName: (name: string) => name }))
