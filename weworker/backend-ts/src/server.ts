@@ -76,7 +76,7 @@ import { buildAnthropicAuthHeaders, isAnthropicAuthType } from './anthropic-auth
 import { activateBuiltinProvider, builtinProviderAccess, isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
 import { configuredModel } from './provider-config.js'
 import { DEFAULT_CONTEXT_LIMIT, parseContextLimit } from './context-window.js'
-import { isAuthorizedModelConfigRequest, resolveWebwrightModelConfig } from './webwright-model-config.js'
+import { isAuthorizedModelConfigRequest, PRESET_PROVIDER_EXPLORATION_RESET, resolveWebwrightModelConfig } from './webwright-model-config.js'
 import { assertAllowedWeixinBaseUrl, buildAllowedWeixinBaseUrls } from './channel-egress.js'
 import { resolveDesktopChatPermission } from './chat-permission-mode.js'
 import { cancelWeixinQrSession } from './weixin-qr-cancel.js'
@@ -760,9 +760,11 @@ app.post('/settings/provider', (req, res) => {
 // Switch which provider is active
 app.post('/settings/provider/activate', (req, res) => {
   const { provider } = req.body as { provider: string }
-  if (getModelConfiguration(getSettings(), provider)) {
+  const savedConfiguration = getModelConfiguration(getSettings(), provider)
+  if (savedConfiguration) {
     try {
-      res.json(buildSettingsResponse(updateSettings(activateModelConfiguration(getSettings(), provider))))
+      const patch = activateModelConfiguration(getSettings(), provider)
+      res.json(buildSettingsResponse(updateSettings(savedConfiguration.provider_id === 'custom' ? patch : { ...patch, ...PRESET_PROVIDER_EXPLORATION_RESET })))
     } catch (error) {
       res.status(400).json({ detail: error instanceof Error ? error.message : String(error) })
     }
@@ -775,7 +777,7 @@ app.post('/settings/provider/activate', (req, res) => {
   const builtin = getProvider(provider)
   if (builtin && isBuiltinProvider(provider)) {
     try {
-      res.json(buildSettingsResponse(updateSettings(activateBuiltinProvider(builtin))))
+      res.json(buildSettingsResponse(updateSettings({ ...activateBuiltinProvider(builtin), ...PRESET_PROVIDER_EXPLORATION_RESET })))
     } catch (error) {
       res.status(400).json({ detail: error instanceof Error ? error.message : String(error) })
     }
@@ -818,6 +820,7 @@ app.post('/settings/provider/activate', (req, res) => {
     context_limit: contextLimit,
     base_url: baseUrl,
     base_url_is_full: provider === 'custom' && current.base_url_is_full_custom === true,
+    ...(provider === 'custom' ? {} : PRESET_PROVIDER_EXPLORATION_RESET),
   }
   res.json(buildSettingsResponse(updateSettings(updates)))
 })

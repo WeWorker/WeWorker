@@ -5,6 +5,16 @@ import { buildRuntimeAllowedLlmBaseUrls, getProvider, PROVIDERS } from './provid
 import { getModelConfiguration } from './model-configurations.js'
 import { builtinProviderAccess, isBuiltinProvider } from './builtin-provider.js'
 
+// Switching to a preset provider must drop any independent exploration endpoint saved for
+// another provider; otherwise a stale non-empty base URL keeps the old endpoint in use.
+export const PRESET_PROVIDER_EXPLORATION_RESET: Partial<Settings> = {
+  exploration_base_url: '',
+  exploration_base_url_is_full: false,
+  exploration_model: '',
+  exploration_api_key: '',
+  exploration_use_main_key: true,
+}
+
 export function isAuthorizedModelConfigRequest(authorization: string | undefined, expectedToken: string): boolean {
   const actual = authorization?.startsWith('Bearer ') ? authorization.slice(7) : ''
   if (!actual || !expectedToken) return false
