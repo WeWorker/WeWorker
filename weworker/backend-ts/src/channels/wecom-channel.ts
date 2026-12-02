@@ -1028,7 +1028,7 @@ export class WecomChannel implements Channel {
     // 确定性路由（共享入口见 routed-turn.ts）：纯查询直接由只读工具作答，省掉整轮模型。
     // `qa_only` 回合在共享入口内被跳过（那些回合不注册任何工具）；WeWorker Bot 回合也跳过
     // ——它有自己的站点/技能边界，路由可能换成别的站点作答。
-    const screenshotUrl = !this._profile.dedicatedAgentId && channelPermissionMode === 'full' &&
+    const screenshotUrl = !this._profile.dedicatedAgentId &&
       wm.messages.at(-1)?.content.every(block => block.type === 'text') ? requestedScreenshot(text) : undefined
     let routed: Awaited<ReturnType<typeof tryRoutedTurn>> | null = null
     try {
@@ -1054,7 +1054,7 @@ export class WecomChannel implements Channel {
       }
 
       const profileOptions = this._profile.chatOptions(userId)
-      for await (const event of routed?.handled || turn.abortController.signal.aborted ? noModelEvents() : screenshotUrl ? screenshotTurn(screenshotUrl, turn.abortController.signal) : streamChat(wm.messages, settings, turn.abortController, {
+      for await (const event of routed?.handled || turn.abortController.signal.aborted ? noModelEvents() : screenshotUrl ? screenshotTurn(screenshotUrl, turn.abortController.signal, { mode: channelPermissionMode }) : streamChat(wm.messages, settings, turn.abortController, {
         ...profileOptions,
         directRoute: routed?.directRoute ?? { status: 'skipped', reason: 'dedicated_agent' },
         // send_image_to_user / send_file_to_user answer this chat, not the last bot user.
