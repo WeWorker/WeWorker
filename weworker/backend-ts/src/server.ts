@@ -3671,7 +3671,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   // the model rather than replay the same routed answer.
   // `persist: true` keeps the router's own `store.appendMessage`, so desktop
   // persistence is byte-identical to the pre-shared-entry behaviour.
-  const screenshotUrl = !generationWork && !dedicatedAgent && desktopPermission.channelPermissionMode === 'full' && !retryCompaction &&
+  const screenshotUrl = !generationWork && !dedicatedAgent && !retryCompaction &&
     !scenario && !importedAttachments.length && modelInputMessage === message ? requestedScreenshot(message || '') : undefined
   let directRoute: DirectRouteOutcome = { status: 'skipped', reason: dedicatedAgent ? 'dedicated_agent'
     : retryCompaction === true ? 'retry_compaction'
@@ -3829,7 +3829,9 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
     // With WebCLI routing enabled, every direct miss must reach the Agent with
     // its recommendation. The Agent can still request website exploration.
     if (screenshotUrl) {
-      tier4Source = recordWorkLogStream(workId, screenshotTurn(screenshotUrl, abortController.signal), { messages: modelMessages, source: 'screenshot' }, abortController.signal)
+      tier4Source = recordWorkLogStream(workId, screenshotTurn(screenshotUrl, abortController.signal, {
+        mode: desktopPermission.channelPermissionMode, workId, onChoice: send,
+      }), { messages: modelMessages, source: 'screenshot' }, abortController.signal)
     } else if (settings.webcli_route_enabled === false && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && exploration?.dispatch && exploration.startUrl) {
       const health = await checkWebwrightHealth()
       if (!health.ok) {

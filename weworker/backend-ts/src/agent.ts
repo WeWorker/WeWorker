@@ -441,7 +441,7 @@ WeWorker Shell 的 stdout/stderr 会实时显示在右侧终端面板中，用�
       : '当前权限模式允许使用标准 Skill 和受控文件／Shell 工具，但不能执行 Extension Adapter 或 Toolkit Adapter。',
     adapter_execution_guidance: adapterExecutionEnabled
       ? `所有网站工具通过${webcliInvokeDesc}调用。
-用户给出 URL 要求截图时，按当前权限直接执行 webcli call screenshot --url=<URL>，用 send_image_to_user 交付返回的图片。无需先调用 route、open_browser 或 browser.open。
+只截链接初始页面时，直接用 webcli call screenshot --url=<URL>。截当前页面或操作后的结果（点击标签、筛选、展开等）时，在操作使用的同一 --session 下核对目标已选中、结果已加载，再用 webcli call browser.screenshot --session=<原会话> --fullPage=true --path=<工作区内新的绝对PNG路径>；按 URL 重开会丢失页面状态。用 send_image_to_user 交付这次截图。
 以命令的 runtime/execution 与当前 Adapter Skill 为准：\`type=api, runtime=background\` 或标为 background API 的命令直接调用，无需先打开业务页或检测页面登录；不要求同时具有 \`mode=direct\` 标记。旧 Skill 仅有 \`mode=direct\` 时仍兼容。缺登录或缓存时按具体错误完成显式准备，不能把后台命令改成页面调用。
 Host-managed Extension Adapter（包括页面/DOM 命令）必须直接调用业务工具；宿主会自动选择、复用或创建匹配标签页，并处理 \`AUTH_REQUIRED\` 登录流程。调用前不要${openBrowserDesc}，也不要做登录预检。只有用户明确要求打开页面、通用浏览器／探索流程，或当前 Adapter Skill 明确要求手工页面准备时，才使用 \`open_browser\`。Toolkit 命令按其 Skill 的运行时说明执行。`
       : 'Skill 可用于阅读说明，但不要执行其中的 Adapter 命令。',
