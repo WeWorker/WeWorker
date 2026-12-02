@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Settings } from '../config.js'
-import { isAuthorizedModelConfigRequest, resolveWebwrightModelConfig, suggestExplorationBaseUrl } from '../webwright-model-config.js'
+import { getProvider } from '../provider-registry.js'
+import { isAuthorizedModelConfigRequest, PRESET_PROVIDER_EXPLORATION_RESET, resolveWebwrightModelConfig, suggestExplorationBaseUrl } from '../webwright-model-config.js'
 
 function settings(overrides: Partial<Settings> = {}): Settings {
   return {
@@ -47,6 +48,23 @@ describe('Webwright managed model config', () => {
     const full = { ...main, exploration_base_url: 'https://example.org/chat/?v=1', exploration_base_url_is_full: true }
     expect(resolveWebwrightModelConfig(full)).toMatchObject({ base_url: full.exploration_base_url, base_url_is_full: true })
     expect(suggestExplorationBaseUrl(full)).toEqual({ url: full.exploration_base_url, generated: false, fullUrl: true })
+  })
+
+  it('returns a preset provider to its own exploration config after an independent endpoint was saved', () => {
+    const stale = settings({ active_provider: 'custom',
+      base_url_custom: 'https://example.com/inference/?version=1', base_url_is_full_custom: true,
+      exploration_base_url: 'https://example.org/v1', exploration_base_url_is_full: true,
+      exploration_use_main_key: false, exploration_api_key: 'fixture-independent-key', exploration_model: 'fixture-independent-model' })
+    expect(resolveWebwrightModelConfig(stale)).toMatchObject({ base_url: 'https://example.org/v1', model: 'fixture-independent-model' })
+    const switched = { ...stale, active_provider: 'glm', model: 'glm-5.2', base_url: 'https://example.com/glm', ...PRESET_PROVIDER_EXPLORATION_RESET }
+    const config = resolveWebwrightModelConfig(switched)
+    expect(config.base_url).toBe(getProvider('glm')!.webwright.baseUrl)
+    expect(config.model).not.toBe('fixture-independent-model')
+    expect(config).not.toHaveProperty('base_url_is_full')
+    expect(PRESET_PROVIDER_EXPLORATION_RESET).toEqual({
+      exploration_base_url: '', exploration_base_url_is_full: false, exploration_model: '',
+      exploration_api_key: '', exploration_use_main_key: true,
+    })
   })
 
   it.each([
