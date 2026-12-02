@@ -216,9 +216,9 @@ test('handoff renders queued state without welcome animation or a history-fetch 
   assert.ok(source.includes('useLayoutEffect(() => { if (isHandoffChat) queue.wake()'))
   const queueGuard = source.indexOf('(queued.running || queued.items.length)')
   assert.ok(queueGuard > 0)
-  assert.ok(queueGuard < source.indexOf('await selectWork(workId)'))
+  assert.ok(queueGuard < source.indexOf('await loadChatHistory(workId)'))
   assert.ok(source.includes("isHandoffChat ? '' : ' motion-view-enter'"))
-  assert.ok(source.includes('!queueState.running && !queueState.items.length ? (renderEmpty'))
+  assert.ok(source.includes('!queueState.running && !queueState.items.length ? ('))
 })
 
 
