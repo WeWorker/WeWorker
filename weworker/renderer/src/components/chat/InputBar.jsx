@@ -1030,7 +1030,7 @@ export default function InputBar({
       <div className="chat-input-toolbar-actions">
         {workshopOwned ? (
           <span className={sessionModel.error ? 'wx-error' : 'wx-muted'} style={{ fontSize: 12 }} role="status">
-            {sessionModel.error || (sessionModel.selection.model ? `Adapter工坊 · ${sessionModel.selection.model}` : '正在读取 Adapter工坊模型…')}
+            {sessionModel.error || (sessionModel.selection.model ? `沿用源探索模型 · ${sessionModel.selection.model}` : '正在读取 Adapter工坊模型…')}
           </span>
         ) : (
           <ModelSelector

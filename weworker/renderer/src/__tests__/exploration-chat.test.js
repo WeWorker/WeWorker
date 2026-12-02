@@ -64,7 +64,9 @@ test('generation composer displays the Workshop model and hides ordinary model c
     assert.match(loading, /正在读取 Adapter工坊模型/)
     assert.doesNotMatch(loading, /ordinary-model|模型供应商选择|aria-label="思考效果"/)
     initial.selections = { [scope]: { provider: 'example', model: 'pinned-model', read_only: true } }
-    assert.match(render(), /Adapter工坊 · pinned-model/)
+    const pinned = render()
+    assert.match(pinned, /role="status"[^>]*>[^<]*pinned-model</)
+    assert.doesNotMatch(pinned, /模型供应商选择|aria-label="模型选择"|aria-label="思考效果"/)
     initial.errors = { [scope]: 'Adapter 工坊模型不可用' }
     const failed = render()
     assert.match(failed, /Adapter 工坊模型不可用/)

@@ -3,7 +3,8 @@ import path from 'node:path'
 import os from 'node:os'
 import type { Express } from 'express'
 import type { Settings } from './config.js'
-import { getModelConfiguration, savedModelConfigurationKey } from './model-configurations.js'
+import { getModelConfiguration, legacyProviderKey } from './model-configurations.js'
+import { desktopAccountKey } from './provider-config.js'
 import { getProvider } from './provider-registry.js'
 import { explorationConversation } from './exploration-conversations.js'
 import { resolveGenerationModelSettings } from './exploration-generation-model.js'
@@ -55,28 +56,7 @@ export function explorationProviderId(settings: Settings, selection = settings.e
 export function resolveConversationModelSettings(settings: Settings, value: ConversationModel): Settings {
   const selection = parseConversationModel(value)
   if (selection.provider === '__exploration__' || selection.provider.startsWith('__exploration__:')) {
-    const id = explorationProviderId(settings, selection)
-    const configuration = getModelConfiguration(settings, id)
-    const provider = getProvider(configuration?.provider_id || id)
-    const saved = provider && settings.exploration_providers?.[id]
-    const apiKey = saved?.use_main_key
-      ? resolveConversationModelSettings(settings, saved.key_source
-        ? { provider: saved.key_source, model: selection.model } : defaultConversationModel(settings)).api_key : saved?.api_key
-    if (!provider || !saved || !apiKey) throw new Error('请先在高级设置中配置网站探索模型')
-    const custom = provider.id === 'custom'
-    const protocol = custom ? saved.protocol : provider.weworker.protocol
-    return {
-      ...settings,
-      active_provider: provider.id,
-      active_model_configuration: '',
-      model: provider.fixedModel ? provider.defaultModel : selection.model,
-      api_key: apiKey,
-      base_url: custom ? saved.base_url : provider.weworker.baseUrl,
-      base_url_is_full: custom && saved.base_url_is_full === true,
-      active_auth_type: custom ? saved.auth_type : provider.authType || 'api_key',
-      active_weworker_protocol: protocol,
-      context_limit: normalizeContextLimit(settings.context_limit, DEFAULT_CONTEXT_LIMIT),
-    }
+    selection.provider = explorationProviderId(settings, selection)
   }
   const config = getModelConfiguration(settings, selection.provider)
   const provider = getProvider(config?.provider_id || selection.provider)
@@ -89,8 +69,11 @@ export function resolveConversationModelSettings(settings: Settings, value: Conv
     active_provider: provider.id,
     active_model_configuration: config ? selection.provider : '',
     model: provider.fixedModel ? provider.defaultModel : selection.model,
-    api_key: builtin ? builtin.apiKey : config?.api_key || savedModelConfigurationKey(settings, selection.provider, 'weworker') || (sameDefault ? settings.api_key : ''),
-    base_url: builtin?.provider.weworker.baseUrl || config?.base_url || (provider.id === 'custom' ? settings.base_url_custom || (sameDefault ? settings.base_url : '') : provider.weworker.baseUrl),
+    api_key: builtin ? builtin.apiKey : config ? config.api_key : provider.desktopAccount
+      ? (sameDefault ? desktopAccountKey(settings.api_key) : '')
+      : legacyProviderKey(settings, selection.provider) || (sameDefault ? settings.api_key : ''),
+    base_url: builtin ? builtin.provider.weworker.baseUrl : config ? config.base_url
+      : provider.id === 'custom' ? settings.base_url_custom || (sameDefault ? settings.base_url : '') : provider.weworker.baseUrl,
     base_url_is_full: config ? config.base_url_is_full === true : provider.id === 'custom' && settings.base_url_is_full_custom === true,
     active_auth_type: config?.auth_type || builtin?.anthropicAuthType || (provider.id === 'custom' ? settings.custom_auth_type : provider.authType) || 'api_key',
     active_weworker_protocol: config?.weworker_protocol || builtin?.provider.weworker.protocol || (provider.id === 'custom' ? settings.weworker_protocol_custom : provider.weworker.protocol) || 'anthropic_messages',

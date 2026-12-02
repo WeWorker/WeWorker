@@ -5,7 +5,7 @@ import {
   DEFAULT_RESOURCE_PREVIEW_EXTENSIONS,
   getEffectivePreviewExtensions,
 } from '../utils/resource-preview-extensions.js'
-import { API, backendFetch } from '../api/http.js'
+import { API, backendFetch, readBackendJson } from '../api/http.js'
 import { isFixedProvider } from '../utils/model-selection.js'
 import { DEFAULT_BUILTIN_CONTEXT_LIMIT, DEFAULT_CONTEXT_LIMIT } from '../utils/context-window.js'
 
@@ -199,8 +199,7 @@ export const useSettingsStore = create((set, get) => ({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider, ...updates, ...(activate ? { activate: true } : {}) }),
     })
-    const data = await res.json()
-    if (!res.ok) throw Object.assign(new Error(data.detail || '保存失败'), { modelChecks: data.model_checks })
+    const data = await readBackendJson(res, '保存模型配置失败')
     set(settingsPatch(data, get()))
     return data
   },

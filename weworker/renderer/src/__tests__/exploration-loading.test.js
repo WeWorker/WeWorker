@@ -24,8 +24,7 @@ test('history renders before browser readiness and the chat-styled controls reta
   const modelWrites = []
   const modelProbes = []
   const pendingProbes = new Map()
-  let modelConfig = { selected_provider: '__exploration__:custom', active_provider: 'custom', effective_model: 'example-model', context_limit: 200000, thinking_effort: 'off',
-    providers: [{ id: 'custom', name: 'Example exploration', model: 'example-model', models: ['example-model', 'example-new'], configured: true, has_key: true }] }
+  const defaultModel = { provider: 'custom', model: 'example-model', thinking_effort: 'off' }
   const sessionModels = { example: { provider: '__exploration__:custom', model: 'example-model', thinking_effort: 'off' } }
   const attachment = { path: 'C:/example/requirements.txt', name: 'requirements.txt' }
   dom.window.electronAPI = { selectFiles: async () => [attachment.path] }
@@ -52,27 +51,23 @@ test('history renders before browser readiness and the chat-styled controls reta
       history = history.filter(item => !path.endsWith('/' + item.exploration_id))
       return Response.json({ ok: true })
     }
-    if (path === '/settings/exploration-model') return Response.json(modelConfig)
     if (path === '/settings/exploration-model/resolve') {
-      const selection = JSON.parse(options.body).selection || { provider: modelConfig.selected_provider, model: modelConfig.effective_model, thinking_effort: modelConfig.thinking_effort }
-      return Response.json({ ...modelConfig, selected_provider: selection.provider, effective_model: selection.model, thinking_effort: selection.thinking_effort, selection })
+      const selection = JSON.parse(options.body).selection || defaultModel
+      return Response.json({ selected_provider: selection.provider, effective_model: selection.model, thinking_effort: selection.thinking_effort, selection, context_limit: 200000 })
     }
     if (/\/explorations\/[^/]+\/model$/.test(path)) {
       const id = path.split('/').at(-2)
       if (options.method === 'POST') { sessionModels[id] = JSON.parse(options.body).model_selection; modelWrites.push({ id, selection: sessionModels[id] }) }
       return Response.json({ model_selection: sessionModels[id] || null })
     }
-    if (path === '/settings/exploration-model/models') return Response.json({ models: ['example-model', 'example-new'] })
+    if (path === '/settings/provider/models') {
+      assert.equal(JSON.parse(options.body).provider, 'custom')
+      return Response.json({ models: ['example-model', 'example-new'], source: 'remote' })
+    }
     if (path === '/settings/exploration-model/probe') {
       const body = JSON.parse(options.body)
       modelProbes.push(body)
       return new Promise(resolve => pendingProbes.set(body.model, value => resolve(Response.json(value))))
-    }
-    if (path === '/settings/exploration-model/selection') {
-      const patch = JSON.parse(options.body)
-      modelWrites.push(patch)
-      modelConfig = { ...modelConfig, ...(patch.model ? { effective_model: patch.model } : {}), ...(patch.thinking_effort ? { thinking_effort: patch.thinking_effort } : {}) }
-      return Response.json(modelConfig)
     }
     if (options.method === 'POST' && !path.endsWith('/exploration-model/check')) {
       writes.push({ path, body: JSON.parse(options.body) })
@@ -100,7 +95,8 @@ test('history renders before browser readiness and the chat-styled controls reta
     let workspaceImports = 0
     useUserFilesStore.setState({ importFiles: async () => { workspaceImports++; return [] } })
     const { useSettingsStore } = await server.ssrLoadModule('/src/store/settings.js')
-    useSettingsStore.setState({ activeProvider: 'main-example', model: 'main-example', providers: { 'example-config': { provider_id: 'custom', name: 'Example', has_key: true, model: 'example-model' } } })
+    useSettingsStore.setState({ loaded: true, activeProvider: defaultModel.provider, model: defaultModel.model,
+      providers: { custom: { provider_id: 'custom', name: 'Example', has_key: true, base_url: 'https://example.org', model: defaultModel.model } } })
     const { createRoot } = await import('react-dom/client')
     root = createRoot(document.getElementById('root'))
     await act(async () => { root.render(React.createElement(React.Fragment, null, React.createElement(Page), React.createElement(GlobalFileDropLayer), React.createElement(DialogHost))) })
@@ -172,7 +168,7 @@ test('history renders before browser readiness and the chat-styled controls reta
     assert.equal(document.querySelector(probeButton('example-new')).textContent, '检测中')
     assert.equal(document.querySelector(probeButton('example-new')).disabled, true)
     await click(probeButton('example-model'))
-    assert.deepEqual(modelProbes, [{ provider: '__exploration__:custom', model: 'example-new' }, { provider: '__exploration__:custom', model: 'example-model' }])
+    assert.deepEqual(modelProbes, [{ provider: 'custom', model: 'example-new' }, { provider: 'custom', model: 'example-model' }])
     assert.equal(modelWrites.length, 0, 'probes must not activate a model or close the menu')
     await act(async () => { pendingProbes.get('example-new')({ ok: true, elapsed_ms: 42 }); pendingProbes.get('example-model')({ ok: false, error: 'protocol_mismatch' }) })
     assert.equal(document.querySelector(probeButton('example-new')).textContent, '42ms')
@@ -190,22 +186,22 @@ test('history renders before browser readiness and the chat-styled controls reta
     const high = [...document.querySelectorAll('[role="option"]')].find(el => el.textContent === '高')
     await act(async () => { high.click() })
     const { useWebsiteExplorationStore } = await server.ssrLoadModule('/src/store/website-exploration.js')
-    assert.deepEqual(useWebsiteExplorationStore.getState().drafts['site/new/instruction/model'], { provider: '__exploration__:custom', model: 'example-new', thinking_effort: 'high' })
+    assert.deepEqual(useWebsiteExplorationStore.getState().drafts['site/new/instruction/model'], { provider: 'custom', model: 'example-new', thinking_effort: 'high' })
     assert.deepEqual(modelWrites, [], 'changing a new exploration draft must not write the default or another record')
-    assert.equal(modelConfig.effective_model, 'example-model')
+    assert.equal(useSettingsStore.getState().providers.custom.model, defaultModel.model)
     await click('[aria-label="模型选择"]')
     await act(async () => { [...document.querySelectorAll('[role="option"]')].find(el => el.textContent === 'example-new').click() })
     await fill('input[aria-label="起始网址"]', 'https://example.org')
     await fill('textarea[aria-label="探索消息"]', 'Example draft')
     assert.equal(document.querySelector('button[aria-label="发送消息"]').disabled, false, 'selecting the same model again must not leave connection readiness pending')
-    assert.equal(useSettingsStore.getState().activeProvider, 'main-example')
-    assert.equal(useSettingsStore.getState().model, 'main-example')
+    assert.equal(useSettingsStore.getState().activeProvider, defaultModel.provider)
+    assert.equal(useSettingsStore.getState().model, defaultModel.model)
     await click('.wx-record')
     assert.match(document.querySelector('[aria-label="模型选择"]').textContent, /example-model/, 'existing exploration keeps its own model')
     await click('[aria-label="模型选择"]')
     await act(async () => { [...document.querySelectorAll('[role="option"]')].find(el => el.textContent === 'example-new').click() })
-    assert.deepEqual(modelWrites.at(-1), { id: 'example', selection: { provider: '__exploration__:custom', model: 'example-new', thinking_effort: 'off' } })
-    assert.equal(modelConfig.effective_model, 'example-model')
+    assert.deepEqual(modelWrites.at(-1), { id: 'example', selection: { provider: 'custom', model: 'example-new', thinking_effort: 'off' } })
+    assert.equal(useSettingsStore.getState().providers.custom.model, defaultModel.model)
     assert.match(document.querySelector('.workspace-toolbar').textContent, /Example history/)
     assert.match(document.querySelector('.wx-message-content').textContent, /Example observation/)
     const actionDisclosure = '.wx-step-disclosure:first-child button'
@@ -253,7 +249,7 @@ test('history renders before browser readiness and the chat-styled controls reta
     await fill('textarea[aria-label="探索消息"]', 'Read the page title')
     await click('[aria-label="上传文件"]')
     await click('button[aria-label="发送消息"]')
-    assert.deepEqual(writes.at(-1), { path: '/api/website-exploration/explorations', body: { start_url: 'https://example.org', instruction: 'Read the page title', model_selection: { provider: '__exploration__:custom', model: 'example-new', thinking_effort: 'high' }, attachments: [attachment] } })
+    assert.deepEqual(writes.at(-1), { path: '/api/website-exploration/explorations', body: { start_url: 'https://example.org', instruction: 'Read the page title', model_selection: { provider: 'custom', model: 'example-new', thinking_effort: 'high' }, attachments: [attachment] } })
     assert.equal(requests.includes('/settings/exploration-model/selection'), false, 'composer never saves global defaults')
     assert.equal(writes.length, 4)
     runStatus = 'succeeded'
