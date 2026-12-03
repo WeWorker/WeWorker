@@ -7,7 +7,8 @@ import { useWorksStore } from '../../store/works.js'
 import { applyPausedTodoState, applyStreamingTodoProgress, buildDisplayTodoSnapshots, buildTodoWriteState } from '../../utils/todowrite-state.js'
 import { API, backendFetch } from '../../api/http.js'
 import { getCompactionStatus } from '../../api/backend.js'
-import WorkingIndicator from './WorkingIndicator.jsx'
+import { Check, NotebookPen } from 'lucide-react'
+import './conversation-compaction.css'
 import { showConfirm } from '../../store/dialog.js'
 import { findClosestHistoryMessageIndex, getHistoryMessagePreview } from '../../utils/message-history-navigation.js'
 
@@ -165,14 +166,14 @@ export default function MessageList({ messages, streaming, compactionStatus, wor
     return () => { cancelled = true; clearInterval(timer) }
   }, [compactionStatus, workId])
 
-  // 正常压缩只显示与 working 一致的样式；长时间没有产出才补上超时计数，恢复后自动回到正常文案。
-  const compactionLabel = (() => {
+  // 长时间没有产出才显示超时计数，恢复后回到正常文案。
+  const compactionTimeout = (() => {
     const heartbeat = compactionHeartbeat
     const stalled = heartbeat?.status === 'running' && (heartbeat.idle_ms ?? 0) >= 30_000
-    if (!stalled) return '压缩中......'
+    if (!stalled) return ''
     const elapsed = Math.floor((heartbeat.elapsed_ms ?? 0) / 1000)
     const total = Math.floor((heartbeat.total_ms ?? 600_000) / 1000)
-    return `压缩中......请求超时(${elapsed}s/${total}s)`
+    return `请求超时（${elapsed}s/${total}s）`
   })()
 
   const scrollToBottom = () => {
@@ -436,21 +437,19 @@ export default function MessageList({ messages, streaming, compactionStatus, wor
           aria-live="polite"
           data-conversation-compaction-status={compactionStatus}
           className="conversation-compaction-status"
-          style={{
-            padding: '12px 24px',
-            fontSize: 'var(--font-size-body)',
-            color: compactionStatus === 'failed' ? 'var(--error)' : compactionStatus === 'compacting' ? 'var(--accent)' : 'var(--text-secondary)',
-          }}
         >
-          {compactionStatus === 'compacting' ? (
-            <WorkingIndicator label={compactionLabel} />
-          ) : (
-            <>
-              {compactionStatus === 'completed' && '对话上下文压缩完成'}
-              {compactionStatus === 'skipped' && '当前没有足够的历史对话可压缩'}
-              {compactionStatus === 'failed' && '对话上下文压缩失败'}
-            </>
-          )}
+          <span className="conversation-compaction-status__content">
+            {compactionStatus === 'compacting' && (
+              <>
+                <NotebookPen size={16} aria-hidden="true" />
+                <span className="conversation-compaction-status__shimmer">正在压缩上下文</span>
+                {compactionTimeout && <span>· {compactionTimeout}</span>}
+              </>
+            )}
+            {compactionStatus === 'completed' && <><Check size={16} aria-hidden="true" />上下文已压缩</>}
+            {compactionStatus === 'skipped' && '当前没有足够的历史对话可压缩'}
+            {compactionStatus === 'failed' && '对话上下文压缩失败'}
+          </span>
         </div>
       )}
       <div ref={bottomRef} />
