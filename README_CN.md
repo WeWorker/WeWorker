@@ -89,6 +89,8 @@ WeWorker 当前内置 33 个常用网站 Adapter。部分示例：
 
 可从[官网](https://www.weworker.cc/download)选择平台，安装包由 [GitHub Releases](https://github.com/WeWorker/WeWorker/releases) 提供：
 
+每个 Release 都提供 `SHA256SUMS.txt`，下载后可按[安装包校验教程](docs/VERIFY_DOWNLOAD.md)核对文件完整性。
+
 - Windows 10/11 x64：`.exe`
 - macOS Intel：x64 `.dmg`
 - macOS Apple 芯片：arm64 `.dmg`

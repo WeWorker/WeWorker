@@ -77,7 +77,7 @@ Choose your platform on the [download page](https://www.weworker.cc/download). I
 - macOS Intel: x64 `.dmg`
 - macOS Apple Silicon: arm64 `.dmg`
 
-Refer to the relevant Release notes for current signing and distribution status.
+Refer to the relevant Release notes for current signing and distribution status. Each release publishes `SHA256SUMS.txt`; see [how to verify a downloaded installer](docs/VERIFY_DOWNLOAD.md).
 
 ### Run from source
 
