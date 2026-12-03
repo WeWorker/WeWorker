@@ -713,12 +713,16 @@ body {
   line-height: 1.75;
   font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
   font-synthesis: weight;
+  overflow-wrap: break-word;
 }
 .prose-dark h1, .prose-dark h2, .prose-dark h3, .prose-dark h4 {
   color: rgb(var(--color-text));
   font-weight: 700;
   margin-top: 1.25em;
   margin-bottom: 0.4em;
+}
+.prose-dark > :first-child {
+  margin-top: 0;
 }
 .prose-dark h1 { font-size: 1.5rem; }
 .prose-dark h2 { font-size: 1.25rem; border-bottom: 1px solid rgb(var(--color-border)); padding-bottom: 0.4em; }
@@ -732,6 +736,16 @@ body {
   border: 1px solid rgb(var(--color-border));
   border-radius: 8px;
   overflow: hidden;
+}
+.prose-dark .table-scroll {
+  margin: 1em 0 1.25em;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.prose-dark .table-scroll table {
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
 }
 .prose-dark thead th {
   background: rgb(var(--color-surface));
@@ -847,4 +861,22 @@ body {
   padding: 0.6em 1em;
   font-weight: 600;
   list-style: none;
+}
+
+@media (max-width: 640px) {
+  .prose-dark {
+    font-size: 15px;
+    line-height: 1.7;
+  }
+  .prose-dark h1 { font-size: 1.35rem; }
+  .prose-dark h2 { font-size: 1.15rem; }
+  .prose-dark h3 { font-size: 1.02rem; }
+  .prose-dark th,
+  .prose-dark td {
+    padding: 0.5em 0.6em;
+    font-size: 0.875rem;
+  }
+  .prose-dark pre {
+    padding: 0.85rem 2.5rem 0.85rem 0.85rem;
+  }
 }
