@@ -85,7 +85,8 @@ export default function ContextPanel({ snapshot, contextLimit, usageOnly = false
 
   if (!normalized) return null
   const percent = contextUsagePercent(normalized)
-  const categories = usageOnly ? [] : normalized.categories
+  const hasUsage = Boolean(snapshot && normalized.displayed_total_tokens > 0)
+  const categories = usageOnly || !hasUsage ? [] : normalized.categories
   const grouped = ['runtime', 'work', 'long_term'].map((scope) => ({
     scope,
     items: categories.filter((item) => item.scope === scope),
@@ -103,7 +104,7 @@ export default function ContextPanel({ snapshot, contextLimit, usageOnly = false
         onClick={() => setOpen((value) => !value)}
       >
         <span className="context-usage-ring" style={{ '--context-percent': `${percent}%` }} aria-hidden="true" />
-        <span>{Math.round(percent)}%</span>
+        <span>{hasUsage ? `${Math.round(percent)}%` : '尚未测量'}</span>
       </button>
       {open && placement && createPortal(
         <div
@@ -124,10 +125,10 @@ export default function ContextPanel({ snapshot, contextLimit, usageOnly = false
             </button>
           </div>
           <div className="context-panel__summary">
-            <span>{Math.round(percent)}% 已使用</span>
+            <span>{hasUsage ? `${Math.round(percent)}% 已使用` : '尚未测量'}{hasUsage && snapshot.restored && ' · 上次测量'}</span>
             <span>
-              {normalized.token_source === 'provider_calibrated' ? '' : '~'}
-              {formatContextTokens(normalized.displayed_total_tokens)} / {formatContextTokens(normalized.context_limit)} tokens
+              {hasUsage && `${normalized.token_source === 'provider_calibrated' ? '' : '~'}${formatContextTokens(normalized.displayed_total_tokens)} / `}
+              {formatContextTokens(normalized.context_limit)} tokens
             </span>
           </div>
           <div className="context-panel__bar" aria-hidden="true">
