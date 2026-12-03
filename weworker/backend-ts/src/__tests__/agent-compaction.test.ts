@@ -727,6 +727,38 @@ it.each(['channel', 'desktop'])('recovers a %s overflow once with the original q
   expect(original).toEqual(saved)
 })
 
+it('resumes a 64K chat after compaction when the usage probe reaches its one-turn limit', async () => {
+  const messages = history()
+  messages[0].content = [{ type: 'text', text: '需要摘要的旧对话内容。'.repeat(8000) }]
+  let turns = 0
+  let probes = 0
+  mocks.query.mockImplementation(request => ({
+    async *[Symbol.asyncIterator]() {
+      if (request.options.tools) {
+        yield { type: 'result', subtype: 'success', result: 'Earlier order A123.' }
+      } else if (request.options.maxTurns === 1) {
+        probes++
+        yield { type: 'result', subtype: 'error_max_turns', errors: ['Reached maximum number of turns (1)'] }
+      } else if (++turns === 1) {
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Public partial answer' }] } }
+        yield { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['Prompt is too long'] }
+      } else {
+        expect(request.prompt).toContain('继续检查订单A123')
+        expect(request.prompt).toContain('Public partial answer')
+        expect(request.prompt).toContain('不要重复已完成的操作')
+        yield { type: 'result', subtype: 'success', result: 'Finished.' }
+      }
+    }, close() {},
+  }))
+  const events = await collect(messages, {}, { ...settings, context_limit: 64_000 })
+  expect(events.findIndex(event => event.type === 'context_compaction_end' && event.compaction?.status === 'completed'))
+    .toBeLessThan(events.findIndex(event => event.type === 'text_delta' && event.content === 'Public partial answer'))
+  expect(probes).toBe(1)
+  expect(turns).toBe(2)
+  expect(events.filter(event => event.type === 'error')).toEqual([])
+  expect(events.filter(event => event.type === 'done')).toHaveLength(1)
+})
+
 it('does not mistake retained in-flight output for a reduction when the summary grows history', async () => {
   let mainCalls = 0
   mocks.query.mockImplementation(request => ({

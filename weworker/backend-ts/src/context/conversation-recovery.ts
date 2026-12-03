@@ -8,6 +8,7 @@ export interface ConversationRecoveryRequest {
   response?: Message
   resume?: boolean
   dropOldestHistory?: boolean
+  allowInconclusiveProbe?: boolean
 }
 
 export function isContextOverflowError(message: string | undefined): boolean {
@@ -122,7 +123,8 @@ export async function* streamWithConversationRecovery(input: {
       if (attempts >= maxAttempts) dropOldest = true
       if (!dropOldest) attempts++
       const result = yield* execute({ forceCompaction: true, compactionOnly: true,
-        response: response.message(), ...(dropOldest ? { dropOldestHistory: true } : {}) })
+        response: response.message(), ...(dropOldest ? { dropOldestHistory: true } : {}),
+        ...(overflow && !input.compactionOnly ? { allowInconclusiveProbe: true } : {}) })
       if (input.signal?.aborted) return
       const compaction = result.compaction
       const reduced = compaction?.status === 'completed'
