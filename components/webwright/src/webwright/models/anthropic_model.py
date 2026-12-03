@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
-from webwright.models.thinking import apply_thinking
 from typing import Any, Literal
+from urllib.parse import urlparse
+from webwright.models.thinking import apply_thinking
 
 from webwright.models.base import (
     BaseModel,
@@ -54,9 +56,11 @@ def _serialize_anthropic_content_part(part: dict[str, Any]) -> dict[str, Any]:
 
 def _serialize_anthropic_messages(
     messages: list[dict[str, Any]],
+    *,
+    tool_name: str | None = None,
 ) -> tuple[str | None, list[dict[str, Any]]]:
     system_chunks: list[str] = []
-    serialized: list[dict[str, Any]] = []
+    turns: list[dict[str, Any]] = []
     for message in messages:
         role = message["role"]
         if role == "exit":
@@ -73,6 +77,57 @@ def _serialize_anthropic_messages(
                         if text:
                             system_chunks.append(text)
             continue
+        turns.append(message)
+
+    serialized: list[dict[str, Any]] = []
+    pending_tool_use_id: str | None = None
+    tool_seq = 0
+    for idx, message in enumerate(turns):
+        role = message["role"]
+        content = message.get("content", "")
+        if role == "assistant":
+            raw_response = (message.get("extra") or {}).get("raw_response")
+            next_is_user = idx + 1 < len(turns) and turns[idx + 1]["role"] == "user"
+            if tool_name and isinstance(raw_response, dict) and next_is_user:
+                tool_seq += 1
+                call_id = f"toolu_step_{tool_seq}"
+                serialized.append(
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": call_id,
+                                "name": tool_name,
+                                "input": raw_response,
+                            }
+                        ],
+                    }
+                )
+                pending_tool_use_id = call_id
+                continue
+            if isinstance(raw_response, dict):
+                serialized.append(
+                    {"role": "assistant", "content": json.dumps(raw_response, ensure_ascii=False)}
+                )
+                continue
+
+        if role == "user" and pending_tool_use_id is not None:
+            tool_result_block: dict[str, Any] = {
+                "type": "tool_result",
+                "tool_use_id": pending_tool_use_id,
+                "content": "Recorded.",
+            }
+            pending_tool_use_id = None
+            if isinstance(content, str):
+                blocks = [tool_result_block]
+                if content:
+                    blocks.append({"type": "text", "text": content})
+                serialized.append({"role": "user", "content": blocks})
+            else:
+                parts = [_serialize_anthropic_content_part(p) for p in content if isinstance(p, dict)]
+                serialized.append({"role": "user", "content": [tool_result_block, *parts]})
+            continue
 
         if isinstance(content, str):
             serialized.append({"role": role, "content": content})
@@ -88,6 +143,11 @@ def _serialize_anthropic_messages(
 
 
 def _extract_anthropic_text(payload: dict[str, Any]) -> str:
+    for block in payload.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            tool_input = block.get("input")
+            if isinstance(tool_input, dict):
+                return json.dumps(tool_input, ensure_ascii=False)
     texts: list[str] = []
     for block in payload.get("content") or []:
         if isinstance(block, dict) and block.get("type") == "text":
@@ -130,10 +190,36 @@ def _metrics_input_from_anthropic(
                 continue
             if part.get("type") == "text":
                 parts.append({"type": "input_text", "text": part.get("text", "")})
+            elif part.get("type") == "tool_use":
+                parts.append({"type": "input_text", "text": json.dumps(part.get("input", {}), ensure_ascii=False)})
+            elif part.get("type") == "tool_result":
+                parts.append({"type": "input_text", "text": str(part.get("content", "") or "")})
             elif part.get("type") == "image":
                 parts.append({"type": "input_image"})
         items.append({"content": parts})
     return items
+
+
+def _is_local_relay_endpoint(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "http"
+        and parsed.hostname == "127.0.0.1"
+        and parsed.path.startswith("/internal/webwright/llm-relay/")
+    )
+
+
+def _strip_thinking_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    payload.pop("thinking", None)
+    output_config = payload.get("output_config")
+    if isinstance(output_config, dict):
+        output_config.pop("effort", None)
+        if not output_config:
+            payload.pop("output_config", None)
+    return payload
 
 
 class AnthropicModelConfig(BaseModelConfig):
@@ -142,6 +228,7 @@ class AnthropicModelConfig(BaseModelConfig):
     anthropic_endpoint: OptStr = "https://api.anthropic.com/v1/messages"
     anthropic_version: OptStr = "2023-06-01"
     anthropic_auth_type: Literal["api_key", "auth_token"] = "api_key"
+    structured_output: Literal["anthropic_tool", "anthropic_json_prompt", "anthropic_json_schema"] = "anthropic_tool"
     max_output_tokens: int = 40000
 
 
@@ -161,6 +248,11 @@ class AnthropicModel(BaseModel):
                else {"x-api-key": self.config.anthropic_api_key}),
             "anthropic-version": self.config.anthropic_version,
         }
+
+    def _json_mode_headers(self) -> dict[str, str]:
+        if self.config.structured_output == "anthropic_json_prompt" and _is_local_relay_endpoint(self._post_url()):
+            return {"X-WeWorker-Json-Mode": "object"}
+        return {}
 
     def _post_url(self) -> str:
         return self.config.anthropic_endpoint
@@ -184,12 +276,29 @@ class AnthropicModel(BaseModel):
             schema_name="playwright_step",
         )
 
-    def _build_text_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    def _build_repair_payload(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        raw_text: str,
+        error: str,
+    ) -> dict[str, Any]:
         payload = self._build_payload(messages)
-        payload["output_config"].pop("format", None)
-        if not payload["output_config"]:
-            payload.pop("output_config")
+        if not raw_text.strip() or "max_tokens" in error or "length" in error:
+            _strip_thinking_from_payload(payload)
         return payload
+
+    def _build_text_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        system_prompt, anth_messages = _serialize_anthropic_messages(messages)
+        payload: dict[str, Any] = {
+            "model": self.config.model_name,
+            "messages": anth_messages,
+            "max_tokens": self.config.max_output_tokens,
+            "stream": False,
+        }
+        if system_prompt:
+            payload["system"] = system_prompt
+        return apply_thinking(payload, effort=self.config.thinking_effort, model=self.config.model_name, protocol="anthropic")
 
     def _build_structured_payload(
         self,
@@ -198,19 +307,53 @@ class AnthropicModel(BaseModel):
         schema: dict[str, Any],
         schema_name: str,
     ) -> dict[str, Any]:
-        del schema_name
-        system_prompt, anth_messages = _serialize_anthropic_messages(messages)
+        use_tool = self.config.structured_output == "anthropic_tool"
+        system_prompt, anth_messages = _serialize_anthropic_messages(
+            messages,
+            tool_name=schema_name if use_tool else None,
+        )
         payload: dict[str, Any] = {
             "model": self.config.model_name,
             "messages": anth_messages,
             "max_tokens": self.config.max_output_tokens,
-            "output_config": {
-                "format": {"type": "json_schema", "schema": schema}
-            },
+            "stream": False,
         }
+        if use_tool:
+            tool_hint = f'Call the "{schema_name}" tool to submit your structured response.'
+            system_prompt = f"{system_prompt}\n\n{tool_hint}" if system_prompt else tool_hint
+            payload["tools"] = [
+                {
+                    "name": schema_name,
+                    "description": "Submit the structured response for this step.",
+                    "input_schema": schema,
+                }
+            ]
+            payload["tool_choice"] = {"type": "auto"}
+        elif self.config.structured_output == "anthropic_json_schema":
+            payload["output_config"] = {
+                "format": {"type": "json_schema", "schema": schema}
+            }
         if system_prompt:
             payload["system"] = system_prompt
         return apply_thinking(payload, effort=self.config.thinking_effort, model=self.config.model_name, protocol="anthropic")
+
+    def _build_structured_repair_payload(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        schema: dict[str, Any],
+        schema_name: str,
+        raw_text: str,
+        error: str,
+    ) -> dict[str, Any]:
+        payload = self._build_structured_payload(
+            messages,
+            schema=schema,
+            schema_name=schema_name,
+        )
+        if not raw_text.strip() or "max_tokens" in error or "length" in error:
+            _strip_thinking_from_payload(payload)
+        return payload
 
     def _request_metrics_input(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         return _metrics_input_from_anthropic(payload.get("system"), payload.get("messages") or [])
@@ -226,13 +369,25 @@ class AnthropicModel(BaseModel):
         blocks = content if isinstance(content, list) else []
         usage = payload.get("usage")
         usage = usage if isinstance(usage, dict) else {}
+        text_chars = sum(
+            len(str(block.get("text", "") or ""))
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+        tool_use_blocks = [
+            block for block in blocks
+            if isinstance(block, dict) and block.get("type") == "tool_use"
+        ]
+        tool_chars = sum(
+            len(json.dumps(block.get("input", {}), ensure_ascii=False))
+            if isinstance(block.get("input"), dict)
+            else 0
+            for block in tool_use_blocks
+        )
         return {
             "finish_reason": str(payload.get("stop_reason") or ""),
-            "content_chars": sum(
-                len(str(block.get("text", "") or ""))
-                for block in blocks
-                if isinstance(block, dict) and block.get("type") == "text"
-            ),
+            "content_chars": text_chars + tool_chars,
+            "tool_calls": len(tool_use_blocks),
             "reasoning_chars": sum(
                 len(str(block.get("thinking", "") or ""))
                 for block in blocks

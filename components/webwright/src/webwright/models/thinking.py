@@ -16,8 +16,10 @@ def apply_thinking(payload: dict[str, Any], *, effort: str, model: str, protocol
             payload["reasoning"] = {"effort": "none"}
     elif protocol == "anthropic":
         if effort == "off":
-            payload["thinking"] = {"type": "disabled"}
-        elif re.search(r"claude-(?:opus|sonnet)-4[.-][6-9]", model, re.I):
+            # Omit thinking when off so third-party Anthropic-compatible gateways
+            # that do not recognize the thinking field stay compatible.
+            return payload
+        if re.search(r"claude-(?:opus|sonnet)-4[.-][6-9]", model, re.I):
             payload["thinking"] = {"type": "adaptive"}
             payload.setdefault("output_config", {})["effort"] = effort
         else:

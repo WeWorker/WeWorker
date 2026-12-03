@@ -59,7 +59,7 @@ def test_parse_json_output_accepts_strict_json() -> None:
     assert parsed["done"] is False
 
 
-def test_parse_json_output_rejects_think_prefix() -> None:
+def test_parse_json_output_strips_think_prefix() -> None:
     raw = """
 <think>
 Need to inspect the page first.
@@ -67,40 +67,44 @@ Need to inspect the page first.
 {"thought":"inspect","bash_command":"echo ok","done":false,"final_response":""}
 """
 
-    with pytest.raises(ValueError, match="Unable to parse JSON output"):
-        parse_json_output(raw)
+    parsed = parse_json_output(raw)
+    assert parsed["thought"] == "inspect"
+    assert parsed["bash_command"] == "echo ok"
 
 
-def test_parse_json_output_rejects_suffix_noise() -> None:
+def test_parse_json_output_extracts_json_with_suffix_noise() -> None:
     raw = """
 {"thought":"inspect","bash_command":"echo ok","done":false,"final_response":""}
 
 Done. Waiting for the next step.
 """
 
-    with pytest.raises(ValueError, match="Unable to parse JSON output"):
-        parse_json_output(raw)
+    parsed = parse_json_output(raw)
+    assert parsed["thought"] == "inspect"
+    assert parsed["bash_command"] == "echo ok"
 
 
-def test_parse_json_output_rejects_code_fence() -> None:
+def test_parse_json_output_strips_code_fence() -> None:
     raw = """
 ```json
 {"thought":"inspect","bash_command":"echo ok","done":false,"final_response":""}
 ```
 """
 
-    with pytest.raises(ValueError, match="Unable to parse JSON output"):
-        parse_json_output(raw)
+    parsed = parse_json_output(raw)
+    assert parsed["thought"] == "inspect"
+    assert parsed["bash_command"] == "echo ok"
 
 
-def test_parse_json_output_rejects_prefix_even_with_string_braces() -> None:
+def test_parse_json_output_strips_think_prefix_even_with_string_braces() -> None:
     raw = """
-<think>Reasoning</think>
+<think>Reasoning {ignored}</think>
 {"thought":"inspect {carefully}","bash_command":"printf '{\\\"ok\\\":true}'","done":false,"final_response":""}
 """
 
-    with pytest.raises(ValueError, match="Unable to parse JSON output"):
-        parse_json_output(raw)
+    parsed = parse_json_output(raw)
+    assert parsed["thought"] == "inspect {carefully}"
+    assert parsed["bash_command"] == 'printf \'{"ok":true}\''
 
 
 def test_parse_json_output_rejects_missing_json_object() -> None:

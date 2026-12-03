@@ -1,5 +1,19 @@
 # WeWorker 与网站探索agent共享模型配置设计
 
+## 2026-12-02 统一 `anthropic_messages` 协议与单一模型配置修订
+
+本节替代下文双协议配置、单独维护「Adapter 工坊·探索接口（OpenAI）」及探索端强校验 `openai_chat_completions` 的约束；运行时隔离、密钥加密与凭据不落盘到探索数据根的边界保持不变。
+
+- **全应用单一模型配置**：用户在「设置 → 模型」中只需维护一套模型配置（协议、地址、API Key、模型）。主会话、Adapter 工坊网站探索及适配器开发对话统一复用同一套配置；移除设置页中的「高级配置 → Adapter 工坊·探索接口（OpenAI）」独立表单，连接测试仅展示一次主接口连接检查。
+- **内部统一 `anthropic_messages` 协议**：探索服务托管运行统一通过 `anthropic_messages` 协议（`model_class: "anthropic"`、`structured_output: "anthropic_tool"`）调用模型：
+  - 当所选模型配置协议为 `anthropic_messages` 时，探索服务直连该上游接口（支持基础 URL 拼 `/v1/messages` 或完整 URL）。
+  - 当所选模型配置协议为 `openai_chat_completions` 或 `openai_responses` 时，WeWorker Backend 通过复用的本机 `127.0.0.1` 内部中转路由（与 `/internal/webwright/model-config` 共享内部鉴权边界）将 `anthropic_messages` 请求转为对应 OpenAI 协议转发上游，并将响应转回 Anthropic Messages 格式。中转路由按上游目标哈希复用，支持探索长任务及人工介入暂停后恢复，不每次下发快照另起临时端口。
+- **单工具结构化输出与思考模式容错**：
+  - 探索服务 `AnthropicModel` 默认采用单工具结构化模式（`structured_output: "anthropic_tool"`）：请求携带单工具定义（如 `playwright_step`／`developer_slot`）与 `tool_choice: { type: "auto" }`，多轮历史序列化为配对的 `tool_use` + `tool_result`（兼顾前缀提示词缓存与模型工具调用先验），且不发送第三方网关常不兼容的 `output_config.format`；同时保留 `anthropic_json_prompt`／`anthropic_json_schema` 兼容模式。探索模型与探索标题生成均显式发送 `"stream": false`。
+  - 响应中优先提取 `tool_use.input`，若模型返回文本则无缝回退到 `parse_json_output`（剥离 `<think>...</think>` 与 Markdown 代码块并回退提取首个顶层 JSON 对象），始终执行严格字段与类型校验。纯文本提示词模式经本机中转访问 OpenAI 上游时，通过内部头 `X-WeWorker-Json-Mode: object`（转发上游前剥离，且在携带 `tools` 时不重复附加冲突的 `response_format`／`text.format`）启用 OpenAI `json_object`。
+  - 思考模式默认关闭（`thinking_effort: "off"`），关闭时不向 Anthropic 接口强制附加 `thinking: { type: "disabled" }`；开启思考时中转层映射至 OpenAI 对应思考参数；若因思考耗尽输出导致正文为空或 `max_tokens` 截断，修复重试临时关闭思考。`process.log` 记录脱敏后的 `json_parse_failed` 诊断摘要（不含原始响应正文）。
+- **向后兼容**：保留既有 `settings.json` 中 `openai_*` 及 `exploration_*` 字段反序列化兼容，不执行破坏性迁移；历史 `__exploration__:<configId>` 会话模型引用继续映射到对应主模型配置。`build-profile` 校验向后兼容已有 overlay 的 `webwright` 字段。
+
 ## 2026-09-22 配置流程修订（本地验证通过）
 
 本节替代下文旧版中自定义双地址必填、两侧共用 Key／模型、首次同时检测两套接口的约束；其余运行时隔离与加密边界不变。

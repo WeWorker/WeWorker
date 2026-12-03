@@ -35,6 +35,7 @@ def generate_exploration_title(task: dict[str, Any], config: ManagedModelConfig)
     }
     if config.protocol == "anthropic_messages":
         payload["system"] = _TITLE_PROMPT
+        payload["stream"] = False
     elif config.protocol == "openai_responses":
         payload = {"model": config.model, "max_output_tokens": 1024,
                    "instructions": _TITLE_PROMPT, "input": content}

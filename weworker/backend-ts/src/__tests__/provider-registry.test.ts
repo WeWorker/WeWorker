@@ -167,7 +167,7 @@ describe('provider model catalog', () => {
 })
 
 describe('provider protocol probe', () => {
-  it('probes the selected model through the Webwright protocol without catalog validation', async () => {
+  it('probes the selected model through the unified Anthropic protocol without catalog validation', async () => {
     const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response('{}', { status: 200 }))
     const fetchImpl = fetchMock as typeof fetch
     const result = await probeProviderProtocol({
@@ -179,15 +179,14 @@ describe('provider protocol probe', () => {
     expect(result).toEqual({
       ok: true,
       target: 'webwright',
-      protocol: 'openai_chat_completions',
+      protocol: 'anthropic_messages',
       model: 'deepseek-chat',
     })
     const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('https://api.deepseek.com/chat/completions')
-    expect(JSON.parse(String(init?.body))).toMatchObject({
-      model: 'deepseek-chat',
-      response_format: { type: 'json_object' },
-    })
+    expect(url).toBe('https://api.deepseek.com/anthropic/v1/messages')
+    const body = JSON.parse(String(init?.body))
+    expect(body).toMatchObject({ model: 'deepseek-chat', stream: false })
+    expect(body.output_config).toBeUndefined()
   })
 
   it('returns a stable authentication error without changing configuration', async () => {

@@ -21,6 +21,14 @@
   border-radius: 10px;
 }
 
+.chat-model-selector--error { flex-wrap: wrap; }
+.chat-model-selector__error {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--error);
+}
+
 .chat-model-selector .app-dropdown-select {
   flex: 0 0 auto;
   min-width: 0;

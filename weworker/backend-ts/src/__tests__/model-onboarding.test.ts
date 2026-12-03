@@ -182,10 +182,10 @@ describe('exploration connection preparation', () => {
   it('passes through a complete OpenAI endpoint and rechecks after changing its URL mode', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => chatResponse())
     const service = createExplorationModelService(fetchMock)
-    const full = settings({ openai_base_url_custom: 'https://example.com/inference', openai_base_url_is_full_custom: true })
+    const full = settings({ base_url_custom: 'https://example.com/inference', base_url_is_full_custom: true })
     await service.check(full)
     expect(service.status(full)).toMatchObject({ status: 'connected', base_url_is_full: true })
-    const base = { ...full, openai_base_url_is_full_custom: false }
+    const base = { ...full, base_url_is_full_custom: false }
     expect(service.status(base).status).toBe('pending')
     await service.check(base)
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
@@ -341,10 +341,11 @@ describe('exploration settings API', () => {
 })
 
 describe('model settings exploration API', () => {
-  it('lists models using exploration credentials and masks reflected keys', async () => {
+  it('lists models using primary credentials and masks reflected keys', async () => {
     const upstream = vi.fn(async () => new Response('invalid fixture-explore-key', { status: 401 }))
     await withRoutes(upstream, async (url, _get, set) => {
-      set({ openai_api_key_custom: 'fixture-explore-key', openai_model_custom: 'explore-model', openai_base_url_custom: 'https://example.org/v1' })
+      set({ weworker_protocol_custom: 'openai_chat_completions', api_key_custom: 'fixture-explore-key',
+        model_custom: 'explore-model', base_url_custom: 'https://example.org/v1' })
       const data = await (await post(url + '/models', { provider: 'custom' })).json()
       expect(data.source).toBe('fallback')
       expect(JSON.stringify(data)).not.toContain('fixture-explore-key')
@@ -355,7 +356,7 @@ describe('model settings exploration API', () => {
   })
 
   it('resolves and probes a selected exploration configuration without activating it globally', async () => {
-    const upstream = vi.fn<typeof fetch>(async () => chatResponse())
+    const upstream = vi.fn<typeof fetch>(async () => toolResponse())
     await withRoutes(upstream, async (url, get, set) => {
       set({ api_key_glm: 'fixture-glm-explore-key' })
       const before = JSON.stringify(get())
@@ -363,15 +364,15 @@ describe('model settings exploration API', () => {
       expect(await (await post(url + '/resolve', { selection })).json()).toMatchObject({ selection, active_provider: 'glm', selected_provider: selection.provider })
       expect(await (await post(url + '/check', { selection })).json()).toMatchObject({ ok: true })
       const [endpoint, options] = upstream.mock.calls[0] as [string, RequestInit]
-      expect(endpoint).toBe('https://open.bigmodel.cn/api/coding/paas/v4/chat/completions')
-      expect(new Headers(options.headers).get('authorization')).toBe('Bearer fixture-glm-explore-key')
+      expect(endpoint).toBe('https://open.bigmodel.cn/api/anthropic/v1/messages')
+      expect(new Headers(options.headers).get('x-api-key')).toBe('fixture-glm-explore-key')
       expect(JSON.parse(String(options.body)).model).toBe('glm-session')
       expect(JSON.stringify(get())).toBe(before)
     })
   })
 
   it('keeps a pinned model settings reference verified after ordinary model changes', async () => {
-    const service = createExplorationModelService(vi.fn(async () => chatResponse()))
+    const service = createExplorationModelService(vi.fn(async () => anthropicTextResponse()))
     const value = settings({ api_key_deepseek: 'fixture-explore',
       exploration_model_selection: { provider: '__exploration__:deepseek', model: 'explore-model' } })
     await service.check(value)

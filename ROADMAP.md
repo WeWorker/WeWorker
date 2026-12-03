@@ -1,5 +1,13 @@
 # WeWorker Roadmap
 
+- 2026-12-02：全应用统一采用 `anthropic_messages` 协议并收口为单一模型配置：Adapter 工坊网站探索、适配器开发对话与主会话复用同一套主模型配置，不再要求单独配置 OpenAI 探索接口。主配置为 `anthropic_messages` 时直连上游；主配置为 `openai_chat_completions` 或 `openai_responses` 时，通过 Backend 常驻内部路由 `/internal/webwright/llm-relay/:routeId/v1/messages` 复用本机 OpenAI→Anthropic 中转（支持 `tools`／`tool_use` 双向转译、纯文本模式 `X-WeWorker-Json-Mode` 映射为 OpenAI `json_object` 且携带 `tools` 时不冲突附加，出站剥离内部头，以及 `thinking` 映射）。探索服务侧默认采用单工具结构化输出（`structured_output: "anthropic_tool"` + `tool_choice: { type: "auto" }`，多轮历史序列化为配对 `tool_use` + `tool_result`，解决 GLM／DeepSeek 纯提示词下退化为自然语言或吐出底层工具标签的问题），同时保留 `parse_json_output` 文本兜底（剥离 `<think>` 与 Markdown 代码块并回退提取顶层 JSON）、显式 `stream: false`、关闭思考时不强塞 `thinking` 字段、正文为空或截断时修复重试临时关闭思考，以及脱敏后的 `json_parse_failed` 诊断日志；静态模型模板（`model_claude.yaml`、`model_openai.yaml`、`model_zhipu.yaml`、`model_openrouter.yaml`）的 `model_name` 与 `*_endpoint` 统一改为空占位；`tool_development.py` 兼容未实现 `_json_mode_headers` 的模型测试替身。设置页移除「高级配置 → Adapter 工坊·探索接口（OpenAI）」及第二项探索接口探测，同步更新 `docs/shared_model_configuration_design.md`。已验证：探索服务全量 Python 单测 632 项通过（4 项跳过）；Backend 全量 2182 项通过（7 项跳过，0 失败）及 `tsc --noEmit` 通过；公开配置与构建 profile 校验 14 项及 `test:webwright-integration` 30 项通过；Renderer 4 组模型与 DOM 单测 55 项通过且 `npm run build` 生产构建通过；跨进程本机 HTTP 联调 6 场景通过；实盘桌面端切换 4 类模型（第三方 Anthropic 兼容、智谱 GLM、DeepSeek、经本机中转的 OpenAI 协议）跨轮探索 41 步全部通过 `tool_use`、0 次 JSON 解析失败；`git diff --check` 通过。未验证：Windows／Linux 实机打包验收。
+- 2026-12-02：WebCLI 增加 Adapter 巡检、基线对比及修复任务，AdapterHub 支持修复经验共享。公开巡检清单使用合成只读样例。
+
+- 2026-12-01：桌面账号供应商通过通用入口接入模型设置，按配置和模型保存探测结果；组装环境已验证保存前双接口探测、本地激活及 Renderer 构建。
+- 2026-12-01：后台浏览器宿主按 Adapter 主页解析相对 URL；宿主验证保留字符串标识的前导零。18 项宿主回归通过。
+
+- 2026-11-27：在 dev-1.2.2 上接入 URL 截图、完全权限下直接回图和桌面全窗口图片预览。企微手机收图与锁屏截图仍待验收。
+
 - 2026-11-24：桌面端「Adapter」栏目下用「Adapter 管理 / AdapterHub」子标签切换，不再单列顶级标签，也不在页面内重复显示同名大标题；顶栏为「Adapter、Skills、场景」。Adapter 检测、更新与启停统一使用顶部浮动提示。Hub 前端调用 `GET /adapter-hub` 与 `POST /adapter-hub/:id/install`，待 Backend 接入。修正 Skill 卡片启用开关脱离卡片的问题。渲染聚焦 10 项、Backend 24 项、WebCLI 48 项、AdapterHub 23 项及生产构建通过。
 
 - 2026-11-24：Adapter 管理页移除独立「检查最新版本」按钮及页头检测失败提示，使用各 Adapter 卡片的「检测／更新」按钮操作，相关错误显示在卡片内。

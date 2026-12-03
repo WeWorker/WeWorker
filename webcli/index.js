@@ -119,6 +119,7 @@ Login（网站登录由 WeWorker 自动处理：命令遇到未登录时打开�
 API exploration (standalone, no desktop/model key required):
   call development.help                    Adapter 开发、混合包合并、调试与应用
   call exploration.help                    探索、草稿编辑、验证与安装命令
+  call screenshot --url=<HTTP(S) URL>      在专用浏览器后台截取整页 PNG
   call browser.help                        浏览器会话、页面操作与网络检查
   call profile.help                        多浏览器连接、别名与默认选择
 
@@ -159,6 +160,7 @@ AdapterHub（参数详情: webcli adapterhub <命令> --help）:
   adapterhub init [PAT]                              安全保存发布 PAT（Windows DPAPI）
   adapterhub status                                  查看 PAT 是否已配置
   adapterhub publish <dir> | <file.adapt> [--yes]    发布/更新 Adapter（需 PAT）
+  repair <task|run|list|show|stats>        修复任务:报错生成 / 执行修复循环 / 查看 / 修复经验统计
 
 Tools:
   skills list | skills read <skill[/path]>  列出或读取随包 Skill（不安装、不执行）
@@ -1009,6 +1011,22 @@ async function cmdCall(toolName, argsStr, options = {}) {
   // renderer as Adapter calls, without changing the transport envelope.
   const printManagement = value => console.log(formatCallOutput(value, options.outputFormat === undefined ? 'json' : outputFormat));
 
+  if (toolName === 'screenshot') {
+    if (returnResult || options.executionSnapshot) throw new Error('context_unsupported_command');
+    try {
+      if (options.profile || process.env.WEBCLI_PROFILE) throw Object.assign(new Error('截图使用 WeWorker 专用浏览器，不支持指定其他 profile'), { code: 'UNSUPPORTED_PROFILE' });
+      const { screenshotUrl, screenshotOptions } = await import('./url-screenshot.js');
+      const settings = screenshotOptions(args);
+      await ensureBridgeRunning();
+      const data = await screenshotUrl(settings, bridgeUrl(INSTANCE));
+      printManagement({ schemaVersion: 1, ok: true, command: toolName, data });
+    } catch (error) {
+      printManagement({ schemaVersion: 1, ok: false, command: toolName, error: { code: error.code || 'SCREENSHOT_FAILED', message: error.message } });
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   if (returnResult && /^(?:development|profile|browser|exploration)\./.test(toolName)) throw new Error('context_unsupported_command');
   if (toolName.startsWith('development.')) {
     const command = toolName.slice('development.'.length);
@@ -1076,7 +1094,7 @@ async function cmdCall(toolName, argsStr, options = {}) {
 
   const { resolveToolkitTool } = await import("./adapter-registry.js");
   const { resolveAdapterCall } = await import("./adapter-host.js");
-  const v2Match = resolveAdapterCall(toolName);
+  const v2Match = resolveAdapterCall(toolName, { catalog: options.adapterCatalog });
   if (options.executionSnapshot && (!v2Match || ['name', 'digest', 'profile'].some(key => v2Match.snapshot?.[key] !== options.executionSnapshot[key]))) {
     throw new Error('context_tool_profile_unavailable');
   }
@@ -1384,7 +1402,7 @@ const BUILTIN_COMMANDS = new Set([
   "upgrade",
 ]);
 // 渐进式 help 不拦截的顶层命令（其 <sub> help 属于自身命令域）
-const BUILTIN_HELP_EXEMPT = new Set(["adapterhub", "stats"]);
+const BUILTIN_HELP_EXEMPT = new Set(["adapterhub", "stats", "repair"]);
 
 function parseArgsJson(argsStr) {
   if (!argsStr) return {};
@@ -1675,6 +1693,16 @@ async function main() {
     } catch { /* 版本检查绝不影响命令 */ }
   }
 
+  // ── adapterhub 更新静默感知(只提示不自动装;24h TTL 后台刷新) ───────────
+  if (!VERSION_CHECK_EXEMPT.has(process.argv[2])) {
+    try {
+      const { checkAdapterUpdates, formatUpdateNotice } = await import("./adapterhub-update-check.js");
+      const updates = await checkAdapterUpdates({});
+      const notice = formatUpdateNotice(updates, cliName());
+      if (notice) process.stderr.write(notice + "\n");
+    } catch { /* 更新感知绝不影响命令 */ }
+  }
+
   if (hasHostConfiguration() && !['call', '--version', '-v', '--help', '-h'].includes(process.argv[2])) {
     throw new Error('Host mode only supports webcli call; service and browser lifecycle belong to the embedding host.');
   }
@@ -1716,7 +1744,7 @@ async function main() {
         const completed = await runContextCall({ id: controls.context, tool: invocation.toolName, args: businessArgs,
           decision: controls.decision, step: controls.step, deliver,
           invoke: (tool, params, binding) => cmdCall(tool, JSON.stringify(params), { verbose, profile, loginWaitSeconds,
-            executionSnapshot: binding?.executionSnapshot, returnResult: true, outputFormat: 'json' }) });
+            executionSnapshot: binding?.executionSnapshot, adapterCatalog: binding?.adapterCatalog, returnResult: true, outputFormat: 'json' }) });
         if (!delivered) console.log(render(completed));
         process.stderr.write('WEBCLI_CONTEXT ' + JSON.stringify(completed.receipt) + '\n');
         process.exitCode = completed.contextExitCode || completed.exitCode;
@@ -1771,6 +1799,10 @@ async function main() {
       || (cmd === 'call' && sub?.startsWith('profile.') && args.some(arg => ['--help', '-h'].includes(arg)))) {
     const { profileHelp } = await import('./browser-profiles.js');
     console.log(formatCallOutput(profileHelp(), outputFormat ?? 'json')); return;
+  }
+  if (cmd === 'call' && sub === 'screenshot' && args.some(arg => ['--help', '-h'].includes(arg))) {
+    console.log('webcli call screenshot --url=https://example.com/page [--path=<absolute PNG path>] [--ready-selector=<CSS selector>]');
+    return;
   }
   if ((cmd === 'browser' && (sub === 'help' || args.some(arg => ['--help', '-h'].includes(arg))))
       || (cmd === 'call' && sub?.startsWith('browser.') && args.some(arg => ['--help', '-h'].includes(arg)))) {
@@ -1874,6 +1906,13 @@ async function main() {
   if (cmd === "adapterhub") {
     const { runAdapterHubCli } = await import("./adapterhub-cli.js");
     await runAdapterHubCli(args.slice(1), { outputFormat });
+    return;
+  }
+
+  // repair <...>
+  if (cmd === "repair") {
+    const { runRepairCli } = await import("./repair/cli.js");
+    await runRepairCli(args.slice(1), { outputFormat });
     return;
   }
 

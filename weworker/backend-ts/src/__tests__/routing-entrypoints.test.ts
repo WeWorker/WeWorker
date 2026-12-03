@@ -59,7 +59,8 @@ describe('智能路由接线', () => {
 
   it('approved exact routes are scoped, revalidated and fall back before visible output', () => {
     expect(sources.server).toContain('workWithMessages.workspace_directory')
-    expect(sources.server).toContain('localFastRoutes.execute(match.route, { workId, isReserved: fastRouteReserved })')
+    expect(sources.server).toContain('localFastRoutes.execute(match.route, {')
+    expect(sources.server).toContain('workId, isReserved: fastRouteReserved,')
     expect(sources.server).toContain("directRoute = { status: 'failed', reason: 'local_route_failed' }")
     expect(sources.server.indexOf("store.appendMessage(workId, 'assistant', [{ type: 'text', text: answer }")).toBeLessThan(
       sources.server.indexOf("send({ type: 'text_delta', content: answer })"),
@@ -76,7 +77,7 @@ describe('智能路由接线', () => {
 
   it('WeWorker Bot 的四条路径都跳过路由', () => {
     // 桌面：唯一确定性入口跳过专属 Agent，旧 profile 入口已退役。
-    expect(sources.server).toContain('if (!dedicatedAgent && desktopPermission.channelPermissionMode')
+    expect(sources.server).toContain('if (!generationWork && !screenshotUrl && !dedicatedAgent && desktopPermission.channelPermissionMode')
     expect(sources.server).not.toContain('tryBackendProfileQueryRoute(')
     // 定时任务：agent 任务不进路由。
     expect(sources.taskExecutor).toContain('const routed = agent')
@@ -91,7 +92,7 @@ describe('智能路由接线', () => {
 
   it('企微路由命中后不再跑模型回合', () => {
     // 命中时用空流顶掉 streamChat：收尾/发送仍走同一条路径，但不再付模型成本。
-    expect(sources.wecom).toContain('routed?.handled || turn.abortController.signal.aborted ? noModelEvents() : streamChat(')
+    expect(sources.wecom).toContain('routed?.handled || turn.abortController.signal.aborted ? noModelEvents() : screenshotUrl ? screenshotTurn(screenshotUrl, turn.abortController.signal, { mode: channelPermissionMode }) : streamChat(')
     // 路由回合的 timing 自带 routeTool，不能再叠一条模型计时把来源抹掉。
     expect(sources.wecom).toContain('if (!routed?.handled) {')
   })

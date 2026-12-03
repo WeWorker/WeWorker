@@ -15,8 +15,8 @@ describe('custom Anthropic full URL', () => {
     expect(resolveOpenAiEndpoint('https://example.com/v1/')).toBe('https://example.com/v1/chat/completions')
     expect(resolveOpenAiEndpoint('https://example.com/v1/', false, 'openai_responses')).toBe('https://example.com/v1/responses')
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ choices: [] }))
-    const input = { provider: getProvider('custom')!, apiKey: 'test', model: 'test', openaiBaseUrl: exact, openaiFullUrl: true }
-    expect((await probeProviderProtocol({ ...input, target: 'webwright' }, fetcher)).ok).toBe(true)
+    const input = { provider: getProvider('custom')!, weworkerProtocol: 'openai_chat_completions' as const, apiKey: 'test', model: 'test', openaiBaseUrl: exact, openaiFullUrl: true }
+    expect((await probeProviderProtocol({ ...input, target: 'weworker' }, fetcher)).ok).toBe(true)
     expect(fetcher.mock.calls[0][0]).toBe(exact)
     fetcher.mockClear()
     expect((await listProviderModels(input, fetcher)).warning).toContain('手动填写模型名称')

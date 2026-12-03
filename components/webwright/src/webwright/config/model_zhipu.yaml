@@ -5,5 +5,5 @@
 
 model:
   model_class: zhipu
-  model_name: glm-4.7
-  zhipu_endpoint: https://open.bigmodel.cn/api/paas/v4/chat/completions
+  model_name: ""
+  zhipu_endpoint: ""

@@ -8,5 +8,5 @@
 
 model:
   model_class: openrouter
-  model_name: openai/gpt-5.4
-  openrouter_endpoint: https://openrouter.ai/api/v1/chat/completions
+  model_name: ""
+  openrouter_endpoint: ""

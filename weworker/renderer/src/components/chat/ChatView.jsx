@@ -37,17 +37,19 @@ import { hideBrowserForNewTurn } from '../../utils/dedicated-browser.js'
  * @param {(fill: (text: string) => void) => React.ReactNode} [props.renderEmpty] Empty-state override.
  * @param {() => void} [props.onTurnFinished] Called after each send completes.
  */
-export default function ChatView({ workId, embedded = false, renderEmpty, onTurnFinished, historyPrefix, permissionScope, defaultPermissionMode = 'workspace', hidePermissionMode = false }) {
+export default function ChatView({ workId, embedded = false, renderEmpty, onTurnFinished, historyPrefix, permissionScope, defaultPermissionMode = 'workspace', hidePermissionMode = false, workshopOwned = false }) {
   const isHandoffChat = useWorksStore(s => s.handoffWorkIds.has(workId))
   const queue = useMemo(() => getMessageQueue(workId), [workId])
   const queueState = useMessageQueueStore(s => s.queues[workId] ?? EMPTY_MESSAGE_QUEUE)
-  const messages = useWorksStore((s) => s.messages[workId] ?? [])
+  const cachedMessages = useWorksStore(s => s.messages[workId])
+  const messages = cachedMessages ?? []
+  const [historyFailed, setHistoryFailed] = useState(false)
   const contextSnapshot = useWorksStore((s) => s.contextSnapshots[workId] ?? null)
   const contextCompactionStatus = useWorksStore((s) => s.contextCompactionStatuses[workId] ?? null)
   const memoryStatus = useWorksStore((s) => s.memoryStatuses[workId] ?? null)
   const appendMessage = useWorksStore((s) => s.appendMessage)
   const updateLastMessage = useWorksStore((s) => s.updateLastMessage)
-  const selectWork = useWorksStore((s) => s.selectWork)
+  const loadChatHistory = useWorksStore(s => s.loadChatHistory)
   const healthCheckMeta = useWorksStore((s) => s.healthCheckMeta)
   // Streaming state from store — survives component remount on work switch
   const streaming = useWorksStore((s) => s.streamingWorkIds.has(workId))
@@ -80,9 +82,10 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
   // 打开/切换会话时就开始预热：CLI 冷启动（约 0.5-0.8s）不再落在用户第一条消息上。
   // 同一个 work 由 requestChatWarmup 的 60s 节流去重，后端也会在会话已存在时直接返回。
   useEffect(() => {
+    if (workshopOwned) return
     const request = buildOpenWarmupRequest(workId)
     if (request) requestChatWarmup(request.workId, request.payload)
-  }, [workId])
+  }, [workId, workshopOwned])
 
   useEffect(() => {
     setContextCompactionLifecycleHandler((targetWorkId, status) => {
@@ -618,6 +621,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
   handleShellCommandRef.current = enqueueShell
 
   useEffect(() => {
+    let current = true
     const init = async () => {
       setMessageSelectMode(false)
       if (embedded) {
@@ -630,7 +634,9 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
       // Fetching here could overwrite its optimistic first turn with stale data.
       const queued = queue.snapshot()
       if (useWorksStore.getState().handoffWorkIds.has(workId) && (queued.running || queued.items.length)) return
-      await selectWork(workId)
+      const loaded = await loadChatHistory(workId)
+      if (!current || useWorksStore.getState().activeWorkId !== workId) return
+      setHistoryFailed(!loaded)
       // Never consume another workflow's global pending text or shell command.
       if (useWorksStore.getState().handoffWorkIds.has(workId)) return
       const pending = useWorksStore.getState().pendingMessage
@@ -653,6 +659,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
       }
     }
     init()
+    return () => { current = false }
   }, [workId])
 
   useEffect(() => {
@@ -744,7 +751,20 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
         null
       ) : null}
 
-      {!historyPrefix && messages.length === 0 && !contextCompactionStatus && !queueState.running && !queueState.items.length ? (renderEmpty ? renderEmpty(handleFillInput) : <WelcomeScreen onFillInput={handleFillInput} />) : <MessageList historyPrefix={historyPrefix} messages={messages} streaming={isStreamingHere} compactionStatus={contextCompactionStatus} workId={workId} onChoice={handleChoice} onSelectModeChange={setMessageSelectMode} onShellCommand={handleShellCommand} />}
+      {!historyPrefix && messages.length === 0 && !contextCompactionStatus && !streaming && !queueState.running && !queueState.items.length ? (
+        !embedded && !cachedMessages ? (
+          <div className="chat-history-placeholder" role="status" aria-label={historyFailed ? '历史消息加载失败' : '正在加载历史消息'}>
+            {historyFailed ? (
+              <div>历史消息加载失败 <button type="button" onClick={async () => {
+                setHistoryFailed(false)
+                setHistoryFailed(!await loadChatHistory(workId))
+              }}>重新加载</button></div>
+            ) : (
+              <div className="chat-history-skeleton" aria-hidden="true"><span /><span /><span /></div>
+            )}
+          </div>
+        ) : (renderEmpty ? renderEmpty(handleFillInput) : <WelcomeScreen onFillInput={handleFillInput} />)
+      ) : <MessageList historyPrefix={historyPrefix} messages={messages} streaming={isStreamingHere} compactionStatus={contextCompactionStatus} workId={workId} onChoice={handleChoice} onSelectModeChange={setMessageSelectMode} onShellCommand={handleShellCommand} />}
 
       {/* Health check panel — between messages and input */}
       {isHealthCheck && messages.length > 0 && (
@@ -804,7 +824,8 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
           maxAttachments={maxChatAttachments}
           attachmentTarget={`work:${workId}`}
           contextSnapshot={contextSnapshot}
-          onWarmup={(thinkingEffort) => requestChatWarmup(workId, { thinkingEffort })}
+          workshopOwned={workshopOwned}
+          onWarmup={workshopOwned ? undefined : (thinkingEffort) => requestChatWarmup(workId, { thinkingEffort })}
         />
       )}
     </div>

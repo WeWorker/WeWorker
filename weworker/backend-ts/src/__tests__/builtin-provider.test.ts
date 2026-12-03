@@ -3,20 +3,44 @@ import type { Settings } from '../config.js'
 import { BUILTIN_DEV_PROVIDER, BUILTIN_PROVIDER, activateBuiltinProvider, builtinProviderAccess, getBuiltinApiKey, publicBuiltinProviders, resolveBuiltinSettings } from '../builtin-provider.js'
 import { getProvider, PROVIDERS } from '../provider-registry.js'
 import { buildAnthropicAuthHeaders } from '../anthropic-auth.js'
-import { probeMainConnection, probeProviderProtocol } from '../provider-model-services.js'
+import { listProviderModels, probeMainConnection, probeProviderProtocol } from '../provider-model-services.js'
 import { resolveWebwrightModelConfig } from '../webwright-model-config.js'
+import { createExplorationModelService } from '../exploration-model-settings.js'
+import { resolveConversationModelSettings } from '../conversation-models.js'
 
-// Optional managed-provider support uses a public fixture, not deployment JSON.
+const { fixtureEncryptionKey } = vi.hoisted(() => ({ fixtureEncryptionKey: Buffer.alloc(32, 0x5a) }))
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  return { ...actual,
+    createDecipheriv: (algorithm: 'aes-256-gcm', _key: Buffer, iv: Buffer) => actual.createDecipheriv(algorithm, fixtureEncryptionKey, iv) }
+})
+
+// Both managed providers use synthetic addresses and credentials.
 vi.mock('../provider-config.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../provider-config.js')>()
-  const builtin = actual.configuredProvider('builtin')!
-  const providers = [...actual.CONFIGURED_PROVIDERS.filter(p => p.id !== 'builtin_dev'), { ...builtin, id: 'builtin_dev', name: 'Fixture managed provider',
-    apiKeyEnv: 'WEWORKER_BUILTIN_DEV_API_KEY', baseUrlEnv: 'WEWORKER_BUILTIN_DEV_BASE_URL',
+  const { createCipheriv, randomBytes } = await import('node:crypto')
+  const encrypt = (value: string) => {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', fixtureEncryptionKey, iv)
+    const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()])
+    return [iv, cipher.getAuthTag(), ciphertext].map(part => part.toString('base64url')).join('.')
+  }
+  const template = actual.configuredProvider('builtin')!
+  const builtin = { ...template,
+    weworker: { ...template.weworker, baseUrl: 'https://example.com/office' },
+    webwright: { ...template.webwright, baseUrl: 'https://example.com/office/v1' } }
+  const managed = { ...builtin, id: 'builtin_dev', name: 'Fixture managed provider',
+    apiKeyEnv: 'WEWORKER_BUILTIN_DEV_API_KEY', baseUrlEnv: 'WEWORKER_BUILTIN_DEV_BASE_URL', authType: 'api_key' as const,
+    models: ['fixture-dev-model'], defaultModel: 'fixture-dev-model',
     weworker: { ...builtin.weworker, baseUrl: 'https://example.com/managed' },
-    webwright: { ...builtin.webwright, baseUrl: 'https://example.org/managed' } }]
+    webwright: { protocol: 'openai_chat_completions' as const, modelClass: 'openai_chat' as const,
+      baseUrl: 'https://example.com/managed/v1', structuredOutput: 'openai_json_object' as const,
+      baseUrlEnv: 'WEWORKER_BUILTIN_DEV_OPENAI_BASE_URL' } }
+  const providers = [...actual.CONFIGURED_PROVIDERS.filter(p => !['builtin', 'builtin_dev'].includes(p.id)), builtin, managed]
+  const credentials = new Map([['builtin', encrypt('fixture-embedded-builtin-key')], ['builtin_dev', encrypt('fixture-embedded-dev-key')]])
   return { ...actual, CONFIGURED_PROVIDERS: providers,
     configuredProvider: (id: string | undefined) => providers.find(p => p.id === id),
-    configuredEncryptedApiKey: (id: string) => actual.configuredEncryptedApiKey(id === 'builtin_dev' ? 'builtin' : id) }
+    configuredEncryptedApiKey: (id: string) => credentials.get(id) || '' }
 })
 
 const env = {
@@ -61,7 +85,10 @@ describe('managed built-in models', () => {
     const ready = publicBuiltinProviders(providers, env)
     expect(ready.builtin.has_key).toBe(true)
     expect(ready.builtin_dev.has_key).toBe(true)
-    expect(JSON.stringify(ready)).not.toContain('fixture-')
+    for (const credential of [env.WEWORKER_BUILTIN_API_KEY, env.WEWORKER_BUILTIN_DEV_API_KEY,
+      'fixture-embedded-builtin-key', 'fixture-embedded-dev-key']) {
+      expect(JSON.stringify(ready)).not.toContain(credential)
+    }
     expect(publicBuiltinProviders([], env)).toEqual({})
   })
 
@@ -83,8 +110,8 @@ describe('managed built-in models', () => {
     expect(runtime.model).toBe(BUILTIN_PROVIDER.defaultModel)
     expect(saved.api_key).toBe('')
     expect(resolveWebwrightModelConfig(runtime)).toMatchObject({
-      provider_id: 'builtin', protocol: BUILTIN_PROVIDER.webwright.protocol,
-      base_url: BUILTIN_PROVIDER.webwright.baseUrl, api_key: env.WEWORKER_BUILTIN_API_KEY,
+      provider_id: 'builtin', protocol: 'anthropic_messages',
+      base_url: BUILTIN_PROVIDER.weworker.baseUrl, api_key: env.WEWORKER_BUILTIN_API_KEY,
     })
     expect(buildAnthropicAuthHeaders(runtime.api_key, 'builtin', 'api_key')).toEqual({ authorization: 'Bearer fixture-builtin-key' })
   })
@@ -116,24 +143,93 @@ describe('managed built-in models', () => {
       exploration_base_url: 'https://example.org/v1', exploration_use_main_key: false,
       exploration_api_key: 'fixture-independent-key', exploration_model: 'fixture-independent-model',
     } as Settings, PROVIDERS, env)
-    expect(resolveWebwrightModelConfig(runtime)).toMatchObject({ base_url: BUILTIN_PROVIDER.webwright.baseUrl, protocol: BUILTIN_PROVIDER.webwright.protocol, api_key: env.WEWORKER_BUILTIN_API_KEY, model: BUILTIN_PROVIDER.defaultModel })
+    expect(resolveWebwrightModelConfig(runtime)).toMatchObject({ base_url: BUILTIN_PROVIDER.weworker.baseUrl, protocol: 'anthropic_messages', api_key: env.WEWORKER_BUILTIN_API_KEY, model: BUILTIN_PROVIDER.defaultModel })
   })
 
-  it('probes both protocols with the deployment credential and redacts reflected errors', async () => {
+  it('probes the primary Anthropic protocol with the deployment credential and redacts reflected errors', async () => {
     const input = builtinProviderAccess(BUILTIN_PROVIDER, env)
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ content: [{ type: 'tool_use', name: 'connection_check', input: { status: 'ok' } }] }))
-      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '{"ok":true}' } }] }))
+      .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: '{"ok":true}' }] }))
       .mockResolvedValueOnce(new Response('invalid fixture-builtin-key', { status: 401 }))
     expect((await probeMainConnection(input, fetchMock)).ok).toBe(true)
     expect((await probeProviderProtocol({ ...input, target: 'webwright', verifyResponse: true }, fetchMock)).ok).toBe(true)
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      `${BUILTIN_PROVIDER.weworker.baseUrl}/v1/messages`, `${BUILTIN_PROVIDER.webwright.baseUrl}/chat/completions`,
+      `${BUILTIN_PROVIDER.weworker.baseUrl}/v1/messages`, `${BUILTIN_PROVIDER.weworker.baseUrl}/v1/messages`,
     ])
     for (const [, init] of fetchMock.mock.calls) expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-builtin-key')
     const failure = await probeMainConnection(input, fetchMock)
     expect(failure.ok).toBe(false)
     expect(failure.detail).not.toContain('fixture-builtin-key')
+  })
+
+  const devSelection = { provider: 'builtin_dev', model: 'fixture-dev-model' }
+  const devSettings = {
+    active_provider: devSelection.provider, model: devSelection.model, api_key: 'fixture-stale-key',
+    base_url: 'https://example.org/stale', builtin_context_limits: { builtin_dev: 256000 },
+    compaction_ratio: 65, compaction_max_attempts: 5,
+  } as unknown as Settings
+  function stubDevDeployment(deployment: NodeJS.ProcessEnv) {
+    for (const name of ['WEWORKER_BUILTIN_DEV_BASE_URL', 'WEWORKER_BUILTIN_DEV_OPENAI_BASE_URL', 'WEWORKER_BUILTIN_DEV_API_KEY']) {
+      vi.stubEnv(name, deployment[name])
+    }
+  }
+
+  it.each([
+    { label: 'bundled routes', deployment: {}, mainBase: 'https://example.com/managed', key: 'fixture-embedded-dev-key' },
+    { label: 'bundled address after normalization', deployment: { WEWORKER_BUILTIN_DEV_BASE_URL: ' https://example.com/managed/ ' },
+      mainBase: 'https://example.com/managed', key: 'fixture-embedded-dev-key' },
+    { label: 'deployment override route', deployment: env, mainBase: 'https://example.org/runtime', key: 'fixture-dev-key' },
+  ])('resolves the managed provider consistently across chat, Workshop and status with $label', async ({ deployment, mainBase, key }) => {
+    stubDevDeployment(deployment)
+    expect(resolveConversationModelSettings(devSettings, devSelection)).toMatchObject({
+      active_weworker_protocol: 'anthropic_messages', base_url: mainBase, api_key: key,
+    })
+    expect(resolveWebwrightModelConfig(devSettings)).toMatchObject({
+      provider_id: 'builtin_dev', protocol: 'anthropic_messages', model_class: 'anthropic',
+      structured_output: 'anthropic_tool',
+      base_url: mainBase, base_url_is_full: false, api_key: key, model: devSelection.model,
+      context_limit: 256000, compaction_ratio: 65, compaction_max_attempts: 5,
+    })
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ content: [{ type: 'tool_use', name: 'connection_check', input: { status: 'ok' } }] }))
+    const service = createExplorationModelService(fetchMock)
+    expect(await service.check(devSettings, true)).toMatchObject({ ok: true, protocol: 'anthropic_messages' })
+    const status = service.status(devSettings, 'builtin_dev')
+    expect(status).toMatchObject({ status: 'connected', base_url: mainBase,
+      candidate_url: mainBase, configured_base_url: mainBase, has_key: true })
+    expect(status.providers.find(provider => provider.id === 'builtin_dev')).toMatchObject({
+      base_url: mainBase, configured: true, has_key: true, auth_type: 'api_key',
+    })
+    expect(JSON.stringify(status)).not.toContain(key)
+    const [[endpoint, request]] = fetchMock.mock.calls
+    expect(endpoint).toBe(`${mainBase}/v1/messages`)
+    expect(new Headers(request?.headers).get('x-api-key')).toBe(key)
+    expect(JSON.parse(String(request?.body))).toMatchObject({ model: devSelection.model, stream: false })
+  })
+
+  it('refuses to reuse an embedded key or caller-supplied gateway for a different chat deployment', () => {
+    const deployment = { WEWORKER_BUILTIN_DEV_BASE_URL: env.WEWORKER_BUILTIN_DEV_BASE_URL }
+    const supplied = { ...BUILTIN_DEV_PROVIDER,
+      weworker: { ...BUILTIN_DEV_PROVIDER.weworker, baseUrl: 'https://example.org/runtime' } }
+    expect(getBuiltinApiKey('builtin_dev', deployment)).toBe('')
+    expect(publicBuiltinProviders([BUILTIN_DEV_PROVIDER], deployment).builtin_dev.has_key).toBe(false)
+    expect(() => builtinProviderAccess(supplied, deployment)).toThrow(/尚未配置/)
+    expect(builtinProviderAccess(supplied, {}).anthropicBaseUrl).toBe('https://example.com/managed')
+    expect(resolveBuiltinSettings(devSettings, PROVIDERS, deployment)).toMatchObject({ api_key: '', base_url: '', model: '' })
+  })
+
+  it('omits reflected deployment addresses and credentials from Workshop probe errors', async () => {
+    stubDevDeployment(env)
+    const input = builtinProviderAccess(BUILTIN_DEV_PROVIDER)
+    const reflected = `${input.anthropicBaseUrl} ${input.apiKey}`
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(reflected, { status: 404 }))
+      .mockRejectedValueOnce(new Error(reflected))
+    expect(await probeProviderProtocol({ ...input, target: 'webwright' }, fetchMock))
+      .toMatchObject({ ok: false, error: 'endpoint_missing', detail: 'HTTP 404' })
+    expect(await createExplorationModelService(fetchMock).check(devSettings))
+      .toMatchObject({ ok: false, error: 'network_error', detail: '连接失败' })
   })
 
   it('does not reinsert built-ins excluded by a build profile', async () => {

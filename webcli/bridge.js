@@ -23,6 +23,7 @@ import { GenerationRunStore } from './generation-harness/run-store.js';
 import { createGenerationRunTransportSnapshot } from './generation-transport.js';
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { prepareUploadFiles } from './prepare-upload-files.js';
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -731,6 +732,8 @@ export class WebSocketBridge extends EventEmitter {
                 this._handleExplorationCommand(msg, ws);
               } else if (msg.type === 'browser_command') {
                 this._handleBrowserCommand(msg, ws);
+              } else if (msg.type === 'prepare_upload_files') {
+                this._handlePrepareUploadFiles(msg, ws);
               } else if (msg.type === 'write_adapter_file') {
                 // 来自扩展的文件写入请求
                 this._handleWriteAdapterFile(msg, ws);
@@ -1294,6 +1297,15 @@ export class WebSocketBridge extends EventEmitter {
       ws.send(JSON.stringify({ type: resultType, id, ok: true, result, traceID }));
     } catch (err) {
       ws.send(JSON.stringify({ type: resultType, id, ok: false, error: err.message, traceID }));
+    }
+  }
+
+  async _handlePrepareUploadFiles(msg, ws) {
+    try {
+      const result = await prepareUploadFiles(msg.paths, false);
+      this._reply(ws, {type:'prepare_upload_files_result',id:msg.id,ok:true,result});
+    } catch(error) {
+      this._reply(ws, {type:'prepare_upload_files_result',id:msg.id,ok:false,code:error.code || 'UPLOAD_PREPARATION_FAILED',error:error.message});
     }
   }
 
@@ -2414,6 +2426,16 @@ export class WebSocketBridge extends EventEmitter {
         host.leases.release(ws, params.leaseId);
         host.touch();
         data = {};
+      } else if (msg.action === 'screenshot-fallback') {
+        if (extension) throw new Error('本机截图客户端专用');
+        host.leases.get(ws, params.leaseId, host.manager.descriptor?.instanceId);
+        const connection = [...this._profiles.connections.values()].find(item => item.instance === 'dedicated' && item.ws.readyState === 1);
+        if (!connection?.capabilities.includes('url_screenshot_v1')) throw Object.assign(new Error('专用浏览器扩展尚不支持 URL 截图兜底'), { code: 'EXTENSION_UPGRADE_REQUIRED' });
+        const budgetMs = Math.min(30000, Math.max(1, Number(params.budgetMs) || 12000));
+        const result = await this._route.run({ contextId: connection.contextId, connection, client: ws }, () =>
+          this._requestNow({ type: 'browser_execute', command: 'url-screenshot', args: { url: params.url, selector: params.selector, budgetMs } }, budgetMs + 2000));
+        if (!result?.ok) throw Object.assign(new Error(result?.error?.message || '扩展截图失败'), { code: result?.error?.code || 'SCREENSHOT_FAILED' });
+        data = result.data;
       } else if (msg.action === 'claim') {
         const entry = host.leases.get(ws, params.leaseId, host.manager.descriptor?.instanceId);
         const identity = await host.manager.pageIdentity(String(params.targetId || ''));

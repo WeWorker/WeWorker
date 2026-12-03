@@ -123,9 +123,8 @@ export function buildProbeResultRows(results) {
   })
 }
 
-export function buildProviderProbeTargets(providerId, openAiBaseUrl) {
-  if (providerId === 'custom' && !String(openAiBaseUrl || '').trim()) return ['weworker']
-  return ['weworker', 'webwright']
+export function buildProviderProbeTargets() {
+  return ['weworker']
 }
 
 export function buildChatProviderOptions(providerList, providers, activeProvider) {

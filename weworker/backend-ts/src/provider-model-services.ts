@@ -3,7 +3,8 @@ import { resolveAnthropicEndpoint, resolveOpenAiEndpoint, isOpenAiProtocol, type
 import { resolveModelCatalogEndpoint, type ModelCatalogAuthType } from './model-catalog-config.js'
 import { buildAnthropicAuthHeaders } from './anthropic-auth.js'
 import type { AnthropicAuthType } from './anthropic-auth.js'
-import { findProviderByWeWorkerBaseUrl } from './provider-registry.js'
+import { findProviderByWeWorkerBaseUrl, getProvider } from './provider-registry.js'
+import type { ModelConfiguration } from './model-configurations.js'
 
 export type ModelCatalogSource = 'remote' | 'fallback'
 export type ProbeTarget = 'weworker' | 'webwright'
@@ -153,6 +154,15 @@ export async function listProviderModels(
     if (!address?.trim() || !key?.trim()) return { models: [], source: 'fallback', warning: '请先填写此接口的地址和 API Key' }
     if (fullUrl && !explicitUrl) return { models: [], source: 'fallback', warning: '完整 URL 模式请单独填写模型列表地址' }
   }
+  if (input.provider.builtin && input.provider.fixedModel) return { models: fallbackModels, source: 'fallback' }
+  const presetOpenAiCatalogBase = input.provider.id !== 'custom'
+    ? (input.provider.modelsBaseUrl
+      || (isOpenAiProtocol(input.provider.weworker.protocol) ? input.provider.weworker.baseUrl : '')
+      || (input.provider.webwright?.protocol === 'openai_chat_completions' ? input.provider.webwright.baseUrl : ''))
+    : ''
+  if (input.provider.id !== 'custom' && !presetOpenAiCatalogBase?.trim() && !input.provider.weworker.baseUrl?.trim()) {
+    return { models: fallbackModels, source: 'fallback', warning: '模型列表接口未配置，显示内置模型列表' }
+  }
   if (!input.apiKey && !input.openaiApiKey) {
     return { models: [...input.provider.models], source: 'fallback', warning: '未配置 API Key，显示内置模型列表' }
   }
@@ -166,10 +176,12 @@ export async function listProviderModels(
       else if (weworkerOpenAi && (input.weworkerBaseUrl || input.anthropicBaseUrl) && !(input.weworkerFullUrl ?? input.anthropicFullUrl)) requests.push({ label: 'OpenAI 模型列表', promise: fetchOpenAiModels(input.weworkerBaseUrl || input.anthropicBaseUrl!, input.apiKey, fetchImpl) })
       else if (input.anthropicBaseUrl && !input.anthropicFullUrl && findProviderByWeWorkerBaseUrl(input.anthropicBaseUrl)) {
         const knownProvider = findProviderByWeWorkerBaseUrl(input.anthropicBaseUrl)!
+        const knownCatalogBase = knownProvider.modelsBaseUrl
+          || (knownProvider.webwright?.protocol === 'openai_chat_completions' ? knownProvider.webwright.baseUrl : '')
         requests.push({
           label: 'Claude Code 模型列表',
-          promise: knownProvider.webwright.protocol === 'openai_chat_completions'
-            ? fetchOpenAiModels(knownProvider.webwright.baseUrl, input.apiKey, fetchImpl)
+          promise: knownCatalogBase
+            ? fetchOpenAiModels(knownCatalogBase, input.apiKey, fetchImpl)
             : fetchAnthropicModels(knownProvider.weworker.baseUrl, input.apiKey, knownProvider.id, input.anthropicAuthType, fetchImpl),
         })
       }
@@ -180,8 +192,8 @@ export async function listProviderModels(
       if (input.openaiModelsUrl) requests.push({ label: 'OpenAI 模型列表', promise: fetchExplicitModels(input.openaiModelsUrl, openaiCatalogKey, 'auth_token', fetchImpl, input.openaiModelsUrlIsFull) })
       else if (input.openaiBaseUrl && !input.openaiFullUrl) requests.push({ label: 'OpenAI 接口', promise: fetchOpenAiModels(input.openaiBaseUrl, openaiCatalogKey, fetchImpl) })
     }
-  } else if (input.provider.webwright.protocol === 'openai_chat_completions') {
-    requests.push({ label: 'OpenAI 接口', promise: fetchOpenAiModels(input.provider.webwright.baseUrl, input.openaiApiKey || input.apiKey, fetchImpl) })
+  } else if (presetOpenAiCatalogBase) {
+    requests.push({ label: 'OpenAI 接口', promise: fetchOpenAiModels(presetOpenAiCatalogBase, input.openaiApiKey || input.apiKey, fetchImpl) })
   } else {
     requests.push({ label: 'Claude Code 接口', promise: fetchAnthropicModels(input.provider.weworker.baseUrl, input.apiKey, input.provider.id, input.anthropicAuthType, fetchImpl) })
   }
@@ -245,28 +257,29 @@ export async function probeProviderProtocol(
   input: ProviderProtocolProbeInput,
   fetchImpl: FetchLike = fetch,
 ): Promise<ProtocolProbeResult> {
-  const config = input.target === 'weworker' ? input.provider.weworker : input.provider.webwright
-  const protocol = input.target === 'weworker' ? input.weworkerProtocol || config.protocol : config.protocol
+  const config = input.provider.weworker
+  const protocol = input.provider.id === 'custom'
+    ? (input.weworkerProtocol || config.protocol)
+    : config.protocol
   const baseUrl = input.provider.id === 'custom'
-    ? input.target === 'weworker'
-      ? input.weworkerBaseUrl || input.anthropicBaseUrl
-      : (protocol === 'anthropic_messages' ? input.anthropicBaseUrl : input.openaiBaseUrl)
+    ? (input.weworkerBaseUrl || (protocol === 'anthropic_messages' ? input.anthropicBaseUrl : input.openaiBaseUrl || input.anthropicBaseUrl))
     : config.baseUrl
-  const apiKey = input.target === 'webwright' ? (input.openaiApiKey || input.apiKey) : input.apiKey
-  const model = input.target === 'webwright' ? (input.openaiModel || input.model) : input.model
+  const apiKey = input.apiKey || input.openaiApiKey || ''
+  const model = input.model || input.openaiModel || ''
   if (!apiKey || !model || !baseUrl) {
     return { ok: false, target: input.target, protocol, model, error: 'not_configured', detail: 'API Key、模型或 Base URL 未配置完整' }
   }
 
   const isAnthropic = protocol === 'anthropic_messages'
-  const weworkerFullUrl = input.weworkerFullUrl ?? input.anthropicFullUrl
+  const isFullUrl = input.provider.id === 'custom' && (isAnthropic
+    ? (input.weworkerFullUrl ?? input.anthropicFullUrl) === true
+    : (input.weworkerFullUrl ?? input.openaiFullUrl ?? input.anthropicFullUrl) === true)
   const endpoint = isAnthropic
-    ? resolveAnthropicEndpoint({ base_url: baseUrl, base_url_is_full: input.provider.id === 'custom' && (input.target === 'weworker' ? weworkerFullUrl : input.anthropicFullUrl) === true })
-    : resolveOpenAiEndpoint(baseUrl, input.provider.id === 'custom' && (input.target === 'weworker' ? weworkerFullUrl : input.openaiFullUrl) === true, protocol)
+    ? resolveAnthropicEndpoint({ base_url: baseUrl, base_url_is_full: isFullUrl })
+    : resolveOpenAiEndpoint(baseUrl, isFullUrl, protocol)
   const headers: Record<string, string> = isAnthropic
     ? { ...buildAnthropicAuthHeaders(apiKey, effectiveAnthropicProviderId(input, baseUrl), input.anthropicAuthType), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }
     : { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' }
-  const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }
   // A string acknowledgement keeps the connectivity probe independent of
   // providers that stringify boolean tool arguments. Still require a real,
   // complete tool call with the exact expected parameter value.
@@ -275,7 +288,8 @@ export async function probeProviderProtocol(
   const body = (useToolCall: boolean) => isAnthropic
     ? {
         model,
-        max_tokens: input.verifyResponse ? (useToolCall ? 1024 : 256) : 20,
+        max_tokens: input.verifyResponse ? 1024 : 20,
+        stream: false,
         messages: [{ role: 'user', content: useToolCall
           ? 'Call the connection_check tool exactly once with {"status":"ok"}. Do not reply with text.'
           : 'Return {"ok":true}.' }],
@@ -283,16 +297,15 @@ export async function probeProviderProtocol(
           tools: [{ name: 'connection_check', description: 'Confirm the connection without performing any action.', input_schema: toolSchema }],
           tool_choice: { type: 'tool', name: 'connection_check' },
         } : {}),
-        ...(input.target === 'webwright' ? { output_config: { format: { type: 'json_schema', schema } } } : {}),
       }
     : protocol === 'openai_responses' ? {
         model,
-        max_output_tokens: input.verifyResponse ? 256 : 20,
+        max_output_tokens: input.verifyResponse ? 1024 : 20,
         input: 'Return JSON: {"ok":true}.',
         text: { format: { type: 'json_object' } },
       } : {
         model,
-        max_tokens: input.verifyResponse ? 256 : 20,
+        max_tokens: input.verifyResponse ? 1024 : 20,
         messages: [{ role: 'user', content: 'Return JSON: {"ok":true}.' }],
         response_format: { type: 'json_object' },
       }
@@ -350,7 +363,8 @@ export async function probeProviderProtocol(
     if (requiresToolCall && useToolCall && (isThinkingToolChoiceConflict(response.status, detail) || shouldRetryAnthropicTextProbe(input, detail))) {
       return execute(false, signal)
     }
-    return { ok: false, target: input.target, protocol, model, error: classifyProbeFailure(response.status, detail), detail }
+    return { ok: false, target: input.target, protocol, model, error: classifyProbeFailure(response.status, detail),
+      detail: input.provider.id === 'builtin_dev' ? `HTTP ${response.status}` : detail }
   }
 
   try {
@@ -373,7 +387,7 @@ export async function probeProviderProtocol(
       protocol,
       model,
       error: timedOut ? 'timeout' : 'network_error',
-      detail: timedOut ? '连接超时' : (error instanceof Error ? error.message : '连接失败').split(apiKey).join('[已隐藏]'),
+      detail: timedOut ? '连接超时' : input.provider.id === 'builtin_dev' ? '连接失败' : (error instanceof Error ? error.message : '连接失败').split(apiKey).join('[已隐藏]'),
     }
   }
 }
@@ -392,6 +406,67 @@ export async function probeMainConnection(input: ProviderConnectionInput & { aut
   const alternate = authType === 'auth_token' ? 'api_key' : 'auth_token'
   const retried = await probeProviderProtocol({ ...input, anthropicAuthType: alternate, target: 'weworker', verifyResponse: true }, fetchImpl)
   return retried.ok ? { ...retried, auth_type: alternate } : retried
+}
+
+export interface ProviderValidation {
+  ok: boolean
+  reason: '' | 'format' | 'auth' | 'unreachable' | 'unsupported'
+  detail: string
+}
+
+export function looksLikeApiKey(key: string): boolean {
+  return /^[\x21-\x7e]{8,512}$/.test(key)
+}
+
+// Prefer the cheap catalog request. In strict mode a missing catalog or a
+// generic 2xx page needs a successful inference request to prove the source.
+export async function validateProviderConnection(
+  configuration: Pick<ModelConfiguration, 'api_key' | 'base_url' | 'weworker_protocol'>
+    & Partial<Pick<ModelConfiguration, 'auth_type' | 'base_url_is_full' | 'model'>>,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 6000,
+  requireVerifiedKey = false,
+): Promise<ProviderValidation> {
+  if (!looksLikeApiKey(configuration.api_key)) {
+    return { ok: false, reason: 'format', detail: 'API Key 格式不合法（需为 8-512 个非空白可见字符）' }
+  }
+  const anthropic = !isOpenAiProtocol(configuration.weworker_protocol)
+  const headers: Record<string, string> = anthropic
+    ? { ...buildAnthropicAuthHeaders(configuration.api_key, 'custom', configuration.auth_type ?? 'api_key'), 'anthropic-version': '2023-06-01' }
+    : { authorization: `Bearer ${configuration.api_key}` }
+  try {
+    const fallback = async (): Promise<ProviderValidation> => {
+      const result = await probeProviderProtocol({
+        provider: getProvider('custom')!, target: 'weworker', apiKey: configuration.api_key,
+        model: configuration.model || '', weworkerBaseUrl: configuration.base_url,
+        anthropicBaseUrl: anthropic ? configuration.base_url : undefined,
+        weworkerFullUrl: configuration.base_url_is_full, weworkerProtocol: configuration.weworker_protocol,
+        anthropicAuthType: configuration.auth_type, timeoutMs, verifyResponse: true,
+      }, fetchImpl)
+      return result.ok ? { ok: true, reason: '', detail: '' }
+        : { ok: false, reason: result.error === 'auth_failed' ? 'auth' : 'unsupported', detail: '原接口未通过模型调用验证' }
+    }
+    if (configuration.base_url_is_full) return await fallback()
+    const base = configuration.base_url.replace(/\/+$/, '')
+    const catalog = `${base}${anthropic ? '/v1/models?limit=1' : '/models'}`
+    const response = await fetchImpl(catalog, { headers, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
+    if (response.ok) {
+      if (requireVerifiedKey) {
+        const result = await response.json().catch(() => null) as { data?: unknown } | null
+        if (!Array.isArray(result?.data)) return await fallback()
+      }
+      return { ok: true, reason: '', detail: '' }
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, reason: 'auth', detail: `鉴权失败（HTTP ${response.status}），该 Key 无法调用此接口` }
+    }
+    if (response.status === 404 || response.status === 405) {
+      return requireVerifiedKey ? await fallback() : { ok: true, reason: '', detail: '' }
+    }
+    return { ok: false, reason: 'unsupported', detail: `接口返回 HTTP ${response.status}` }
+  } catch {
+    return { ok: false, reason: 'unreachable', detail: '无法连接模型接口' }
+  }
 }
 
 // Measures the complete verified conversation request, including any protocol

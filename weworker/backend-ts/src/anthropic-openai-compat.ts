@@ -1,5 +1,5 @@
 import http from 'node:http'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { resolveOpenAiEndpoint, type LlmProtocol } from './llm-egress.js'
 
 type JsonRecord = Record<string, any>
@@ -48,7 +48,30 @@ function openAiToolChoice(value: unknown): unknown {
   return undefined
 }
 
-export function anthropicRequestToOpenAi(request: JsonRecord): JsonRecord {
+function openAiThinkingEffort(request: JsonRecord): 'low' | 'medium' | 'high' | undefined {
+  const thinking = request.thinking as JsonRecord | undefined
+  if (!thinking || typeof thinking !== 'object') return undefined
+  if (thinking.type === 'adaptive') {
+    const effort = request.output_config?.effort
+    return effort === 'low' || effort === 'medium' || effort === 'high' ? effort : 'medium'
+  }
+  if (thinking.type === 'enabled') {
+    const budget = Number(thinking.budget_tokens)
+    if (Number.isFinite(budget)) {
+      if (budget <= 1024) return 'low'
+      if (budget <= 4096) return 'medium'
+      return 'high'
+    }
+    return 'medium'
+  }
+  return undefined
+}
+
+export interface AnthropicToOpenAiOptions {
+  jsonMode?: boolean
+}
+
+export function anthropicRequestToOpenAi(request: JsonRecord, options: AnthropicToOpenAiOptions = {}): JsonRecord {
   const messages: JsonRecord[] = []
   const system = textFromContent(request.system)
   if (system) messages.push({ role: 'system', content: system })
@@ -88,6 +111,7 @@ export function anthropicRequestToOpenAi(request: JsonRecord): JsonRecord {
     },
   })) : undefined
   const toolChoice = openAiToolChoice(request.tool_choice)
+  const effort = openAiThinkingEffort(request)
   return {
     model: request.model,
     ...(request.max_tokens ? { max_tokens: request.max_tokens } : {}),
@@ -95,6 +119,8 @@ export function anthropicRequestToOpenAi(request: JsonRecord): JsonRecord {
     messages,
     ...(tools?.length ? { tools } : {}),
     ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+    ...(options.jsonMode && !tools?.length ? { response_format: { type: 'json_object' } } : {}),
+    ...(effort ? { reasoning_effort: effort } : {}),
     ...(typeof request.temperature === 'number' ? { temperature: request.temperature } : {}),
     ...(typeof request.top_p === 'number' ? { top_p: request.top_p } : {}),
   }
@@ -110,7 +136,7 @@ function responseInputContent(blocks: JsonRecord[]): JsonRecord[] {
   return content
 }
 
-export function anthropicRequestToOpenAiResponses(request: JsonRecord): JsonRecord {
+export function anthropicRequestToOpenAiResponses(request: JsonRecord, options: AnthropicToOpenAiOptions = {}): JsonRecord {
   const input: JsonRecord[] = []
   const system = textFromContent(request.system)
   if (system) input.push({ role: 'system', content: [{ type: 'input_text', text: system }] })
@@ -140,6 +166,7 @@ export function anthropicRequestToOpenAiResponses(request: JsonRecord): JsonReco
   const choice = request.tool_choice as JsonRecord | undefined
   const toolChoice = choice?.type === 'tool' && typeof choice.name === 'string' ? { type: 'function', name: choice.name }
     : choice?.type === 'any' ? 'required' : choice?.type === 'none' ? 'none' : choice?.type === 'auto' ? 'auto' : undefined
+  const effort = openAiThinkingEffort(request)
   return {
     model: request.model,
     ...(request.max_tokens ? { max_output_tokens: request.max_tokens } : {}),
@@ -147,6 +174,8 @@ export function anthropicRequestToOpenAiResponses(request: JsonRecord): JsonReco
     input,
     ...(tools?.length ? { tools } : {}),
     ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+    ...(options.jsonMode && !tools?.length ? { text: { format: { type: 'json_object' } } } : {}),
+    ...(effort ? { reasoning: { effort } } : {}),
     ...(request.stop_sequences?.length ? { stop: request.stop_sequences } : {}),
     ...(typeof request.temperature === 'number' ? { temperature: request.temperature } : {}),
     ...(typeof request.top_p === 'number' ? { top_p: request.top_p } : {}),
@@ -482,10 +511,195 @@ export interface OpenAiChatRelayOptions {
   idleTimeoutMs?: number
   /** Total timeout for non-streaming upstream requests. */
   nonStreamTimeoutMs?: number
+  /** Use the Workshop's pinned model for SDK helper calls as well as the chat turn. */
+  model?: string
+}
+
+export interface OpenAiCompatRelayTarget {
+  endpoint: string
+  protocol: LlmProtocol
+  options?: OpenAiChatRelayOptions
+}
+
+export function handleOpenAiCompatAnthropicRequest(
+  req: http.IncomingMessage & { body?: unknown },
+  res: http.ServerResponse,
+  target: OpenAiCompatRelayTarget,
+  fetchImpl: typeof fetch = fetch,
+  pending: Set<AbortController> = new Set(),
+) {
+  const responsesProtocol = target.protocol === 'openai_responses'
+  const options = target.options || {}
+  res.on('error', () => {})
+  const request = (async () => {
+    let body: JsonRecord
+    if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+      body = req.body as JsonRecord
+    } else {
+      let raw = ''
+      for await (const chunk of req) {
+        raw += chunk.toString()
+        if (raw.length > 32 * 1024 * 1024) throw new Error('Request body too large')
+      }
+      try { body = JSON.parse(raw) } catch { sendError(res, 400, 'Invalid JSON request'); return }
+    }
+    const authorization = Array.isArray(req.headers.authorization) ? req.headers.authorization[0] : req.headers.authorization
+    const keyHeader = Array.isArray(req.headers['x-api-key']) ? req.headers['x-api-key'][0] : req.headers['x-api-key']
+    const apiKey = String(keyHeader || authorization?.replace(/^Bearer\s+/i, '') || '').trim()
+    if (!apiKey) { sendError(res, 401, 'API key is required'); return }
+
+    const jsonModeHeader = Array.isArray(req.headers['x-weworker-json-mode'])
+      ? req.headers['x-weworker-json-mode'][0]
+      : req.headers['x-weworker-json-mode']
+    const jsonMode = String(jsonModeHeader || '').trim().toLowerCase() === 'object'
+
+    const clientWantsStream = body.stream !== false
+    const controller = new AbortController()
+    pending.add(controller)
+    res.on('close', () => { if (!res.writableEnded) controller.abort() })
+    // Refreshed on every upstream byte while streaming, so long healthy streams are
+    // never cut at a fixed total cap; a genuine upstream stall aborts after the idle window.
+    const timeoutMs = clientWantsStream ? (options.idleTimeoutMs ?? 120_000) : (options.nonStreamTimeoutMs ?? 300_000)
+    let idleTimer: NodeJS.Timeout | undefined
+    const armIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => controller.abort(), timeoutMs)
+    }
+    armIdleTimer()
+    try {
+      const selectedBody = options.model ? { ...body, model: options.model } : body
+      const upstream = await fetchImpl(target.endpoint, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify(responsesProtocol
+          ? anthropicRequestToOpenAiResponses(selectedBody, { jsonMode })
+          : anthropicRequestToOpenAi(selectedBody, { jsonMode })),
+        signal: controller.signal,
+        redirect: 'error',
+      })
+      if (!upstream.ok) {
+        const detail = (await upstream.text()).split(apiKey).join('[已隐藏]')
+        sendError(res, upstream.status, detail || `HTTP ${upstream.status}`)
+        return
+      }
+      const contentType = upstream.headers.get('content-type') || ''
+      const upstreamIsSse = contentType.includes('text/event-stream') && !!upstream.body
+      const parsedSseEvents = async function* (): AsyncGenerator<JsonRecord> {
+        for await (const event of parseOpenAiSse(upstream.body as unknown as NodeJS.ReadableStream)) {
+          armIdleTimer()
+          yield event
+        }
+      }
+      // A non-streaming Anthropic request (e.g. Claude Code's retry after a stream
+      // failure, or Adapter Workshop exploration steps) must be answered with a
+      // single JSON message, never an event stream.
+      if (!clientWantsStream) {
+        const completion = upstreamIsSse
+          ? await (responsesProtocol ? openAiResponsesSseToResponse(parsedSseEvents()) : openAiSseToCompletion(parsedSseEvents()))
+          : JSON.parse(await readUpstreamBody(upstream, armIdleTimer)) as JsonRecord
+        const message = responsesProtocol ? openAiResponsesResponseToAnthropic(completion) : openAiResponseToAnthropic(completion)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(message))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' })
+      const writeEvent = (event: AnthropicStreamEvent) => {
+        res.write(`event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`)
+      }
+      const translator = responsesProtocol ? createOpenAiResponsesAnthropicEventTranslator() : createOpenAiAnthropicEventTranslator()
+      if (upstreamIsSse) {
+        for await (const chunk of parsedSseEvents()) {
+          if (responsesProtocol && (chunk.type === 'response.failed' || chunk.type === 'error')) throw new Error('OpenAI Responses request failed')
+          for (const event of translator.push(chunk)) writeEvent(event)
+        }
+      } else {
+        const completion = JSON.parse(await readUpstreamBody(upstream, armIdleTimer)) as JsonRecord
+        if (responsesProtocol) {
+          const anthropic = openAiResponsesResponseToAnthropic(completion)
+          for (const event of translator.push({ type: 'response.completed', response: completion })) writeEvent(event)
+          for (const block of anthropic.content) {
+            const index = anthropic.content.indexOf(block)
+            writeEvent({ event: 'content_block_start', data: { type: 'content_block_start', index, content_block: block.type === 'text' ? { type: 'text', text: '' } : { ...block, input: {} } } })
+            if (block.type === 'text') writeEvent({ event: 'content_block_delta', data: { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } } })
+            else writeEvent({ event: 'content_block_delta', data: { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } } })
+            writeEvent({ event: 'content_block_stop', data: { type: 'content_block_stop', index } })
+          }
+        } else {
+          const choice = completion.choices?.[0] || {}
+          const message = choice.message || {}
+          const delta = {
+            ...(typeof message.content === 'string' ? { content: message.content } : {}),
+            ...(Array.isArray(message.tool_calls) ? { tool_calls: message.tool_calls.map((call: JsonRecord, index: number) => ({
+              ...call, index, function: { ...call.function, arguments: call.function?.arguments || '' },
+            })) } : {}),
+          }
+          for (const event of translator.push({ id: completion.id, model: completion.model, choices: [{ delta, finish_reason: choice.finish_reason }], usage: completion.usage })) writeEvent(event)
+        }
+      }
+      for (const event of translator.finish()) writeEvent(event)
+      res.end()
+    } catch (error) {
+      if (!res.headersSent) {
+        const message = controller.signal.aborted ? 'OpenAI request was cancelled or timed out' : error instanceof Error ? error.message : 'OpenAI request failed'
+        sendError(res, 502, message.split(apiKey).join('[已隐藏]'))
+      } else {
+        // Never leave an answered streaming request hanging: emit a terminal error
+        // event so the client fails fast instead of waiting out its own idle watchdog.
+        const message = controller.signal.aborted ? 'OpenAI request was cancelled or timed out' : 'OpenAI response stream failed'
+        try {
+          res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message } })}\n\n`)
+        } catch { /* client already disconnected */ }
+        res.end()
+      }
+    } finally {
+      if (idleTimer) clearTimeout(idleTimer)
+      pending.delete(controller)
+    }
+  })().catch(() => sendError(res, 400, 'Invalid request'))
+  void request
+}
+
+export function createOpenAiRelayRegistry(fetchImpl: typeof fetch = fetch, maxRoutes = 64) {
+  const routes = new Map<string, OpenAiCompatRelayTarget>()
+  const pending = new Set<AbortController>()
+  const nonce = randomBytes(16).toString('hex')
+
+  function register(input: { baseUrl: string; fullUrl?: boolean; protocol: LlmProtocol; options?: OpenAiChatRelayOptions }): string {
+    const endpoint = resolveOpenAiEndpoint(input.baseUrl, input.fullUrl === true, input.protocol)
+    const routeId = createHash('sha256')
+      .update(JSON.stringify([nonce, input.protocol, endpoint, input.options?.model || '']))
+      .digest('hex')
+      .slice(0, 32)
+    if (routes.has(routeId)) routes.delete(routeId)
+    routes.set(routeId, { endpoint, protocol: input.protocol, options: input.options })
+    while (routes.size > maxRoutes) {
+      const oldest = routes.keys().next().value
+      if (oldest) routes.delete(oldest)
+      else break
+    }
+    return routeId
+  }
+
+  function handle(routeId: string, req: http.IncomingMessage & { body?: unknown }, res: http.ServerResponse): boolean {
+    const target = routes.get(routeId)
+    if (!target) return false
+    // Refresh recency for long-running explorations that pause and resume.
+    routes.delete(routeId)
+    routes.set(routeId, target)
+    handleOpenAiCompatAnthropicRequest(req, res, target, fetchImpl, pending)
+    return true
+  }
+
+  function close() {
+    for (const controller of pending) controller.abort()
+    pending.clear()
+    routes.clear()
+  }
+
+  return { register, handle, close }
 }
 
 export async function openOpenAiChatRelay(baseUrl: string, fullUrl = false, fetchImpl: typeof fetch = fetch, protocol: LlmProtocol = 'openai_chat_completions', options: OpenAiChatRelayOptions = {}) {
-  const responsesProtocol = protocol === 'openai_responses'
   const endpoint = resolveOpenAiEndpoint(baseUrl, fullUrl, protocol)
   const prefix = `/${randomBytes(24).toString('hex')}`
   const pending = new Set<AbortController>()
@@ -494,120 +708,7 @@ export async function openOpenAiChatRelay(baseUrl: string, fullUrl = false, fetc
       res.writeHead(404).end()
       return
     }
-    res.on('error', () => {})
-    const request = (async () => {
-      let raw = ''
-      for await (const chunk of req) {
-        raw += chunk.toString()
-        if (raw.length > 32 * 1024 * 1024) throw new Error('Request body too large')
-      }
-      let body: JsonRecord
-      try { body = JSON.parse(raw) } catch { sendError(res, 400, 'Invalid JSON request'); return }
-      const authorization = Array.isArray(req.headers.authorization) ? req.headers.authorization[0] : req.headers.authorization
-      const keyHeader = Array.isArray(req.headers['x-api-key']) ? req.headers['x-api-key'][0] : req.headers['x-api-key']
-      const apiKey = String(keyHeader || authorization?.replace(/^Bearer\s+/i, '') || '').trim()
-      if (!apiKey) { sendError(res, 401, 'API key is required'); return }
-
-      const clientWantsStream = body.stream !== false
-      const controller = new AbortController()
-      pending.add(controller)
-      res.on('close', () => { if (!res.writableEnded) controller.abort() })
-      // Refreshed on every upstream byte while streaming, so long healthy streams are
-      // never cut at a fixed total cap; a genuine upstream stall aborts after the idle window.
-      const timeoutMs = clientWantsStream ? (options.idleTimeoutMs ?? 120_000) : (options.nonStreamTimeoutMs ?? 300_000)
-      let idleTimer: NodeJS.Timeout | undefined
-      const armIdleTimer = () => {
-        if (idleTimer) clearTimeout(idleTimer)
-        idleTimer = setTimeout(() => controller.abort(), timeoutMs)
-      }
-      armIdleTimer()
-      try {
-        const upstream = await fetchImpl(endpoint, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify(responsesProtocol ? anthropicRequestToOpenAiResponses(body) : anthropicRequestToOpenAi(body)),
-          signal: controller.signal,
-          redirect: 'error',
-        })
-        if (!upstream.ok) {
-          const detail = (await upstream.text()).split(apiKey).join('[已隐藏]')
-          sendError(res, upstream.status, detail || `HTTP ${upstream.status}`)
-          return
-        }
-        const contentType = upstream.headers.get('content-type') || ''
-        const upstreamIsSse = contentType.includes('text/event-stream') && !!upstream.body
-        const parsedSseEvents = async function* (): AsyncGenerator<JsonRecord> {
-          for await (const event of parseOpenAiSse(upstream.body as unknown as NodeJS.ReadableStream)) {
-            armIdleTimer()
-            yield event
-          }
-        }
-        // A non-streaming Anthropic request (e.g. Claude Code's retry after a stream
-        // failure) must be answered with a single JSON message, never an event stream.
-        if (!clientWantsStream) {
-          const completion = upstreamIsSse
-            ? await (responsesProtocol ? openAiResponsesSseToResponse(parsedSseEvents()) : openAiSseToCompletion(parsedSseEvents()))
-            : JSON.parse(await readUpstreamBody(upstream, armIdleTimer)) as JsonRecord
-          const message = responsesProtocol ? openAiResponsesResponseToAnthropic(completion) : openAiResponseToAnthropic(completion)
-          res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(JSON.stringify(message))
-          return
-        }
-        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' })
-        const writeEvent = (event: AnthropicStreamEvent) => {
-          res.write(`event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`)
-        }
-        const translator = responsesProtocol ? createOpenAiResponsesAnthropicEventTranslator() : createOpenAiAnthropicEventTranslator()
-        if (upstreamIsSse) {
-          for await (const chunk of parsedSseEvents()) {
-            if (responsesProtocol && (chunk.type === 'response.failed' || chunk.type === 'error')) throw new Error('OpenAI Responses request failed')
-            for (const event of translator.push(chunk)) writeEvent(event)
-          }
-        } else {
-          const completion = JSON.parse(await readUpstreamBody(upstream, armIdleTimer)) as JsonRecord
-          if (responsesProtocol) {
-            const anthropic = openAiResponsesResponseToAnthropic(completion)
-            for (const event of translator.push({ type: 'response.completed', response: completion })) writeEvent(event)
-            for (const block of anthropic.content) {
-              const index = anthropic.content.indexOf(block)
-              writeEvent({ event: 'content_block_start', data: { type: 'content_block_start', index, content_block: block.type === 'text' ? { type: 'text', text: '' } : { ...block, input: {} } } })
-              if (block.type === 'text') writeEvent({ event: 'content_block_delta', data: { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } } })
-              else writeEvent({ event: 'content_block_delta', data: { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } } })
-              writeEvent({ event: 'content_block_stop', data: { type: 'content_block_stop', index } })
-            }
-          } else {
-            const choice = completion.choices?.[0] || {}
-            const message = choice.message || {}
-            const delta = {
-              ...(typeof message.content === 'string' ? { content: message.content } : {}),
-              ...(Array.isArray(message.tool_calls) ? { tool_calls: message.tool_calls.map((call: JsonRecord, index: number) => ({
-                ...call, index, function: { ...call.function, arguments: call.function?.arguments || '' },
-              })) } : {}),
-            }
-            for (const event of translator.push({ id: completion.id, model: completion.model, choices: [{ delta, finish_reason: choice.finish_reason }], usage: completion.usage })) writeEvent(event)
-          }
-        }
-        for (const event of translator.finish()) writeEvent(event)
-        res.end()
-      } catch (error) {
-        if (!res.headersSent) {
-          const message = controller.signal.aborted ? 'OpenAI request was cancelled or timed out' : error instanceof Error ? error.message : 'OpenAI request failed'
-          sendError(res, 502, message.split(apiKey).join('[已隐藏]'))
-        } else {
-          // Never leave an answered streaming request hanging: emit a terminal error
-          // event so the client fails fast instead of waiting out its own idle watchdog.
-          const message = controller.signal.aborted ? 'OpenAI request was cancelled or timed out' : 'OpenAI response stream failed'
-          try {
-            res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message } })}\n\n`)
-          } catch { /* client already disconnected */ }
-          res.end()
-        }
-      } finally {
-        if (idleTimer) clearTimeout(idleTimer)
-        pending.delete(controller)
-      }
-    })().catch(() => sendError(res, 400, 'Invalid request'))
-    void request
+    handleOpenAiCompatAnthropicRequest(req, res, { endpoint, protocol, options }, fetchImpl, pending)
   })
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)

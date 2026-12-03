@@ -1,210 +1,253 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import React, { act } from 'react'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('exploration picker configures fixed supplier keys and preserves exploration references and chat defaults', async () => {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost', pretendToBeVisual: true })
-  const replacements = {
-    window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element, Node: dom.window.Node, ShadowRoot: dom.window.ShadowRoot,
+// Public build-shaped templates, independent of the flavor installed on the test machine.
+const templates = [
+  { id: 'builtin', name: '免费模型（办公VDI）', builtin: true, fixedModel: true, defaultModel: 'example-builtin' },
+  { id: 'glm', name: '智谱 GLM', fixed: true }, { id: 'deepseek', name: 'DeepSeek', fixed: true },
+  { id: 'example-account', name: 'Example desktop account', fixed: true, desktopAccount: true },
+  { id: 'custom', name: '自定义' },
+].map(p => ({ weworker: {}, models: [], defaultModel: '', ...p }))
+const A = 'example-a', B = 'example-b', draftKey = 'site/example/instruction/model'
+const catalog = { [A]: ['example-a1', 'example-a2'], [B]: ['example-b1'], glm: ['glm-example', 'glm-example-next'], deepseek: ['deepseek-example'] }
+const selection = (provider, model, extra) => ({ provider, model, thinking_effort: 'off', ...extra })
+const providerButton = 'button[aria-label="模型供应商选择"]', modelButton = 'button[aria-label="模型选择"]'
+const resolvePath = '/settings/exploration-model/resolve', checkPath = '/settings/exploration-model/check'
+const modelsPath = '/settings/provider/models', recordPath = '/api/website-exploration/explorations/example/model'
+let dom, server, createRoot, Workshop, Chat, settings, workshop, chat, buildChatProviderOptions
+const globals = new Map(), originalFetch = globalThis.fetch
+before(async () => {
+  dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost', pretendToBeVisual: true })
+  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node, ShadowRoot: dom.window.ShadowRoot,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window), IS_REACT_ACT_ENVIRONMENT: true,
     requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout,
     ResizeObserver: class { observe() {} disconnect() {} },
+  })) {
+    globals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
   }
-  const previous = new Map(Object.keys(replacements).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
-  for (const [key, value] of Object.entries(replacements)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
-  const originalFetch = globalThis.fetch
-  const requests = []
-  let empty = false, failKeySave = false, failCatalog = false, server, root
-  let chatProvider = 'chat-only', chatModel = 'chat-only-model'
-  let selectionRevision = ''
-  const configurations = [
-    { id: 'custom', name: '网站探索配置（自定义）', model: 'fixture-explore', models: ['fixture-explore'], configured: true, has_key: true },
-    { id: 'glm', name: 'Exploration GLM', model: 'glm-explore', models: ['glm-explore'], configured: true, has_key: true },
-    { id: 'named-config', name: 'Claude Code', model: 'named-explore', models: ['named-explore'], configured: true, has_key: true },
-    { id: 'builtin', selection_provider: 'builtin', name: '免费模型（办公VDI）', model: 'builtin-model', models: ['builtin-model'], configured: true, has_key: true, fixed_model: true },
-    { id: 'anthropic', name: 'Anthropic', configured: false, fixed_provider: true, has_key: false },
-    { id: 'deepseek', name: 'DeepSeek', model: '', protocol: 'openai_chat_completions', base_url: 'https://example.org/v1', configured: false, fixed_provider: true, has_key: false },
-    { id: 'unconfigured-custom', name: 'Unconfigured exploration', configured: false },
-  ]
-  globalThis.fetch = async (url, options = {}) => {
-    const path = new URL(url).pathname
-    const body = options.body ? JSON.parse(options.body) : null
-    requests.push({ path, body })
-    const status = { model_selection_revision: selectionRevision, providers: empty ? configurations.filter(item => item.fixed_provider) : configurations, active_provider: 'custom', selected_provider: 'chat-only', effective_model: 'chat-only-model' }
-    if (path === '/settings/exploration-model') return Response.json(status)
-    if (path === '/settings/provider') {
-      if (failKeySave) return Response.json({ detail: 'Fixture key save failed' }, { status: 400 })
-      const entry = configurations.find(item => item.id === body.provider)
-      if (entry.id !== 'anthropic') {
-        entry.has_key = true
-        if (body.model) entry.model = body.model
-        entry.configured = Boolean(entry.has_key && entry.model)
-      }
-      if (body.provider === chatProvider && body.model) chatModel = body.model
-      return Response.json({ active_provider: chatProvider, model: chatModel, providers: {
-        'chat-only': { has_key: true }, [body.provider]: { has_key: true, model: entry.model },
-      } })
-    }
-    if (path.endsWith('/resolve')) {
-      const selection = body.selection || { provider: 'chat-only', model: 'chat-only-model' }
-      return Response.json({ ...status, selected_provider: selection.provider, active_provider: selection.provider.split(':')[1], effective_model: selection.model, selection })
-    }
-    if (path.endsWith('/models')) {
-      if (body.provider === '__exploration__:deepseek') return failCatalog
-        ? Response.json({ detail: 'Fixture catalog failed' }, { status: 400 })
-        : Response.json({ models: ['deepseek-chat'], source: 'remote' })
-      return Response.json({ models: body.provider === '__exploration__:glm' ? ['glm-explore', 'glm-next'] : ['fixture-explore'] })
-    }
-    if (path.endsWith('/check')) return Response.json({ ok: true })
-    if (path === '/settings/provider/models') return Response.json({ models: ['chat-only-model'] })
-    throw new Error('Unexpected fixture request: ' + path)
+  server = await createServer({ configFile: false, root: fileURLToPath(new URL('../../', import.meta.url)),
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
+    define: { __BUILD_PROVIDERS__: JSON.stringify(templates), __BUILD_DEFAULT_PROVIDER__: JSON.stringify('glm') } })
+  ;({ createRoot } = await import('react-dom/client'))
+  Workshop = (await server.ssrLoadModule('/src/components/website-exploration/ExplorationModelSelector.jsx')).default
+  Chat = (await server.ssrLoadModule('/src/components/chat/ModelSelector.jsx')).default
+  settings = (await server.ssrLoadModule('/src/store/settings.js')).useSettingsStore
+  workshop = (await server.ssrLoadModule('/src/store/website-exploration.js')).useWebsiteExplorationStore
+  chat = (await server.ssrLoadModule('/src/store/conversation-models.js')).useConversationModelsStore
+  ;({ buildChatProviderOptions } = await server.ssrLoadModule('/src/utils/model-selection.js'))
+})
+after(async () => {
+  globalThis.fetch = originalFetch
+  await server?.close()
+  dom?.window.close()
+  for (const [key, descriptor] of globals) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+    else delete globalThis[key]
   }
-  try {
-    server = await createServer({ configFile: false, root: fileURLToPath(new URL('../../', import.meta.url)),
-      server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' })
-    const Component = (await server.ssrLoadModule('/src/components/website-exploration/ExplorationModelSelector.jsx')).default
-    const { useSettingsStore } = await server.ssrLoadModule('/src/store/settings.js')
-    const { useWebsiteExplorationStore } = await server.ssrLoadModule('/src/store/website-exploration.js')
-    useSettingsStore.setState({ activeProvider: 'chat-only', model: 'chat-only-model', providers: {
-      'chat-only': { provider_id: 'custom', name: 'Chat only', has_key: true, base_url: 'https://example.com/chat', model: 'chat-only-model' },
-    } })
-    useWebsiteExplorationStore.getState().setDraft('fixture/model', { provider: 'chat-only', model: 'chat-only-model' })
-    const { createRoot } = await import('react-dom/client')
-    root = createRoot(document.getElementById('root'))
-    const render = async key => act(async () => root.render(React.createElement(Component, { key, draftModelKey: 'fixture/model' })))
-    await render('configured')
-    const click = async selector => {
-      const element = document.querySelector(selector)
-      assert.ok(element, selector)
-      assert.equal(element.disabled, false)
-      await act(async () => element.click())
-    }
-    await click('[aria-label="模型供应商选择"]')
-    const options = [...document.querySelectorAll('[role="option"]')]
-    assert.deepEqual(options.map(el => el.textContent.trim()), ['网站探索配置（自定义）', 'Exploration GLM', 'Claude Code', '免费模型（办公VDI）', 'Anthropic', 'DeepSeek'])
-    const unconfiguredPreset = options.find(el => el.textContent.trim() === 'Anthropic')
-    assert.equal(unconfiguredPreset.disabled, false)
-    assert.ok(unconfiguredPreset.querySelector('[aria-label="未填写 API Key"]'))
-    const requestCount = requests.length
-    await act(async () => unconfiguredPreset.click())
-    assert.equal(requests.length, requestCount, 'unconfigured presets must not resolve or probe credentials')
-    assert.match(document.querySelector('[role="dialog"]').textContent, /配置 Anthropic/)
-    await act(async () => document.querySelector('[role="dialog"]').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
-    assert.ok(document.querySelector('[role="dialog"]'), 'exploration dialogs require an explicit close')
-    await click('[role="dialog"] button[type="button"]')
-    assert.equal(document.querySelector('[role="dialog"]'), null)
-    await click('[aria-label="模型供应商选择"]')
-    assert.doesNotMatch(document.body.textContent, /Chat only|自动识别|Unconfigured exploration/)
-    await act(async () => [...document.querySelectorAll('[role="option"]')][1].click())
-    assert.deepEqual(useWebsiteExplorationStore.getState().drafts['fixture/model'], { provider: '__exploration__:glm', model: 'glm-explore', thinking_effort: 'off' })
-    assert.ok(requests.some(r => r.path === '/settings/exploration-model/models' && r.body.provider === '__exploration__:glm'))
-    assert.equal(requests.some(r => r.path === '/settings/provider/models'), false)
-    await click('[aria-label="模型选择"]')
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-    assert.match(document.querySelector('.chat-model-health-menu').textContent, /glm-next/)
-    await click('[aria-label="模型选择"]')
-    await click('[aria-label="模型供应商选择"]')
-    await act(async () => [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === 'Claude Code').click())
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, '__exploration__:named-config')
-    await render('reload')
-    assert.match(document.querySelector('[aria-label="模型供应商选择"]').textContent, /Claude Code/)
-    selectionRevision = 'revision-next'
-    await act(async () => useSettingsStore.setState({ modelSelectionRevision: selectionRevision }))
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, '__exploration__:custom')
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].selection_revision, selectionRevision)
-    assert.equal(useSettingsStore.getState().activeProvider, 'chat-only')
-    await click('[aria-label="模型供应商选择"]')
-    await act(async () => [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === '免费模型（办公VDI）').click())
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, 'builtin')
-    assert.ok(requests.some(r => r.path.endsWith('/check') && r.body.selection.provider === 'builtin'))
-    assert.equal(requests.some(r => r.path === '/settings/exploration-model/selection' || r.path === '/settings/exploration-model' && r.body), false)
-    assert.equal(useSettingsStore.getState().activeProvider, 'chat-only')
-    chatProvider = 'deepseek'; chatModel = ''
-    await act(async () => useSettingsStore.setState({ activeProvider: chatProvider, model: chatModel }))
-    await click('[aria-label="模型供应商选择"]')
-    await act(async () => [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === 'DeepSeek').click())
-    const keyInput = document.querySelector('[role="dialog"] input[type="password"]')
-    assert.ok(keyInput)
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(keyInput, 'fixture-api-key')
-      keyInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-    })
-    failKeySave = true
-    await act(async () => document.querySelector('[role="dialog"] form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
-    assert.match(document.querySelector('[role="dialog"]').textContent, /Fixture key save failed/)
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, 'builtin')
-    failKeySave = false
-    failCatalog = true
-    await act(async () => document.querySelector('[role="dialog"] form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
-    assert.match(document.querySelector('[role="dialog"]').textContent, /Fixture catalog failed/)
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, 'builtin')
-    failCatalog = false
-    await act(async () => document.querySelector('[role="dialog"] form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
-    assert.equal(document.querySelector('[role="dialog"]'), null)
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, '__exploration__:deepseek')
-    assert.equal(useSettingsStore.getState().activeProvider, 'deepseek')
-    assert.equal(useSettingsStore.getState().model, '', 'an active chat supplier with no model must keep its default unchanged')
-    assert.equal(configurations.find(item => item.id === 'deepseek').model, '')
-    assert.equal(requests.some(r => r.path === '/settings/provider/activate'), false)
-    assert.ok(requests.some(r => r.path === '/settings/provider' && r.body.provider === 'deepseek' && r.body.api_key === 'fixture-api-key'))
-    assert.equal(requests.some(r => r.path === '/settings/provider' && r.body.provider === 'deepseek' && 'model' in r.body), false,
-      'catalog discovery must not change ordinary chat model settings')
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].model, 'deepseek-chat',
-      'the first catalog model is selected only for the exploration session')
-    await render('fresh-supplier-reload')
-    assert.match(document.querySelector('[aria-label="模型供应商选择"]').textContent, /DeepSeek/)
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].model, 'deepseek-chat')
-    await click('[aria-label="模型供应商选择"]')
-    await act(async () => [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === '免费模型（办公VDI）').click())
-    await click('[aria-label="模型供应商选择"]')
-    const savesBeforeReselect = requests.filter(r => r.path === '/settings/provider').length
-    await act(async () => [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === 'DeepSeek').click())
-    assert.equal(document.querySelector('[role="dialog"]'), null)
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, '__exploration__:deepseek')
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].model, 'deepseek-chat')
-    assert.equal(requests.filter(r => r.path === '/settings/provider').length, savesBeforeReselect)
-    assert.equal(useSettingsStore.getState().model, '')
-    await click('[aria-label="模型供应商选择"]')
-    await act(async () => [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === 'Anthropic').click())
-    const unsupportedKeyInput = document.querySelector('[role="dialog"] input[type="password"]')
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(unsupportedKeyInput, 'fixture-anthropic-key')
-      unsupportedKeyInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-    })
-    const resolutions = requests.filter(r => r.path.endsWith('/resolve')).length
-    await act(async () => document.querySelector('[role="dialog"] form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
-    assert.match(document.querySelector('[role="dialog"]').textContent, /API Key 已保存.*OpenAI 接口/)
-    assert.equal(requests.filter(r => r.path.endsWith('/resolve')).length, resolutions, 'saving a key must not enable an unsupported exploration interface')
-    assert.equal(useWebsiteExplorationStore.getState().drafts['fixture/model'].provider, '__exploration__:deepseek')
-    await click('[role="dialog"] button[type="button"]')
-    Object.assign(configurations.find(item => item.id === 'deepseek'), { configured: false, has_key: false })
-    const checks = requests.filter(r => r.path.endsWith('/check')).length
-    empty = true
-    await act(async () => {
-      useSettingsStore.setState({ providers: { 'chat-only': { has_key: true } } })
-      root.render(React.createElement(Component, { key: 'empty', draftModelKey: 'fixture/model' }))
-    })
-    assert.match(document.body.textContent, /请先在设置 → 模型中配置 Adapter 工坊 OpenAI 接口/)
-    assert.equal(document.querySelector('[aria-label="模型选择"]').disabled, true)
-    assert.equal(requests.filter(r => r.path.endsWith('/check')).length, checks, 'missing exploration settings must not probe chat credentials')
-    await click('[aria-label="模型供应商选择"]')
-    const emptyOptions = [...document.querySelectorAll('[role="option"]')]
-    assert.deepEqual(emptyOptions.map(el => el.textContent.trim()), ['Anthropic', 'DeepSeek'])
-    assert.equal(emptyOptions[0].disabled, false)
-    await act(async () => emptyOptions[0].click())
-    assert.ok(document.querySelector('[role="dialog"]'))
-  } finally {
-    await act(async () => root?.unmount())
-    await server?.close()
-    globalThis.fetch = originalFetch
-    dom.window.close()
-    for (const [key, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-      else delete globalThis[key]
-    }
+})
+function fixture(t, { draft, record, unavailable } = {}) {
+  const providers = {
+    glm: { has_key: true, model: 'glm-example' }, deepseek: { has_key: false, model: '' },
+    [A]: { provider_id: 'custom', name: 'Example A', has_key: true, base_url: 'https://a.example.org', model: catalog[A][0] },
+    [B]: { provider_id: 'custom', name: 'Example B', has_key: true, base_url: 'https://b.example.org', model: catalog[B][0] },
+    incomplete: { provider_id: 'custom', name: 'Missing URL', has_key: true },
   }
+  settings.setState({ providers, activeProvider: 'glm', model: 'glm-example', loaded: true, modelSelectionRevision: '' })
+  workshop.setState({ drafts: draft ? { [draftKey]: draft } : {} })
+  chat.getState().resetForGlobalModel()
+  const calls = [], unexpected = []
+  const mock = { failKey: false, failCatalog: false, failSave: false, checkOk: true, record }
+  globalThis.fetch = async (url, opts = {}) => {
+    const path = new URL(url).pathname, body = opts.body && JSON.parse(opts.body), method = opts.method || 'GET'
+    calls.push({ path, method, body })
+    const fail = detail => Response.json({ detail }, { status: 400 })
+    if (path === modelsPath && method === 'POST' && Object.hasOwn(catalog, body.provider)) return mock.failCatalog && body.provider === 'deepseek'
+      ? fail('Example catalog unavailable') : Response.json({ models: catalog[body.provider], source: 'remote' })
+    if (path === modelsPath && body.provider === 'example-account') return fail('Example account is not bound')
+    if (path === '/chat/model/resolve' && method === 'POST' && mock.allowChatSave) return Response.json(body.selection)
+    if (path === '/settings/provider/probe' && method === 'POST' && mock.allowChatSave) return Response.json({ ok: true })
+    if (path === resolvePath && method === 'POST') {
+      const { activeProvider, model, modelSelectionRevision } = settings.getState()
+      const saved = body.selection || selection(activeProvider, model)
+      const resolved = modelSelectionRevision && saved.selection_revision !== modelSelectionRevision
+        ? selection(activeProvider, model, { selection_revision: modelSelectionRevision }) : saved
+      if (resolved.provider.replace(/^__exploration__:/, '') === unavailable) return fail('Example provider unavailable')
+      return Response.json({ selection: resolved, selected_provider: resolved.provider, effective_model: resolved.model,
+        thinking_effort: resolved.thinking_effort, model_selection_revision: modelSelectionRevision, context_limit: 200000 })
+    }
+    if (path === recordPath && method === 'GET') return Response.json({ model_selection: mock.record })
+    if (path === recordPath && method === 'POST') {
+      if (mock.failSave) return fail('Example save failed')
+      mock.record = body.model_selection
+      return Response.json({ model_selection: mock.record })
+    }
+    if (path === checkPath && method === 'POST') return Response.json({ ok: mock.checkOk, detail: mock.checkOk ? '' : 'Example check failed' })
+    if (path === '/settings/exploration-model/probe' && method === 'POST') return Response.json({ ok: true, elapsed_ms: 5 })
+    if (path === '/settings/provider' && method === 'POST' && body.provider === 'deepseek') {
+      if (mock.failKey) return fail('Example key save failed')
+      const { activeProvider, model, providers } = settings.getState()
+      return Response.json({ active_provider: activeProvider, model, providers: { ...providers, deepseek: { has_key: true, model: '' } } })
+    }
+    // Catch even unexpected requests whose errors the UI elects to handle.
+    unexpected.push({ method, path, provider: body?.provider })
+    return fail('Unexpected fixture request: ' + path)
+  }
+  const root = createRoot(document.getElementById('root'))
+  t.after(async () => {
+    await act(async () => root.unmount())
+    assert.deepEqual(unexpected, [], 'must not use a second catalog, change global/chat defaults, or contact other APIs')
+  })
+  const render = (Component, props) => act(async () => root.render(React.createElement(Component, props)))
+  return { calls, mock, renderChat: () => render(Chat, {}), renderWorkshop: props => render(Workshop, { draftModelKey: draftKey, ...props }),
+    draft: () => workshop.getState().drafts[draftKey], bodies: path => calls.filter(r => r.path === path && r.method === 'POST').map(r => r.body) }
+}
+async function click(target) {
+  const el = typeof target === 'string' ? document.querySelector(target) : target
+  assert.ok(el, `Missing control: ${target}`)
+  assert.equal(el.disabled, false, `${el.getAttribute('aria-label') || el.textContent} is disabled`)
+  await act(async () => el.click())
+}
+function options(trigger) {
+  const list = document.getElementById(document.querySelector(trigger).getAttribute('aria-controls'))
+  assert.ok(list, `Missing open listbox: ${trigger}`)
+  return [...list.querySelectorAll('[role="option"]')]
+}
+async function choose(trigger, label) {
+  await click(trigger)
+  const items = options(trigger)
+  const el = items.find(o => o.textContent.trim() === label)
+  assert.ok(el, `Expected ${label} among ${items.map(o => o.textContent)}`)
+  await click(el)
+}
+
+test('main and workshop expose the same configured and unconfigured providers and model catalog', async t => {
+  const f = fixture(t)
+  const menus = []
+  const expected = buildChatProviderOptions(templates, settings.getState().providers, 'glm')
+  for (const render of [f.renderChat, f.renderWorkshop]) {
+    const start = f.calls.length
+    await render()
+    await click(providerButton)
+    const menu = options(providerButton).map(o => ({ label: o.textContent.trim(), configured: Boolean(o.querySelector('[aria-label="已填写 API Key"]')) }))
+    assert.deepEqual(menu, expected.map(o => ({ label: o.label, configured: o.keyConfigured })))
+    assert.deepEqual(menu.map(o => o.label), ['免费模型（办公VDI）', '智谱 GLM', 'DeepSeek', 'Example desktop account', 'Example A', 'Example B'])
+    await click(providerButton)
+    await click(modelButton)
+    menus.push(options(modelButton).map(o => o.textContent.trim()))
+    await click(modelButton)
+    assert.ok(f.calls.slice(start).some(r => r.path === modelsPath && r.body.provider === 'glm'))
+  }
+  assert.deepEqual(menus, [catalog.glm, catalog.glm])
+  await choose(providerButton, 'Example A')
+  await choose(modelButton, 'example-a2')
+  assert.deepEqual(f.draft(), selection(A, 'example-a2'))
+  assert.ok(f.bodies(resolvePath).some(b => b.selection?.provider === A && b.selection.model === 'example-a2'))
+  assert.ok(f.bodies(checkPath).some(b => b.selection.provider === A && b.selection.model === 'example-a2'))
+  assert.equal(settings.getState().activeProvider, 'glm')
+  assert.equal(settings.getState().model, 'glm-example')
+  assert.deepEqual(chat.getState().selections, {})
+})
+
+test('legacy draft keeps its model; new selections and revision resets are local to the active draft', async t => {
+  const f = fixture(t, { draft: selection('__exploration__:' + A, 'example-a2', { thinking_effort: 'high' }) })
+  const other = selection(B, 'example-b1')
+  workshop.getState().setDraft('other/model', other)
+  await f.renderWorkshop()
+  assert.match(document.querySelector(providerButton).textContent, /Example A/)
+  assert.match(document.querySelector(modelButton).textContent, /example-a2/)
+  await choose(modelButton, 'example-a1')
+  assert.deepEqual(f.draft(), selection(A, 'example-a1', { thinking_effort: 'high' }))
+  assert.deepEqual(f.bodies(resolvePath).at(-1).selection, f.draft())
+  await act(async () => settings.setState({ modelSelectionRevision: 'example-revision' }))
+  assert.deepEqual(f.draft(), selection('glm', 'glm-example', { selection_revision: 'example-revision' }))
+  assert.deepEqual(workshop.getState().drafts['other/model'], other)
+})
+
+test('an unavailable existing selection can switch to A, retry a failed save and recheck without touching drafts', async t => {
+  const original = selection('__exploration__:' + B, 'example-b1'), draft = selection('glm', 'glm-example')
+  const f = fixture(t, { record: original, draft, unavailable: B })
+  const readiness = []
+  await f.renderWorkshop({ conversationId: 'example', onReadyChange: value => readiness.push(value) })
+  assert.equal(readiness.at(-1), false)
+  assert.deepEqual(f.mock.record, original, 'do not silently replace the unavailable preference')
+  f.mock.failSave = true
+  await choose(providerButton, 'Example A')
+  assert.deepEqual(f.mock.record, original)
+  assert.match(document.body.textContent, /Example save failed/)
+  assert.equal(readiness.at(-1), false)
+  f.mock.failSave = false
+  f.mock.checkOk = false
+  await choose(providerButton, 'Example A')
+  assert.deepEqual(f.mock.record, selection(A, 'example-a1'))
+  assert.deepEqual(f.bodies(recordPath).at(-1).model_selection, f.mock.record)
+  assert.deepEqual(f.bodies(resolvePath).at(-1).selection, f.mock.record)
+  assert.equal(readiness.at(-1), false)
+  assert.match(document.body.textContent, /Example check failed/)
+  f.mock.checkOk = true
+  await click([...document.querySelectorAll('button')].find(b => b.textContent.trim() === '重试'))
+  assert.equal(f.bodies(checkPath).at(-1).force, true)
+  assert.equal(readiness.at(-1), true)
+  assert.deepEqual(f.draft(), draft)
+  assert.deepEqual(chat.getState().selections, {})
+})
+
+test('both pickers can leave an unbound desktop-account default without overwriting that preference', async t => {
+  const id = 'example-account', f = fixture(t, { unavailable: id })
+  settings.setState({ activeProvider: id, model: 'example-account-model', providers: {
+    ...settings.getState().providers, [id]: { has_key: false, model: 'example-account-model' },
+  } })
+  f.mock.allowChatSave = true
+  await f.renderChat()
+  assert.match(document.querySelector(providerButton).textContent, /Example desktop account/)
+  await choose(providerButton, 'Example A')
+  assert.equal(chat.getState().selections.welcome.provider, A)
+  f.mock.allowChatSave = false
+  const ready = []
+  await f.renderWorkshop({ onReadyChange: value => ready.push(value) })
+  assert.match(document.querySelector(providerButton).textContent, /Example desktop account/)
+  assert.equal(ready.at(-1), false)
+  await choose(providerButton, 'Example A')
+  assert.deepEqual(f.draft(), selection(A, 'example-a1'))
+  assert.equal(ready.at(-1), true)
+  assert.equal(settings.getState().activeProvider, id)
+  assert.equal(settings.getState().model, 'example-account-model')
+})
+
+test('a keyless fixed provider can be configured and retried without activating or setting a global model', async t => {
+  const f = fixture(t, { draft: selection(A, 'example-a2') })
+  await f.renderWorkshop()
+  const before = f.calls.length
+  await choose(providerButton, 'DeepSeek')
+  assert.equal(f.calls.length, before, 'opening the key dialog must not resolve or check the keyless preset')
+  const input = document.querySelector('[role="dialog"] input[type="password"]')
+  assert.ok(input)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, 'public-fixture-value')
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  const submit = () => click('[role="dialog"] button[type="submit"]')
+  f.mock.failKey = true
+  await submit()
+  assert.match(document.querySelector('[role="dialog"]').textContent, /Example key save failed/)
+  assert.equal(f.draft().provider, A)
+  f.mock.failKey = false
+  f.mock.failCatalog = true
+  await submit()
+  assert.match(document.querySelector('[role="dialog"]').textContent, /Example catalog unavailable/)
+  assert.deepEqual(f.draft(), selection(A, 'example-a2'))
+  f.mock.failCatalog = false
+  await submit()
+  assert.equal(document.querySelector('[role="dialog"]'), null)
+  assert.deepEqual(f.draft(), selection('deepseek', 'deepseek-example'))
+  assert.ok(f.bodies(modelsPath).some(b => b.provider === 'deepseek'))
+  for (const b of f.bodies('/settings/provider')) assert.deepEqual(b, { provider: 'deepseek', api_key: 'public-fixture-value' })
+  assert.equal(settings.getState().providers.deepseek.model, '')
+  assert.equal(settings.getState().model, 'glm-example')
+  assert.equal(settings.getState().activeProvider, 'glm')
 })

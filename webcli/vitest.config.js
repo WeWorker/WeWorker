@@ -1,5 +1,5 @@
-import { defineConfig, configDefaults } from 'vitest/config'
 import { fileURLToPath } from 'node:url'
+import { defineConfig, configDefaults } from 'vitest/config'
 
 export default defineConfig({
   // Local publishing helpers import pinned upstream code with the same error
@@ -16,7 +16,9 @@ export default defineConfig({
   }],
   test: {
     globals: true,
-    testTimeout: 20000,
+    // 45s:CI runner 冷启动慢,走真实 CLI 子进程的 help 渲染类测试(adapter-views/output-formats)
+    // 在 20s 下频繁超时(本机毫秒级通过);本地开发不受影响,只是上限放宽。
+    testTimeout: 45_000,
     // Tests never launch WeWorker 浏览器 unless a test opts in explicitly.
     env: { WEWORKER_BROWSER_MODE: 'system' },
     // Pinned upstream tests use their own module aliases and dedicated config.

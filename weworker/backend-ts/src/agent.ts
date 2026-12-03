@@ -1,3 +1,4 @@
+import { DEFAULT_ANTHROPIC_BASE_URL } from './model-endpoint-defaults.js'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import type {
   SDKMessage,
@@ -16,10 +17,11 @@ import { execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { Settings } from './config.js'
-import { conversationModels, resolveConversationModelSettings } from './conversation-models.js'
+import { conversationModels, currentConversationModel, resolveConversationModelSettings } from './conversation-models.js'
+import { isGenerationModelSettings } from './exploration-generation-model.js'
 import { getConfigDirectory, getOpenBrowserAllowedOrigins, getSiteEnabled, getUserDirectory, getUserDirectoryBlacklist } from './config.js'
 import { redactSensitive } from './http-security.js'
-import { normalizeContextLimit } from './context-window.js'
+import { normalizeContextLimit, normalizeConversationContextLimit } from './context-window.js'
 import { formatBlacklistEntry } from './user-directory-blacklist.js'
 import { allowsNativeCommands, type ChannelPermissionMode } from './channels/channel-permissions.js'
 import type { Message } from './works-store.js'
@@ -76,6 +78,7 @@ import {
 } from './context-assembly.js'
 import {
   buildCompactedConversationPrompt,
+  normalizeCompactionMaxAttempts,
   planConversationCompaction,
   selectCompactionSource,
 } from './context/conversation-compaction.js'
@@ -209,7 +212,7 @@ export function buildConfiguredModelEnv(
   env.CLAUDE_CONFIG_DIR = claudeConfigDir
     ? ensureIsolatedClaudeConfigDir(process.platform, claudeConfigDir)
     : ensureIsolatedClaudeConfigDir()
-  if (baseUrl !== 'https://api.anthropic.com') {
+  if (baseUrl !== (DEFAULT_ANTHROPIC_BASE_URL)) {
     env.ANTHROPIC_BASE_URL = baseUrl
   } else {
     delete env.ANTHROPIC_BASE_URL
@@ -327,6 +330,8 @@ export interface UsageEvent {
   kind?: 'turn' | 'post_compaction_probe'
 }
 
+const CHAT_CODE_FILENAME_RULE = '在聊天回复中输出可单独保存的代码时，请使用带语言和文件名的 Markdown 代码围栏，例如 ```python filename=binary_sort.py。每个文件一个代码块，提供完整文件名（包含原有后缀，无后缀的文件保留原名），不含目录，代码块正文只放文件内容。'
+
 export function buildSystemPrompt(opts?: {
   channelPermissionMode?: ChannelPermissionMode
   workspaceDirectory?: string
@@ -343,7 +348,7 @@ export function buildSystemPrompt(opts?: {
   const defaultShell = platform === 'win32' ? 'powershell' : 'bash'
   if (channelPermissionMode === 'qa_only') {
     const base = renderPrompt('agent-qa-only', {}).trim()
-    return composeSystemPromptWithStyle(`${base}\n\n${opts?.memoryProtocol ?? ''}`.trim(), opts?.styleId, opts?.customStyles ?? [])
+    return composeSystemPromptWithStyle(`${base}\n\n${CHAT_CODE_FILENAME_RULE}\n\n${opts?.memoryProtocol ?? ''}`.trim(), opts?.styleId, opts?.customStyles ?? [])
   }
 
   const allAdapters = parseAllAdapters()
@@ -436,6 +441,7 @@ WeWorker Shell 的 stdout/stderr 会实时显示在右侧终端面板中，用�
       : '当前权限模式允许使用标准 Skill 和受控文件／Shell 工具，但不能执行 Extension Adapter 或 Toolkit Adapter。',
     adapter_execution_guidance: adapterExecutionEnabled
       ? `所有网站工具通过${webcliInvokeDesc}调用。
+只截链接初始页面时，直接用 webcli call screenshot --url=<URL>。截当前页面或操作后的结果（点击标签、筛选、展开等）时，在操作使用的同一 --session 下核对目标已选中、结果已加载，再用 webcli call browser.screenshot --session=<原会话> --fullPage=true --path=<工作区内新的绝对PNG路径>；按 URL 重开会丢失页面状态。用 send_image_to_user 交付这次截图。
 以命令的 runtime/execution 与当前 Adapter Skill 为准：\`type=api, runtime=background\` 或标为 background API 的命令直接调用，无需先打开业务页或检测页面登录；不要求同时具有 \`mode=direct\` 标记。旧 Skill 仅有 \`mode=direct\` 时仍兼容。缺登录或缓存时按具体错误完成显式准备，不能把后台命令改成页面调用。
 Host-managed Extension Adapter（包括页面/DOM 命令）必须直接调用业务工具；宿主会自动选择、复用或创建匹配标签页，并处理 \`AUTH_REQUIRED\` 登录流程。调用前不要${openBrowserDesc}，也不要做登录预检。只有用户明确要求打开页面、通用浏览器／探索流程，或当前 Adapter Skill 明确要求手工页面准备时，才使用 \`open_browser\`。Toolkit 命令按其 Skill 的运行时说明执行。`
       : 'Skill 可用于阅读说明，但不要执行其中的 Adapter 命令。',
@@ -495,7 +501,7 @@ Host-managed Extension Adapter（包括页面/DOM 命令）必须直接调用业
     windows_encryption_rules: windowsEncryptionRules,
     login_detection_rules: loginDetectionRules,
   }).trimEnd()}\n`
-  return composeSystemPromptWithStyle(`${base}\n\n${opts?.memoryProtocol ?? ''}`.trim(), opts?.styleId, opts?.customStyles ?? [])
+  return composeSystemPromptWithStyle(`${base}\n\n${CHAT_CODE_FILENAME_RULE}\n\n${opts?.memoryProtocol ?? ''}`.trim(), opts?.styleId, opts?.customStyles ?? [])
 }
 function findClaudeExecutable(): string | undefined {
   const configured = process.env.WEWORKER_CLAUDE_CODE_PATH
@@ -1216,10 +1222,23 @@ export function* mapSdkMessage(
 
 export async function* streamChat(...args: Parameters<typeof streamChatWithBaseUrl>): AsyncGenerator<SSEEvent> {
   const workId = args[3]?.workId ?? args[0].at(-1)?.work_id
-  const selection = workId ? conversationModels.get(workId) : undefined
-  if (selection) {
-    args[1] = resolveConversationModelSettings(args[1], selection)
-    args[3] = { ...args[3], thinkingEffort: resolveThinkingEffort(args[1].active_provider, args[1].model, selection.thinking_effort) }
+  if (workId && isExplorationConversation(workId)) {
+    if (args[3]?.warmupOnly) return
+    if (!isGenerationModelSettings(args[1])) {
+      yield { type: 'error', content: 'Adapter 工坊模型不可用，请检查对应的模型配置' }
+      return
+    }
+    args[3] = { ...args[3], directRoute: undefined, thinkingEffort: args[1].exploration_thinking_effort }
+  } else {
+    const record = workId ? conversationModels.getRecord(workId) : undefined
+    const savedSelection = record?.selection
+    if (savedSelection && currentConversationModel(args[1], savedSelection) === savedSelection) {
+      args[1] = resolveConversationModelSettings(args[1], savedSelection)
+      args[3] = { ...args[3], thinkingEffort: resolveThinkingEffort(args[1].active_provider, args[1].model, savedSelection.thinking_effort) }
+    }
+    if (record?.contextLimit !== undefined || savedSelection) {
+      args[1] = { ...args[1], context_limit: record?.contextLimit ?? normalizeConversationContextLimit(args[1].context_limit) }
+    }
   }
   if (args[3]?.warmupOnly) { yield* streamChatWithRuntime(...args); return }
   yield* recordWorkLogStream(workId, streamChatWithRuntime(...args), { messages: args[0] }, args[2]?.signal)
@@ -1246,10 +1265,13 @@ async function* streamChatWithRuntime(...args: Parameters<typeof streamChatWithB
       enabled,
       signal: args[2]?.signal,
       skipReason,
+      ...(opts.precomputedWebcliRoute ? { precomputed: opts.precomputedWebcliRoute } : {}),
+      ...(opts.quickReply && !opts.precomputedWebcliRoute ? { skipReason: 'contextual_route_attempted' } : {}),
       enabledAdapterIds: enabled && !skipReason ? (opts.enabledAdapterIds ?? new Set(
         [...parseAllAdapters()].filter(([id, a]) => getSiteEnabled(id, a.defaultEnabled, a.managed?.enabled)).map(([id]) => id),
       )) : undefined,
     })
+    if (opts.quickReply || opts.desktopWebcliContext) routingContext = { ...routingContext, quickReply: opts.quickReply, desktopContextEnabled: !!opts.desktopWebcliContext }
     log.info('agent_pre_routing', { direct: routingContext.direct.status, webcli: routingContext.webcli.status,
       ...('reason' in routingContext.webcli ? { reason: routingContext.webcli.reason } : {}) })
     if (args[2]?.signal.aborted || routingContext.webcli.status === 'cancelled') return
@@ -1277,7 +1299,7 @@ async function* streamChatWithModelRuntime(
   if (args[2]?.signal.aborted) return
   let runtime: Awaited<ReturnType<typeof prepareModelRuntime>>
   try {
-    runtime = await prepareModelRuntime(args[1])
+    runtime = await prepareModelRuntime(args[1], { pinModel: isGenerationModelSettings(args[1]) })
   } catch {
     yield { type: 'error', content: '模型接口地址无效或无法启动本地转发' }
     return
@@ -1358,6 +1380,12 @@ async function* streamChatWithBaseUrl(
     channelPermissionMode?: ChannelPermissionMode;
     permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions';
     allowDangerouslySkipPermissions?: boolean;
+    /** 多轮快捷层已算出的单轮推荐（unrelated 复用）；避免同一回合重复 route 子进程。 */
+    precomputedWebcliRoute?: import('./webcli-route.js').WebcliRouteOutcome;
+    /** 多轮快捷层未接管时的参考结果；只进 <turn_routing> 参考，不是指令。 */
+    quickReply?: import('./webcli-route.js').QuickReplyForAgent;
+    /** 仅普通桌面聊天：结构化只读查询的 WebCLI 多轮关联（状态在 server 进程注册表）。 */
+    desktopWebcliContext?: { contextId: () => string | null; onReceipt: (receipt: import('./webcli-runner.js').WebcliContextReceipt) => void } | null;
     onAskUser?: (event: { type: string; id: string; question: string; options: Array<{ label: string; description?: string }> }) => void;
     channelAskUserHandler?: (question: string, options: Array<{ label: string; description?: string }>) => Promise<string>;
     /** Where send_image_to_user / send_file_to_user deliver for this turn; absent = cannot deliver. */
@@ -1439,6 +1467,7 @@ async function* streamChatWithBaseUrl(
     onAskUser: opts.onAskUser ?? null,
     userMedia: opts.userMedia ?? null,
     extraToolGuard: opts.extraToolGuard,
+    desktopWebcliContext: opts.desktopWebcliContext,
     memory: { userPromptInjections: 0, postToolBatchInjections: 0 },
   }
 
@@ -1453,6 +1482,7 @@ async function* streamChatWithBaseUrl(
     userMedia: () => turnBindings.userMedia ?? null,
     fileChangeReadGuard: async file => turnBindings.extraToolGuard?.('Read', { file_path: file }).behavior !== 'deny',
     readQueryScope: () => ({ workId: opts.workId ?? null, turnId: readQueryScope.current }),
+    ...(opts.desktopWebcliContext ? { desktopWebcliContext: opts.desktopWebcliContext } : {}),
   })
   const activeMcpServer = opts.mcpServerOverride || mcpServer
   const claudeSetup: { pathToClaudeCodeExecutable?: string; executable?: string; extraEnv?: Record<string, string> } = process.env.WEWORKER_PACKAGED
@@ -1478,6 +1508,13 @@ async function* streamChatWithBaseUrl(
   let queryEnv: NodeJS.ProcessEnv
   try {
     queryEnv = buildConfiguredModelEnv(settings, claudeSetup.extraEnv, opts.isolatedClaudeConfigDir)
+    if (isGenerationModelSettings(settings)) {
+      queryEnv.ANTHROPIC_MODEL = settings.model
+      queryEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = settings.model
+      queryEnv.ANTHROPIC_DEFAULT_SONNET_MODEL = settings.model
+      queryEnv.ANTHROPIC_DEFAULT_OPUS_MODEL = settings.model
+      queryEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+    }
   } catch (e) {
     yield { type: 'error', content: e instanceof Error ? e.message : 'LLM base URL is not allowed' }
     return
@@ -1732,12 +1769,13 @@ async function* streamChatWithBaseUrl(
   if (needsCompaction) {
     let currentTurnStart = conversationMessages.length - 1
     while (currentTurnStart > 0 && conversationMessages[currentTurnStart].role !== 'user') currentTurnStart -= 1
-    const historyMessages = conversationMessages.slice(0, Math.max(0, currentTurnStart))
+    let historyMessages = conversationMessages.slice(0, Math.max(0, currentTurnStart))
     const currentTurn = conversationMessages.slice(Math.max(0, currentTurnStart))
     if (internal?.dropOldestHistory) {
       let remaining = [...historyMessages]
       let trimmedAssembly = fullContextAssembly
-      while (remaining.length && trimmedAssembly.snapshot.estimated_total_tokens >= fullContextAssembly.snapshot.estimated_total_tokens) {
+      while (remaining.length && (trimmedAssembly.snapshot.estimated_total_tokens >= fullContextAssembly.snapshot.estimated_total_tokens
+        || trimmedAssembly.snapshot.estimated_total_tokens >= settings.context_limit)) {
         remaining = remaining.slice(1)
         trimmedAssembly = buildAssembly(buildPromptString([...remaining, ...currentTurn]))
       }
@@ -1760,31 +1798,48 @@ async function* streamChatWithBaseUrl(
         yield { type: 'context_compaction_end', compaction: { ...compaction, status: 'completed' } }
       }
     } else {
-      const historyText = historyMessages.map(message => `${message.role === 'user' ? 'User' : 'Assistant'}: ${messagePromptText(message)}`).join('\n\n')
-      const summaryOutputTokens = Math.min(4096, Math.floor(settings.context_limit / 10))
-      const selection = selectCompactionSource({
-        history: historyText,
-        ratio: settings.compaction_ratio,
-        contextLimit: settings.context_limit,
-        reservedTokens: summaryOutputTokens + 1024,
-        estimateTokens: estimateContextTokens,
-      })
-      const compactionBase = {
-        mode: 'conversation_only' as const,
-        strategy: 'summary' as const,
-        before_tokens: conversationTokens,
-        after_tokens: 0,
-        summarized_message_count: selection.source ? historyMessages.length : 0,
-        retained_message_count: currentTurn.length + (selection.retained ? 1 : 0),
-      }
-      if (selection.source.trim()) {
-        const summarySource = selection.source
+      // A reduced limit can leave more history than one summary request can accept.
+      // Feed the shortened prefix and the unsummarized tail into the next pass.
+      const maxPasses = opts.forceCompaction ? 1 : normalizeCompactionMaxAttempts(settings.compaction_max_attempts)
+      for (let pass = 0; pass < maxPasses; pass++) {
+        const previousAssembly = contextAssembly
+        const historyTokens = previousAssembly.snapshot.categories.find(item => item.id === 'conversation')?.estimated_tokens ?? 0
+        const historyText = historyMessages.map(message => `${message.role === 'user' ? 'User' : 'Assistant'}: ${messagePromptText(message)}`).join('\n\n')
+        const summaryOutputTokens = Math.min(4096, Math.floor(settings.context_limit / 10))
+        const selection = selectCompactionSource({
+          history: historyText,
+          ratio: settings.compaction_ratio,
+          contextLimit: settings.context_limit,
+          reservedTokens: summaryOutputTokens + 1024,
+          estimateTokens: estimateContextTokens,
+        })
+        const compactionBase = {
+          mode: 'conversation_only' as const,
+          strategy: 'summary' as const,
+          before_tokens: historyTokens,
+          after_tokens: 0,
+          summarized_message_count: selection.source ? historyMessages.length : 0,
+          retained_message_count: currentTurn.length + (selection.retained ? 1 : 0),
+        }
         compactionEventEmitted = true
+        if (!selection.source.trim()) {
+          yield {
+            type: 'context_compaction_end',
+            compaction: {
+              ...compactionBase,
+              after_tokens: historyTokens,
+              status: historyText.trim() ? 'failed' : 'skipped',
+              reason: historyText.trim() ? 'summary_input_too_large' : 'no_droppable_history',
+              ...(historyText.trim() ? { error: '历史内容没有可在窗口内压缩的完整句子，原始上下文已保留' } : {}),
+            },
+          }
+          break
+        }
         markCompactionStarted(opts.workId, compactionTimeouts('summary').totalMs)
         yield { type: 'context_compaction_start', compaction: { ...compactionBase, status: 'started' } }
         try {
           const summary = await withCompactionWatchdog('summary', abortController, (summaryAbort, onProgress) => summarizeConversationOnly({
-            conversation: summarySource,
+            conversation: selection.source,
             maxOutputTokens: summaryOutputTokens,
             settings,
             abortController: summaryAbort,
@@ -1796,44 +1851,41 @@ async function* streamChatWithBaseUrl(
             claudeSetup,
             spawnClaudeCodeProcess,
           }))
-          if (summary) {
-            const recentConversation = [selection.retained, buildPromptString(currentTurn)].filter(Boolean).join('\n\n')
-            const compactedConversation = buildCompactedConversationPrompt({
-              summary: clampPromptText(summary, 16_000),
-              recentConversation,
-            })
-            const compactedPrompt = compactedConversation
-            const compactedAssembly = buildAssembly(compactedPrompt)
-            const compaction = {
-              ...compactionBase,
-              after_tokens: compactedAssembly.snapshot.categories.find(item => item.id === 'conversation')?.estimated_tokens ?? 0,
-            }
-            if (compaction.after_tokens >= conversationTokens) {
-              yield { type: 'context_compaction_end', compaction: { ...compactionBase, status: 'failed', reason: 'no_reduction', error: '摘要未缩减对话上下文，原始上下文已保留' } }
-            } else {
-              contextAssembly = buildAssembly(compactedPrompt, compaction)
-              compactionCompleted = true
-              if (opts.workId) {
-                compactedConversationByWork.set(opts.workId, {
-                  sourceMessageCount: messages.length,
-                  sourceHash: conversationHash(messages),
-                  messages: [
-                    { ...messages[0], role: 'assistant', content: [{ type: 'text', text: `[历史对话摘要]\n${clampPromptText(summary, 16_000)}` }] },
-                    ...(selection.retained ? [{ ...messages[0], role: 'assistant', content: [{ type: 'text' as const, text: `[最近对话]\n${selection.retained}` }] }] : []),
-                    ...currentTurn,
-                  ],
-                })
-              }
-              compactionEventEmitted = true
-              yield { type: 'context_compaction_end', compaction: { ...compaction, status: 'completed' } }
-            }
-          } else {
-            compactionEventEmitted = true
+          if (!summary) {
             yield { type: 'context_compaction_end', compaction: { ...compactionBase, status: 'failed', reason: 'summary_unavailable', error: '摘要器未返回内容' } }
+            break
           }
+          const summaryText = clampPromptText(summary, 16_000)
+          const compactedPrompt = buildCompactedConversationPrompt({
+            summary: summaryText,
+            recentConversation: [selection.retained, buildPromptString(currentTurn)].filter(Boolean).join('\n\n'),
+          })
+          const compactedAssembly = buildAssembly(compactedPrompt)
+          const compaction = {
+            ...compactionBase,
+            after_tokens: compactedAssembly.snapshot.categories.find(item => item.id === 'conversation')?.estimated_tokens ?? 0,
+          }
+          if (compaction.after_tokens >= historyTokens) {
+            yield { type: 'context_compaction_end', compaction: { ...compactionBase, status: 'failed', reason: 'no_reduction', error: '摘要未缩减对话上下文，原始上下文已保留' } }
+            break
+          }
+          contextAssembly = { ...compactedAssembly, snapshot: { ...compactedAssembly.snapshot, compaction } }
+          compactionCompleted = true
+          historyMessages = [
+            { ...messages[0], role: 'assistant', content: [{ type: 'text', text: `[历史对话摘要]\n${summaryText}` }] },
+            ...(selection.retained ? [{ ...messages[0], role: 'assistant' as const, content: [{ type: 'text' as const, text: `[最近对话]\n${selection.retained}` }] }] : []),
+          ]
+          if (opts.workId) {
+            compactedConversationByWork.set(opts.workId, {
+              sourceMessageCount: messages.length,
+              sourceHash: conversationHash(messages),
+              messages: [...historyMessages, ...currentTurn],
+            })
+          }
+          yield { type: 'context_compaction_end', compaction: { ...compaction, status: 'completed' } }
+          if (contextAssembly.snapshot.estimated_total_tokens < settings.context_limit) break
         } catch (error) {
           if (abortController?.signal.aborted) throw error
-          compactionEventEmitted = true
           yield {
             type: 'context_compaction_end',
             compaction: {
@@ -1843,20 +1895,9 @@ async function* streamChatWithBaseUrl(
               error: error instanceof Error ? error.message : String(error),
             },
           }
+          break
         } finally {
           markCompactionFinished(opts.workId)
-        }
-      } else {
-        compactionEventEmitted = true
-        yield {
-          type: 'context_compaction_end',
-          compaction: {
-            ...compactionBase,
-            after_tokens: conversationTokens,
-            status: historyText.trim() ? 'failed' : 'skipped',
-            reason: historyText.trim() ? 'summary_input_too_large' : 'no_droppable_history',
-            ...(historyText.trim() ? { error: '历史内容没有可在窗口内压缩的完整句子，原始上下文已保留' } : {}),
-          },
         }
       }
     }
@@ -1876,6 +1917,12 @@ async function* streamChatWithBaseUrl(
     }
   }
   yield { type: 'context_snapshot', context: contextAssembly.snapshot }
+  if (compactionCompleted && !opts.compactionOnly && !opts.forceCompaction && opts.workId
+    && contextAssembly.snapshot.estimated_total_tokens >= settings.context_limit) {
+    // Use the existing overflow recovery for a probe and oldest-history fallback.
+    yield { type: 'error', content: `上下文超限：压缩后估算输入 ${contextAssembly.snapshot.estimated_total_tokens} token，配置窗口为 ${settings.context_limit} token` }
+    return
+  }
   if (opts.compactionOnly) {
     if (compactionCompleted) {
       try {
@@ -2020,6 +2067,7 @@ async function* streamChatWithBaseUrl(
     const fingerprint = sha256(JSON.stringify({
       model: settings.model,
       protocol: settings.active_weworker_protocol || 'anthropic_messages',
+      workshopOwned: isGenerationModelSettings(settings),
       contextLimit: normalizeContextLimit(settings.context_limit),
       baseUrl: internal.sessionBaseUrl,
       apiKey: sha256(settings.api_key || ''),
@@ -2057,6 +2105,7 @@ async function* streamChatWithBaseUrl(
         userMedia: () => bindings.userMedia ?? null,
         fileChangeReadGuard: async file => bindings.extraToolGuard?.('Read', { file_path: file }).behavior !== 'deny',
         readQueryScope: () => ({ workId: bindings.workIdRef.current, turnId: (bindings as ChatTurnBindings & { readQueryTurnId?: string | null }).readQueryTurnId ?? null }),
+        desktopWebcliContext: () => bindings.desktopWebcliContext,
       })
       const releaseRuntime = internal.adoptModelRuntime()
       return new ChatSession({
@@ -2100,6 +2149,7 @@ async function* streamChatWithBaseUrl(
       sessionState = prewarmed ? 'prewarmed' : 'reused'
       reusable.bindings.workIdRef.current = turnWorkId
       reusable.bindings.fileChangeTurnId = turnBindings.fileChangeTurnId
+      reusable.bindings.desktopWebcliContext = opts.desktopWebcliContext
       ;(reusable.bindings as ChatTurnBindings & { readQueryTurnId?: string | null }).readQueryTurnId = readQueryScope.current
       reusable.bindings.onAskUser = turnBindings.onAskUser
       reusable.bindings.userMedia = turnBindings.userMedia

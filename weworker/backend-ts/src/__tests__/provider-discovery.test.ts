@@ -27,27 +27,59 @@ const discover = (env: NodeJS.ProcessEnv = {}) => discoverLocalProviders({ home,
 describe('local provider discovery', () => {
   it('recognizes and imports an OpenAI workshop sibling while retaining Anthropic chat', async () => {
     claude()
-    const fetchImpl = vi.fn(async (url, init) => {
-      if (String(url).endsWith('/chat/completions')) {
-        expect(String(url)).toBe('https://example.com/anthropic/v1/chat/completions')
-        expect(init?.headers).toMatchObject({ authorization: 'Bearer fixture-claude-key' })
-        return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] })
-      }
+    const fetchImpl = vi.fn(async (url) => {
+      expect(String(url)).not.toContain('/chat/completions')
       return Response.json({ data: [{ id: 'fixture-claude-model' }] })
     }) as typeof fetch
     const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl })
     const preview = publicDiscoveredProviders(settings(), providers)[0]
     expect(preview).toMatchObject({ weworker_protocol: 'anthropic_messages',
-      openai_base_url: 'https://example.com/anthropic/v1', openai_model: 'fixture-claude-model' })
+      validation: { ok: true }, workshop_unavailable: false })
     expect(JSON.stringify(preview)).not.toContain('fixture-claude-key')
     const result = importDiscoveredProviders(settings(), providers, true)
     expect(result.updates.model_configurations![result.imported[0]]).toMatchObject({
       weworker_protocol: 'anthropic_messages', base_url: 'https://example.com/anthropic',
-      openai_base_url: 'https://example.com/anthropic/v1', openai_api_key: 'fixture-claude-key',
     })
-    const old = { ...providers[0].configuration, openai_base_url: '', openai_api_key: '' }
-    const refreshed = importDiscoveredProviders({ ...settings(), model_configurations: { old } }, providers, true)
-    expect(refreshed.updates.model_configurations!.old.openai_base_url).toBe('https://example.com/anthropic/v1')
+  })
+
+  it.each(['glm', 'deepseek', 'bank_coding'])('validates %s once through its primary Anthropic endpoint', async id => {
+    const provider = (await import('../provider-registry.js')).getProvider(id)
+    if (!provider?.weworker.baseUrl) return // Only configured presets have registered endpoints.
+    const fixtureModel = 'fixture-model'
+    write('.claude/settings.json', { env: {
+      ANTHROPIC_API_KEY: 'fixture-deepseek-key',
+      ANTHROPIC_BASE_URL: provider.weworker.baseUrl,
+      ANTHROPIC_MODEL: fixtureModel,
+    } })
+    const calls: string[] = []
+    const fetchImpl: typeof fetch = async (url) => {
+      calls.push(String(url))
+      return Response.json({ data: [{ id: fixtureModel }] })
+    }
+    const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl })
+    expect(calls).toEqual([`${provider.weworker.baseUrl.replace(/\/+$/, '')}/v1/models?limit=1`])
+    expect(publicDiscoveredProviders(settings(), providers)[0]).toMatchObject({
+      validation: { ok: true },
+      workshop_unavailable: false,
+    })
+    const result = importDiscoveredProviders(settings(), providers)
+    expect(result.updates.model_configurations![result.imported[0]]).toMatchObject({
+      base_url: provider.weworker.baseUrl, api_key: 'fixture-deepseek-key',
+    })
+    const rejected = await discoverLocalProviders({ home, env: {}, fetchImpl: async () => new Response('', { status: 401 }) })
+    expect(publicDiscoveredProviders(settings(), rejected.providers)[0]).toMatchObject({
+      imported: false, openai_base_url: '', validation: { ok: false, reason: 'auth' },
+    })
+    expect(importDiscoveredProviders(settings(), rejected.providers).imported).toEqual([])
+  })
+
+  it('allows importing a validated Anthropic custom source without requiring a separate OpenAI endpoint', async () => {
+    claude()
+    const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl: async () => Response.json({ data: [] }) })
+    expect(publicDiscoveredProviders(settings(), providers)[0]).toMatchObject({
+      validation: { ok: true }, workshop_unavailable: false,
+    })
+    expect(importDiscoveredProviders(settings(), providers).imported).toHaveLength(1)
   })
 
   it('keeps real failed Anthropic sources visible without fabricated OpenAI routes', async () => {
@@ -341,7 +373,7 @@ describe('discovered provider import', () => {
   it('fills an unconfigured setup, and keeps deleted entries dismissed until manual discovery', async () => {
     claude()
     const discovered = (await discover()).providers
-    const empty = { ...settings(), api_key: '' }
+    const empty = { ...settings(), api_key: '', onboarding_completed: true }
     const first = importDiscoveredProviders(empty, discovered)
     expect(first.updates.active_model_configuration).toBe(first.imported[0])
     expect(first.updates.onboarding_completed).toBe(true)
@@ -424,9 +456,10 @@ describe('connection grouping and legacy migration', () => {
     write('.workbuddy/models.json', { models: [...buddyModels(), ...buddyModels('fixture-other-key'), {
       id: 'responses-model', apiKey: 'fixture-shared-key', api: 'openai-responses', url: 'https://example.com/v1',
     }] })
-    const fetchImpl = vi.fn(async () => new Response('{}', { status: 200 }))
+    const fetchImpl = vi.fn(async () => Response.json({ data: [] }))
     const { providers } = await discoverLocalProviders({ home, env: {}, fetchImpl })
     expect(providers).toHaveLength(3)
+    // Each distinct connection validates only its primary protocol endpoint.
     expect(fetchImpl).toHaveBeenCalledTimes(3)
     expect(providers[0].configuration.custom_models).toEqual(['model-a', 'model-b'])
     expect(providers[0].legacySourceIds).toHaveLength(4)

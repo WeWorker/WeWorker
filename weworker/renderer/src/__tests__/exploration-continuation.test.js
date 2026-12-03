@@ -42,9 +42,13 @@ async function mount(t, draft = '', attachments = []) {
   const posts = []
   let runId = 'run_example'
   const record = () => ({ exploration_id: id, title: '示例网站', start_url: 'https://example.com', status: 'succeeded', last_run_id: runId })
-  const selection = { provider: '__independent__', model: 'example-model', thinking_effort: 'off' }
+  const selection = { provider: 'custom', model: 'example-model', thinking_effort: 'off' }
+  const { useSettingsStore } = await server.ssrLoadModule('/src/store/settings.js')
+  useSettingsStore.setState({ loaded: true, activeProvider: selection.provider, model: selection.model,
+    providers: { custom: { provider_id: 'custom', name: 'Example', model: selection.model, has_key: true, base_url: 'https://example.org' } } })
   globalThis.fetch = async (url, options = {}) => {
     const path = new URL(url).pathname.replace('/api/website-exploration', '')
+    if (path === '/settings/provider/models') return Response.json({ models: [selection.model], source: 'remote' })
     if (path === '/settings/exploration-model/resolve') return Response.json({ selection, selected_provider: selection.provider, effective_model: selection.model, thinking_effort: 'off' })
     if (path === '/settings/exploration-model/check') return Response.json({ ok: true })
     if (path.endsWith('/model')) return Response.json({ model_selection: selection })

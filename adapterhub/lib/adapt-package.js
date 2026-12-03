@@ -190,12 +190,14 @@ export function validateAdapterManifestV2(manifest, files = null) {
   }
 
   if (files) {
-    const roots = new Set(['manifest.json', ...runtimes])
+    const roots = new Set(['manifest.json', 'guidance.md', ...runtimes])
     for (const name of files.keys()) {
       if (name.split('/').some((part) => part === '__pycache__')) throw new Error(`Forbidden directory entry: ${name}`)
       const base = name.split('/').pop()
       if (V2_FORBIDDEN_FILES.has(base)) throw new Error(`Forbidden file: ${name}`)
       if (/\.generated\.(js|py|md|txt)$/.test(base)) throw new Error(`Forbidden generated file: ${name}`)
+      if (name === 'guidance.md') { validateAgentGuidance(files.get(name)); continue }
+      if (ADAPTER_ICON_FILES.includes(name)) { validateAdapterIcon(name, files.get(name)); continue }
       const [root, sub] = name.split('/')
       if (!roots.has(root)) throw new Error(`Unexpected package root entry: ${root}`)
       if (root !== 'manifest.json' && sub !== 'commands' && sub !== 'internal') {
@@ -204,6 +206,34 @@ export function validateAdapterManifestV2(manifest, files = null) {
     }
   }
   return manifest
+}
+
+const ADAPTER_ICON_FILES = Object.freeze(['icon.svg', 'icon.png'])
+
+function validateAgentGuidance(bytes) {
+  let guidance
+  try { guidance = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { throw new Error('Adapter guidance must be UTF-8 text.') }
+  if (bytes.length > 20_000 || !guidance.trim() || /^---\s*(?:\r?\n|$)/.test(guidance)
+    || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(guidance)) {
+    throw new Error('Adapter guidance must be non-empty Markdown without Skill frontmatter or control characters (20 KB max).')
+  }
+}
+
+function validateAdapterIcon(name, bytes) {
+  if (!ADAPTER_ICON_FILES.includes(name) || !bytes.length || bytes.length > 512 * 1024) {
+    throw new Error('Adapter icon must be icon.svg or icon.png (512 KiB max).')
+  }
+  if (name === 'icon.png') {
+    if (bytes.length < 24 || Buffer.from(bytes).subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+      throw new Error('Adapter icon.png must contain PNG data.')
+    }
+    return
+  }
+  const svg = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  if (!/^\s*(?:<\?xml[^>]*>\s*)?<svg\s/i.test(svg)
+    || /<\s*(?:script|foreignObject|iframe|object|embed)\b|<!|\bon\w+\s*=|\bhref\s*=|\burl\s*\(|@import/i.test(svg)) {
+    throw new Error('Adapter icon.svg must be a self-contained SVG image without active or external content.')
+  }
 }
 
 function unzipEntries(input) {

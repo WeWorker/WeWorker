@@ -6,7 +6,6 @@ import LocalModelDiscoveryDialog from '../common/LocalModelDiscoveryDialog.jsx'
 import SecretInput from './SecretInput.jsx'
 import { MODEL_SETTINGS_DESCRIPTION, MODEL_SETTINGS_DESCRIPTION_DANGER } from '../../config/model-settings-text.js'
 import { ScanSearch } from 'lucide-react'
-import AppDropdownInput from '../common/AppDropdownInput.jsx'
 import React, { useState, useEffect, useMemo, useRef, useId } from 'react'
 import { createPortal } from 'react-dom'
 import { ApiOutlined, AppstoreAddOutlined, CheckCircleFilled, CheckOutlined, CloseOutlined, CopyOutlined, DeleteOutlined, DisconnectOutlined, DownOutlined, EditOutlined, LinkOutlined, LoadingOutlined, SearchOutlined, UpOutlined } from '@ant-design/icons'
@@ -46,6 +45,7 @@ import { DEFAULT_WELCOME_FEATURED_SITE_LIMIT } from '../welcome/welcome-utils.js
 import weworkerLogo from '../../../../asset/logo.png'
 import './settings-theme.css'
 import './settings-secret-input.css'
+import ModelAccountPanel from './ModelAccountPanel.jsx'
 import { API, backendFetch } from '../../api/http.js'
 import { fetchProviderModels } from '../../api/provider-models.js'
 import { getAnthropicUrlHint, getOpenAiUrlHint } from '../../utils/provider-url.js'
@@ -499,7 +499,6 @@ function BrowserTab() {
 
 const MODEL_PROBE_TARGETS = [
   ['weworker', 'WeWorker 对话接口超时（秒）'],
-  ['webwright', 'Adapter 工坊探索接口超时（秒）'],
 ]
 
 function readProbeTimeout(target) {
@@ -1704,28 +1703,12 @@ function ModelTab() {
   const reportContextLimitError = () => {
     const { notices } = useNotificationsStore.getState()
     if (notices.some((notice) => notice.id === contextLimitNoticeId.current)) return
-    contextLimitNoticeId.current = showNotification('上下文窗口请输入 1K 到 100M 之间的数值，单位只能是 K 或 M，例如 200K、1M', { type: 'error' })
+    contextLimitNoticeId.current = showNotification('请从下拉菜单选择上下文窗口，最高 960K', { type: 'error' })
   }
 
   const clearContextLimitError = () => {
     useNotificationsStore.getState().dismiss(contextLimitNoticeId.current)
     contextLimitNoticeId.current = null
-  }
-
-  const changeContextLimit = (pid, value) => {
-    setFormField(pid, 'context_limit', value)
-    if (parseContextLimitInput(value) !== null) clearContextLimitError()
-    else if (/[^\d.,\sKM]/iu.test(value)) reportContextLimitError()
-  }
-
-  const finishContextLimit = (pid, value) => {
-    const parsed = parseContextLimitInput(value)
-    if (parsed === null) {
-      reportContextLimitError()
-      return
-    }
-    clearContextLimitError()
-    setFormField(pid, 'context_limit', formatContextLimitInput(parsed))
   }
 
   const singleProvider = PROVIDERS.length === 1
@@ -1833,10 +1816,14 @@ function ModelTab() {
     return {
       provider: pid,
       api_key: f.api_key,
-      openai_api_key: f.openai_api_key,
       model: f.model,
-      openai_model: f.openai_model,
-      ...(providerType(pid) === 'custom' ? { base_url: f.base_url, base_url_is_full: f.base_url_is_full, weworker_protocol: f.weworker_protocol, openai_base_url: f.openai_base_url, openai_base_url_is_full: f.openai_base_url_is_full, auth_type: f.auth_type } : {}),
+      ...(providerType(pid) !== 'custom' || f.weworker_protocol === 'anthropic_messages' ? {
+        openai_api_key: f.openai_api_key, openai_model: f.openai_model,
+      } : {}),
+      ...(providerType(pid) === 'custom' ? {
+        base_url: f.base_url, base_url_is_full: f.base_url_is_full, weworker_protocol: f.weworker_protocol, auth_type: f.auth_type,
+        ...(f.weworker_protocol === 'anthropic_messages' ? { openai_base_url: f.openai_base_url, openai_base_url_is_full: f.openai_base_url_is_full } : {}),
+      } : {}),
     }
   }
 
@@ -1879,6 +1866,14 @@ function ModelTab() {
   }
 
   const handleAddProvider = async (pid) => {
+    const existingAccount = providerDefinition(pid)?.desktopAccount
+      && visibleProviders.find(provider => provider.providerId === pid)
+    if (existingAccount) {
+      setAddPickerOpen(false)
+      setProviderSearch('')
+      setSelectedProvider(existingAccount.id)
+      return
+    }
     if (isBuiltinProvider(pid) || providerDefinition(pid)?.allowMultiple === false) {
       setAddPickerOpen(false)
       setProviderSearch('')
@@ -1899,9 +1894,11 @@ function ModelTab() {
   }
 
   useEffect(() => {
-    if (!selectedProvider || isBuiltinProvider(selectedProvider)) return
+    if (!selectedProvider || isBuiltinProvider(selectedProvider) || providerDefinition(selectedProvider)?.desktopAccount) return
     void loadModels(selectedProvider)
-    if (providerType(selectedProvider) === 'custom') void loadModels(selectedProvider, false, 'webwright')
+    if (providerType(selectedProvider) === 'custom' && getForm(selectedProvider).weworker_protocol === 'anthropic_messages') {
+      void loadModels(selectedProvider, false, 'webwright')
+    }
   }, [selectedProvider])
 
   const handleSave = async (pid) => {
@@ -1922,29 +1919,26 @@ function ModelTab() {
     clearContextLimitError()
     const updates = isBuiltinProvider(pid) ? { name, context_limit: contextLimit } : { name, model: f.model, custom_models: f.custom_models, context_limit: contextLimit }
     if (f.api_key) updates.api_key = f.api_key
-    if (f.openai_api_key) updates.openai_api_key = f.openai_api_key
-    if (providerType(pid) === 'custom') {
+    const custom = providerType(pid) === 'custom'
+    if (f.openai_api_key && (!custom || f.weworker_protocol === 'anthropic_messages')) updates.openai_api_key = f.openai_api_key
+    if (custom) {
       updates.base_url = f.base_url
       updates.base_url_is_full = f.base_url_is_full
       updates.weworker_protocol = f.weworker_protocol
-      updates.openai_base_url = f.openai_base_url
-      updates.openai_base_url_is_full = f.openai_base_url_is_full
       updates.auth_type = f.auth_type
       updates.models_url = f.models_url
       updates.models_url_is_full = f.models_url_is_full
       updates.models_auth_type = f.models_auth_type
-      updates.openai_models_url = f.openai_models_url
-      updates.openai_models_url_is_full = f.openai_models_url_is_full
-      if (f.openai_model) updates.openai_model = f.openai_model
+      if (f.weworker_protocol === 'anthropic_messages') {
+        updates.openai_base_url = f.openai_base_url
+        updates.openai_base_url_is_full = f.openai_base_url_is_full
+        updates.openai_models_url = f.openai_models_url
+        updates.openai_models_url_is_full = f.openai_models_url_is_full
+        if (f.openai_model) updates.openai_model = f.openai_model
+      }
     }
     try {
-      const noticeId = showNotification('正在检查模型连通性…', { type: 'loading', duration: 0 })
-      const checks = await handleTest(pid, { forSave: true }).catch(() => null)
-      useNotificationsStore.getState().dismiss(noticeId)
-      if (!checks || checks.some(check => check.ok !== true)) {
-        const confirmed = await showConfirm('有接口未通过或未完成连通性检查，切换后相关功能可能无法使用。是否仍要保存并切换到此模型？', '连通性检查未通过')
-        if (!confirmed) return
-      }
+      if (!await confirmModelSave(pid)) return
       await withModelSettingsNotice(() => saveProvider(pid, updates, { activate: true }), {
         pending: '正在保存模型…', success: '配置已保存并激活', failure: '保存失败',
       })
@@ -1997,8 +1991,12 @@ function ModelTab() {
     }
   }
 
-  const renderProbeChecklist = (pid) => {
-    const checks = probeChecks[pid]
+  const probeCheckKey = (pid, model = providers[pid]?.model) => providerDefinition(pid)?.desktopAccount
+    ? JSON.stringify([pid, model || ''])
+    : pid
+
+  const renderProbeChecklist = (pid, model) => {
+    const checks = probeChecks[probeCheckKey(pid, model)]
     if (!checks?.length) return null
     const expanded = probeExpanded[pid] === true
     const logsVisible = probeLogsVisible[pid] === true
@@ -2075,7 +2073,16 @@ function ModelTab() {
     )
   }
 
-  const handleTest = async (pid, { forSave = false } = {}) => {
+  const confirmModelSave = async (pid, draft = {}) => {
+    const noticeId = showNotification('正在检查模型连通性…', { type: 'loading', duration: 0 })
+    const checks = await handleTest(pid, { ...draft, forSave: true }).catch(() => null)
+    useNotificationsStore.getState().dismiss(noticeId)
+    if (checks && checks.every(check => check.ok === true)) return true
+    return showConfirm('有接口未通过或未完成连通性检查，切换后相关功能可能无法使用。是否仍要保存并切换到此模型？', '连通性检查未通过')
+  }
+
+  const handleTest = async (pid, { forSave = false, ...draft } = {}) => {
+    const checkKey = probeCheckKey(pid, draft.model ?? getForm(pid).model)
     if (!forSave && (saving === pid || testingProviders.current.has(pid))) return
     testingProviders.current.add(pid)
     const requestId = (probeRequestIds.current[pid] || 0) + 1
@@ -2085,12 +2092,12 @@ function ModelTab() {
     setProbeExpanded((current) => ({ ...current, [pid]: true }))
     try {
       const provider = providerDefinition(pid)
-      const requestBody = providerRequestBody(pid)
+      const requestBody = { ...providerRequestBody(pid), ...draft }
       const updateCheck = (target, update) => {
         if (probeRequestIds.current[pid] !== requestId) return
         setProbeChecks(current => ({
           ...current,
-          [pid]: (current[pid] || []).map(check => check.target === target ? update(check) : check),
+          [checkKey]: (current[checkKey] || []).map(check => check.target === target ? update(check) : check),
         }))
       }
       const probe = async ({ target, timing }) => {
@@ -2122,17 +2129,17 @@ function ModelTab() {
           }
         }
       }
-      const targets = buildProviderProbeTargets(providerType(pid), getForm(pid).openai_base_url)
+      const form = getForm(pid)
+      const protocol = provider?.desktopAccount ? provider.weworker.protocol : form.weworker_protocol
+      const targets = buildProviderProbeTargets(providerType(pid), form.openai_base_url, form.weworker_protocol)
       const checks = targets.map((target) => ({
         target,
-        label: target === 'weworker'
-          ? `WeWorker 对话接口（${getForm(pid).weworker_protocol === 'openai_responses' ? 'OpenAI Responses API' : getForm(pid).weworker_protocol === 'openai_chat_completions' ? 'OpenAI Chat Completions' : 'Anthropic Messages'}）`
-          : 'Adapter工坊·探索接口（OpenAI）',
+        label: `WeWorker 模型接口（${protocol === 'openai_responses' ? 'OpenAI Responses API' : protocol === 'openai_chat_completions' ? 'OpenAI Chat Completions' : 'Anthropic Messages'}）`,
         status: 'running',
         message: '',
         timing: { timeout: readProbeTimeout(target), started: performance.now(), retryCount: 0 },
       }))
-      setProbeChecks((current) => ({ ...current, [pid]: checks }))
+      setProbeChecks((current) => ({ ...current, [checkKey]: checks }))
       const results = await Promise.all(checks.map(async check => {
         const result = await probe(check)
         const finished = performance.now()
@@ -2148,18 +2155,6 @@ function ModelTab() {
         }))
         return result
       }))
-      if (probeRequestIds.current[pid] !== requestId) return
-      if (providerType(pid) === 'custom' && !targets.includes('webwright')) {
-        results.push({
-          ok: null,
-          protocol: 'openai_chat_completions',
-          message: '未配置，仅影响Adapter工坊的网站探索',
-        })
-        setProbeChecks((current) => ({
-          ...current,
-          [pid]: [...(current[pid] || []), { target: 'webwright', label: 'Adapter工坊·探索接口（OpenAI）', status: 'skipped', message: '未配置地址，跳过检查' }],
-        }))
-      }
       if (probeRequestIds.current[pid] !== requestId) return
       setProbeResults((current) => ({ ...current, [pid]: buildProbeResultRows(results) }))
       return results
@@ -2220,7 +2215,7 @@ function ModelTab() {
               const stored = providers[provider.id] ?? {}
               const isSelected = selectedProvider === provider.id
               const isActive = activeProvider === provider.id
-              const checks = probeChecks[provider.id] || []
+              const checks = probeChecks[probeCheckKey(provider.id, stored.model)] || []
               const connectivityPassed = checks.length > 0 && checks.every((check) => check.status === 'success')
               const connectivityFailed = checks.some((check) => check.status === 'failure')
               const providerColor = templateId === 'custom' ? 'var(--provider-custom)' : provider.color
@@ -2308,6 +2303,14 @@ function ModelTab() {
         {visibleProviders.filter((provider) => provider.id === selectedProvider).map((p) => {
           const isActive = singleProvider || activeProvider === p.id
           const stored = providers[p.id] ?? {}
+          if (p.desktopAccount) return <ModelAccountPanel key={p.id} stored={stored} active={isActive}
+            testing={Boolean(testing[p.id])} renderChecklist={model => renderProbeChecklist(p.id, model)}
+            onTest={draft => handleTest(p.id, draft)}
+            onSave={async updates => {
+              if (!await confirmModelSave(p.id, updates)) return false
+              await saveProvider(p.id, updates, { activate: true })
+              return true
+            }} />
           const f = getForm(p.id)
           const templateId = p.providerId || p.id
           const catalog = catalogs[catalogKey(p.id)]
@@ -2377,16 +2380,14 @@ function ModelTab() {
             </div>
           )
           const contextLimitField = (
-            <Field label="上下文窗口" hint="用于上下文占用和自动压缩，单位支持 K 或 M">
-              <AppDropdownInput
-                className="settings-input"
-                ariaLabel="上下文窗口" options={CONTEXT_LIMIT_PRESETS.map(value => ({ value, label: value }))}
+            <Field label="上下文窗口" hint="用于上下文占用和自动压缩，最高 960K">
+              <AppDropdownSelect
+                ariaLabel="上下文窗口"
+                options={CONTEXT_LIMIT_PRESETS.map(value => ({ value, label: value }))}
                 value={f.context_limit}
-                onChange={(e) => changeContextLimit(p.id, e.target.value)}
-                onBlur={(e) => finishContextLimit(p.id, e.target.value)}
-                aria-invalid={parseContextLimitInput(f.context_limit) === null}
-                placeholder="例如 200K 或 1M"
-                inputMode="text"
+                fallbackOption={{ value: f.context_limit, label: f.context_limit }}
+                matchAnchorWidth
+                onChange={(value) => { setFormField(p.id, 'context_limit', value); clearContextLimitError() }}
               />
             </Field>
           )
@@ -2585,64 +2586,6 @@ function ModelTab() {
                       {contextLimitField}
                       </div>
                     </section>
-                  )}
-
-                  {templateId === 'custom' && (
-                    <>
-                      {(() => {
-                        const advancedExpanded = advancedProviders[p.id] ?? false
-                        return (
-                          <div className="settings-field">
-                            <button
-                              type="button"
-                              className="settings-btn settings-btn-secondary"
-                              onClick={() => setAdvancedProviders((current) => ({ ...current, [p.id]: !advancedExpanded }))}
-                              aria-expanded={advancedExpanded}
-                            >
-                              <span>{advancedExpanded ? '收起高级配置' : '高级配置'}</span>
-                              <span className="settings-advanced-toggle__icon" aria-hidden="true">
-                                {advancedExpanded ? <UpOutlined /> : <DownOutlined />}
-                              </span>
-                            </button>
-                            {advancedExpanded && (
-                              <section className="settings-interface-section settings-interface-section--advanced" aria-label="Adapter工坊·探索接口（OpenAI）">
-                                <div className="settings-interface-section__title">Adapter工坊·探索接口（OpenAI）</div>
-                                <div className="model-settings-grid">
-                                <Field label="接口地址" hint={getOpenAiUrlHint(f.openai_base_url_is_full)}>
-                                  <label className="settings-url-mode">
-                                    <AppSwitch checked={f.openai_base_url_is_full} onChange={(e) => setFormField(p.id, 'openai_base_url_is_full', e.target.checked)} />
-                                    使用完整 URL
-                                  </label>
-                                  <input aria-label="OpenAI 接口地址" className="settings-input" value={f.openai_base_url} onChange={(e) => setFormField(p.id, 'openai_base_url', e.target.value)} onBlur={() => { if (f.openai_base_url) void loadModels(p.id, false, 'webwright') }} placeholder={f.openai_base_url_is_full ? 'https://gateway.example/custom/completions' : 'https://gateway.example/openai/v1'} />
-                                </Field>
-                                <Field label="API Key" hint={(stored.has_openai_key || stored.openai_has_key) ? '已设置（留空保持不变）' : '未设置'}>
-                                  <SecretInput value={f.openai_api_key} provider={p.id} target="webwright" hasSavedKey={stored.has_openai_key || stored.openai_has_key} onChange={(e) => setFormField(p.id, 'openai_api_key', e.target.value)} onBlur={() => { if (f.openai_api_key) void loadModels(p.id, false, 'webwright') }} placeholder={(stored.has_openai_key || stored.openai_has_key) ? '••••••••••••' : 'sk-...'} ariaLabel="网站探索agent API Key" />
-                                </Field>
-                                <Field label="模型" hint={openAiCatalogStatus.hint} hintError={openAiCatalogStatus.failed || Boolean(openAiCatalogStatus.detail)} errorDetail={openAiCatalogStatus.detail}>
-                                  <div className="settings-model-input-row">
-                                    <AppDropdownSelect
-                                      value={f.openai_model}
-                                      options={openAiModelOptions}
-                                      disabled={hasFixedModel(templateId)}
-                                      onChange={(value) => setFormField(p.id, 'openai_model', value)}
-                                      ariaLabel="Adapter工坊探索模型"
-                                      minMenuWidth={280}
-                                      matchAnchorWidth
-                                      className="settings-model-dropdown"
-                                    />
-                                    <button data-app-button="action" type="button" onClick={() => loadModels(p.id, true, 'webwright')} disabled={hasFixedModel(templateId) || loadingOpenAiModels || Boolean(openAiCatalogIssue)} className="settings-btn settings-btn-secondary">
-                                      {loadingOpenAiModels ? '获取中…' : '刷新模型'}
-                                    </button>
-                                  </div>
-                                </Field>
-                                {catalogAddressFields(true)}
-                                </div>
-                              </section>
-                            )}
-                          </div>
-                        )
-                      })()}
-                    </>
                   )}
 
                   {renderProbeChecklist(p.id)}

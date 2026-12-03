@@ -294,4 +294,12 @@ describe('provider model selection', () => {
     assert.deepEqual(stored, original)
     assert.equal(buildSettingsProviderLists(providerList, {}).visible[0].name, '内置模型')
   })
+
+  it('probes only the unified primary interface regardless of protocol or legacy OpenAI address', () => {
+    assert.deepEqual(buildProviderProbeTargets('glm', '', 'anthropic_messages'), ['weworker'])
+    assert.deepEqual(buildProviderProbeTargets('custom', '', 'anthropic_messages'), ['weworker'])
+    assert.deepEqual(buildProviderProbeTargets('custom', 'https://example.org/v1', 'anthropic_messages'), ['weworker'])
+    assert.deepEqual(buildProviderProbeTargets('custom', '', 'openai_chat_completions'), ['weworker'])
+    assert.deepEqual(buildProviderProbeTargets('custom', '', 'openai_responses'), ['weworker'])
+  })
 })

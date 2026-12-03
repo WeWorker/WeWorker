@@ -5,6 +5,7 @@ import os from 'os'
 import { fileURLToPath } from 'url'
 import { randomBytes, randomUUID } from 'crypto'
 import { stopManagedServices } from './managed-shutdown.js'
+import { startModelAccountService } from './model-account.js'
 import { acquireDesktopInstance } from './single-instance.js'
 import { selectServicePorts } from './service-ports.js'
 import {
@@ -221,6 +222,7 @@ const updateManager = new UpdateManager({
   beforeInstall: async () => {
     isInstallingUpdate = true
     background.allowQuitWithoutPrompt('update install')
+    modelAccountService?.close()
     await stopManagedServices({ stopExploration: () => webwrightManager.stop(), stopBackend: () => pythonManager.stop(), stopBrowser: stopBridgeAndBrowser })
   },
 })
@@ -507,6 +509,7 @@ async function createWindow({ show = true } = {}) {
   }
 }
 
+let modelAccountService
 const startup = app.whenReady().then(async () => {
   try {
     if (!await instanceLock) {
@@ -540,6 +543,15 @@ const startup = app.whenReady().then(async () => {
       return true
     },
   })
+  try {
+    modelAccountService = await startModelAccountService({
+      isTrusted: event => mainWindow && !mainWindow.isDestroyed()
+        && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame,
+    })
+    pythonManager.modelAccountEnv = modelAccountService?.backendEnv
+  } catch {
+    log('[main] model account service unavailable')
+  }
   registerLocalFileProtocol()
 
   // Webwright health checks must not delay the main window. Its status remains
@@ -596,6 +608,7 @@ app.on('before-quit', async (event) => {
   log('[main] before-quit — stopping subprocesses')
   try {
     if (takeoverRequested) await Promise.resolve(startup).catch(() => {})
+    modelAccountService?.close()
     await stopManagedServices({ stopExploration: () => webwrightManager.stop(), stopBackend: () => pythonManager.stop(), stopBrowser: stopBridgeAndBrowser })
   } catch (err) {
     log(`[main] cleanup error: ${err?.message || err}`)

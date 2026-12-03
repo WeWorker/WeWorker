@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { Settings } from './config.js'
 import { getProvider, PROVIDERS } from './provider-registry.js'
-import { configuredModel, explorationResetPatch } from './provider-config.js'
+import { configuredModel, desktopAccountKey, explorationResetPatch, hasDesktopAccountBinding } from './provider-config.js'
 import { buildProviderVisibility, isFixedProvider } from './provider-visibility.js'
-import { isBuiltinProvider } from './builtin-provider.js'
-import { DEFAULT_CONTEXT_LIMIT, parseContextLimit } from './context-window.js'
+import { isBuiltinProvider, publicBuiltinProviders } from './builtin-provider.js'
+import { DEFAULT_CONTEXT_LIMIT, MODEL_CONTEXT_LIMIT_ERROR, normalizeModelContextLimit, parseModelContextLimit } from './context-window.js'
 import { isAnthropicAuthType, type AnthropicAuthType } from './anthropic-auth.js'
-import { isLlmProtocol, normalizeLlmUrlInput } from './llm-egress.js'
+import { isLlmProtocol, isOpenAiProtocol, normalizeLlmUrlInput } from './llm-egress.js'
 import { modelCatalogConfigPatch, type ModelCatalogConfig } from './model-catalog-config.js'
+import { workshopSettingsEdited, type WorkshopPatch } from './adapter-workshop-config.js'
 
 export interface ModelConfiguration extends ModelCatalogConfig {
   name?: string
@@ -21,6 +22,7 @@ export interface ModelConfiguration extends ModelCatalogConfig {
   base_url_is_full?: boolean
   openai_base_url: string
   openai_base_url_is_full?: boolean
+  workshop_auto_configured?: boolean
   openai_api_key?: string
   openai_model?: string
   custom_models?: string[]
@@ -103,6 +105,10 @@ export function renameModelConfiguration(settings: Settings, id: string, value: 
 export function createModelConfiguration(settings: Settings, providerId: string) {
   const provider = getProvider(providerId)
   if (!provider || provider.builtin || provider.allowMultiple === false) throw new Error('请选择预置或自定义供应商')
+  if (provider.desktopAccount && settings.model_configurations) {
+    const existing = Object.entries(settings.model_configurations).find(([, value]) => value.provider_id === providerId)
+    if (existing) return { id: existing[0], updates: { model_configurations: settings.model_configurations } }
+  }
   const id = `model-${randomUUID()}`
   const nameUpdates = modelConfigurationNameUpdates(settings)
   const names = new Set(Object.values(buildModelConfigurationNames(settings)))
@@ -139,13 +145,14 @@ export function createModelConfiguration(settings: Settings, providerId: string)
   return { id, updates: { ...nameUpdates, model_configurations: { ...nameUpdates.model_configurations, [id]: configuration } } }
 }
 
-export function getModelConfiguration(settings: Settings, id: string | undefined): ModelConfiguration | undefined {
+// Normalize model/endpoint metadata without binding a desktop account credential.
+function storedModelConfiguration(settings: Settings, id: string | undefined): ModelConfiguration | undefined {
   const configuration = id && Object.hasOwn(settings.model_configurations || {}, id)
     ? settings.model_configurations?.[id]
     : undefined
   const provider = configuration && getProvider(configuration.provider_id)
   if (!configuration || !provider) return undefined
-  return { ...configuration, model: configuredModel(provider.id, configuration.model),
+  return { ...configuration, model: configuredModel(provider.id, configuration.model), context_limit: normalizeModelContextLimit(configuration.context_limit),
     ...(provider.fixedModel ? { openai_model: provider.defaultModel } : {}),
     ...(provider.id === 'custom' ? { weworker_protocol: configuration.weworker_protocol === 'openai_responses' ? 'openai_responses' : configuration.weworker_protocol === 'openai_chat_completions' ? 'openai_chat_completions' : 'anthropic_messages' } : {
       base_url: provider.weworker.baseUrl, openai_base_url: provider.webwright.baseUrl,
@@ -155,19 +162,32 @@ export function getModelConfiguration(settings: Settings, id: string | undefined
   }
 }
 
+export function getModelConfiguration(settings: Settings, id: string | undefined): ModelConfiguration | undefined {
+  const config = storedModelConfiguration(settings, id)
+  if (!config || !getProvider(config.provider_id)?.desktopAccount) return config
+  return { ...config, api_key: desktopAccountKey(config.api_key),
+    openai_api_key: desktopAccountKey(config.openai_api_key || config.api_key) }
+}
+
+export function legacyProviderKey(settings: Settings, id: string): string {
+  switch (id) {
+    case 'anthropic': return settings.api_key_anthropic || ''
+    case 'glm': return settings.api_key_glm || ''
+    case 'deepseek': return settings.api_key_deepseek || ''
+    case 'bank_coding': return settings.api_key_bank_coding || ''
+    case 'custom': return settings.api_key_custom || ''
+    default: return ''
+  }
+}
+
 // Only user-managed credentials may be revealed. Deployment-owned built-in
 // keys must never pass through the settings UI, including stale saved entries.
 export function savedModelConfigurationKey(settings: Settings, id: string, target: 'weworker' | 'webwright'): string {
   const configuration = getModelConfiguration(settings, id)
   const provider = getProvider(configuration?.provider_id || id)
-  if (!provider || isBuiltinProvider(provider.id)) throw new Error('该模型配置不支持查看 API Key')
+  if (!provider || provider.desktopAccount || isBuiltinProvider(provider.id)) throw new Error('该模型配置不支持查看 API Key')
   if (configuration) return target === 'webwright' ? configuration.openai_api_key || configuration.api_key : configuration.api_key
-  const keys: Record<string, string | undefined> = {
-    anthropic: settings.api_key_anthropic, glm: settings.api_key_glm,
-    deepseek: settings.api_key_deepseek, bank_coding: settings.api_key_bank_coding,
-    custom: settings.api_key_custom,
-  }
-  const key = Object.hasOwn(keys, id) ? keys[id] || '' : ''
+  const key = legacyProviderKey(settings, id)
   return target === 'webwright' && id === 'custom' ? settings.openai_api_key_custom || key : key
 }
 
@@ -217,7 +237,7 @@ export function activateModelConfiguration(settings: Settings, id: string): Part
   }
 }
 
-export function updateModelConfiguration(settings: Settings, id: string, input: Record<string, unknown>): Partial<Settings> {
+export function updateModelConfiguration(settings: Settings, id: string, input: Record<string, unknown>, automatic: WorkshopPatch = {}): Partial<Settings> {
   const current = getModelConfiguration(settings, id)
   if (!current) throw new Error('模型配置不存在')
   const next = { ...current }
@@ -256,8 +276,8 @@ export function updateModelConfiguration(settings: Settings, id: string, input: 
     }
   }
   if (input.context_limit !== undefined) {
-    const limit = parseContextLimit(input.context_limit)
-    if (limit === null) throw new Error('上下文窗口请输入 1K 到 100M 之间的数值，并使用 K 或 M 单位')
+    const limit = parseModelContextLimit(input.context_limit)
+    if (limit === null) throw new Error(MODEL_CONTEXT_LIMIT_ERROR)
     next.context_limit = limit
   }
   if (current.provider_id === 'custom' && input.base_url_is_full !== undefined && input.base_url === undefined && next.base_url) {
@@ -274,6 +294,10 @@ export function updateModelConfiguration(settings: Settings, id: string, input: 
     if (!isLlmProtocol(input.weworker_protocol)) throw new Error('WeWorker 对话协议无效')
     next.weworker_protocol = input.weworker_protocol
   }
+  if (current.provider_id === 'custom') {
+    if (workshopSettingsEdited(current, next)) next.workshop_auto_configured = false
+    Object.assign(next, automatic)
+  }
   const nameUpdates = modelConfigurationNameUpdates(settings)
   const model_configurations = { ...nameUpdates.model_configurations, [id]: { ...next, name: next.name || nameUpdates.model_configurations?.[id]?.name } }
   return {
@@ -286,10 +310,50 @@ export function updateModelConfiguration(settings: Settings, id: string, input: 
 }
 
 export function publicModelConfigurations(settings: Settings) {
-  return Object.fromEntries(Object.entries(settings.model_configurations || {}).filter(([, configuration]) =>
-    configuration && getProvider(configuration.provider_id),
-  ).map(([id]) => {
-    const { api_key, openai_api_key, ...publicFields } = getModelConfiguration(settings, id)!
-    return [id, { ...publicFields, has_key: Boolean(api_key), has_openai_key: Boolean(openai_api_key ?? api_key), added: true, visible: true }]
+  return Object.fromEntries(Object.keys(settings.model_configurations || {}).flatMap(id => {
+    const config = storedModelConfiguration(settings, id)
+    if (!config) return []
+    const { api_key, openai_api_key, ...publicFields } = config
+    const desktop = getProvider(config.provider_id)?.desktopAccount
+    const hasKey = desktop ? hasDesktopAccountBinding : Boolean
+    return [[id, { ...publicFields, has_key: hasKey(api_key),
+      has_openai_key: hasKey(desktop ? openai_api_key || api_key : openai_api_key ?? api_key), added: true, visible: true }] as const]
   }))
+}
+
+// Shared, credential-free response metadata for settings and the Workshop picker.
+export type PublicProviderSettings = Partial<Omit<ModelConfiguration, 'api_key' | 'openai_api_key'>> & {
+  has_key: boolean
+  visible?: boolean
+  readonly?: boolean
+}
+export function publicProviderSettings(s: Settings): Record<string, PublicProviderSettings> {
+  const visible = buildProviderVisibility(s)
+  const names = buildModelConfigurationNames(s)
+  const preset = (id: string, key: string | undefined, model: string | undefined, context_limit: number | undefined) => ({
+    has_key: Boolean(key), model: configuredModel(id, model || ''), context_limit,
+    added: s.added_providers?.includes(id), visible: visible(id),
+  })
+  return Object.fromEntries(Object.entries({
+    ...publicBuiltinProviders(PROVIDERS, process.env, s.builtin_context_limits),
+    ...Object.fromEntries(PROVIDERS.filter(p => ['openai', 'qwen'].includes(p.id)).map(p => [p.id, {
+      has_key: false, model: p.defaultModel, context_limit: DEFAULT_CONTEXT_LIMIT, visible: true,
+    }])),
+    anthropic: preset('anthropic', s.api_key_anthropic, s.model_anthropic, s.context_limit_anthropic),
+    bank_coding: preset('bank_coding', s.api_key_bank_coding, s.model_bank_coding, s.context_limit_bank_coding || DEFAULT_CONTEXT_LIMIT),
+    glm: preset('glm', s.api_key_glm, s.model_glm, s.context_limit_glm),
+    deepseek: preset('deepseek', s.api_key_deepseek, s.model_deepseek, s.context_limit_deepseek),
+    custom: {
+      ...preset('custom', s.api_key_custom, s.model_custom, s.context_limit_custom),
+      models_url_is_full: s.models_url_is_full_custom ?? Boolean(s.models_url_custom),
+      openai_models_url_is_full: s.openai_models_url_is_full_custom ?? Boolean(s.openai_models_url_custom),
+      models_url: s.models_url_custom || '', models_auth_type: s.models_auth_type_custom || 'inherit',
+      openai_models_url: s.openai_models_url_custom || '', openai_has_key: Boolean(s.openai_api_key_custom || s.api_key_custom),
+      openai_model: s.openai_model_custom || s.model_custom, base_url: s.base_url_custom, base_url_is_full: s.base_url_is_full_custom === true,
+      weworker_protocol: s.weworker_protocol_custom || 'anthropic_messages', openai_base_url: s.openai_base_url_custom,
+      openai_base_url_is_full: s.openai_base_url_is_full_custom === true, auth_type: s.custom_auth_type,
+    },
+    ...publicModelConfigurations(s),
+  }).filter(([id]) => getProvider(id) || getProvider(s.model_configurations?.[id]?.provider_id || ''))
+    .map(([id, configuration]) => [id, { ...configuration, name: names[id] }]))
 }

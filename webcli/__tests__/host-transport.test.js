@@ -106,7 +106,8 @@ describe('explicit browser host transport', () => {
       ['manifest.json', JSON.stringify(manifest)],
       ['extension/commands/read.js', `__webcliRegisterCommand('read', args => {
         setTimeout(() => window.__webmcpWecliRuntime.fetchJson('https://example.com/late'), 50);
-        return window.__webmcpWecliRuntime.fetchJson('https://example.com/api?limit=' + args.limit);
+        const endpoint = new URL('/api?limit=' + args.limit, window.location.origin);
+        return window.__webmcpWecliRuntime.fetchJson(endpoint.href);
       });`],
       ['extension/commands/write.js', `__webcliRegisterCommand('write', () => ({written: true}));`],
       ['extension/commands/page.js', `__webcliRegisterCommand('page', args => ({title:document.title,limit:args.limit}));`],

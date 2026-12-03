@@ -4,6 +4,8 @@
 
 静态验证与历史证据使用 `adapter verify`；legacy/Toolkit 用 `--runtime` 明确选择，固定 Git 子包用 `adapter source` 审阅后显式安装。普通验证不执行工具、不产生真实写，完整契约见 [U01 验证与诊断](../docs/opencli_u01_verification.md)。
 
+上传前加密检测、解密复查及 PowerShell URL 参数传递见 [上传准备说明](../docs/upload-preparation.md)。
+
 日期／选项与目录／chooser 上传见 [B02 契约与证据](../docs/opencli_b02_controls.md)。
 
 声明式写控件、frame 表单、有限写序列和实际结果回查见 [W01–W04 写工作流](../docs/opencli_write_workflows.md)。
@@ -240,6 +242,15 @@ Skill 发布只包含 `skills/webcli/SKILL.md`。Extension、运行时和 Adapte
 | `WEBCLI_METRICS_USER` | 可选，团队账号；不设则只带匿名 clientId |
 
 服务端部署见 [`../metrics-server/README.md`](../metrics-server/README.md)。
+
+### 修复管线（工作台机器）
+
+| 变量 | 说明 |
+|---|---|
+| `METRICS_STATS_ENDPOINT` | metrics-server 查询地址（errdetail 拉取） |
+| `METRICS_STATS_TOKEN` | errdetail 查询 Bearer token（与客户端上报的 `WEBCLI_METRICS_TOKEN` 是不同凭据） |
+| `WEBCLI_REPAIR_LLM_CMD` | 修复循环 LLM 命令（stdin JSON 上下文；stdout 末行（或首个平衡 JSON 块）必须是提案 JSON 对象）；聊天 agent 场景可不配 |
+| `WEBCLI_REPAIR_EXPERIENCE_UPLOAD` | 经验库 hub 同步开关；`off` 同时关闭经验上报与回源注入（隐私优先：既不共享本机经验，也不拉取团队经验） |
 
 ## 相关文档
 
