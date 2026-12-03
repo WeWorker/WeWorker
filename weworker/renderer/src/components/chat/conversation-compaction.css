@@ -38,23 +38,31 @@
 @supports (background-clip: text) or (-webkit-background-clip: text) {
   .conversation-compaction-status__shimmer {
     background-image: linear-gradient(105deg,
-      var(--text-secondary) 38%,
-      color-mix(in srgb, var(--text-secondary) 25%, white) 50%,
-      var(--text-secondary) 62%);
-    background-size: 240% 100%;
+      var(--text-secondary) 42%,
+      color-mix(in srgb, var(--text-secondary), white var(--compaction-highlight-strength, 75%)) 50%,
+      var(--text-secondary) 58%);
+    background-size: 260% 100%;
     background-clip: text;
     -webkit-background-clip: text;
     color: transparent;
-    animation: conversation-compaction-shimmer 1.5s ease-in-out infinite alternate;
+    animation: conversation-compaction-shimmer 2s linear infinite;
   }
 }
 
+/* The highlight clears both edges before the loop resets. */
 @keyframes conversation-compaction-shimmer {
   from { background-position: 100% 0; }
   to { background-position: 0% 0; }
 }
 
-@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+@media (prefers-reduced-motion: reduce) {
+  .conversation-compaction-status__shimmer {
+    --compaction-highlight-strength: 45%;
+    animation-duration: 3s;
+  }
+}
+
+@media (forced-colors: active) {
   .conversation-compaction-status__shimmer {
     animation: none;
     background: none;
