@@ -156,8 +156,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
   }
 
   const sendTurn = async (text, files = [], thinkingEffort = 'off', permissionMode = readChatPermissionMode({ permissionScope, defaultPermissionMode }), scenarioHint = null) => {
-    await useWorksStore.getState().syncBackgroundChatRuns().catch(() => {})
-    if ((!text.trim() && !files.length) || useWorksStore.getState().streamingWorkIds.has(workId) || useWorksStore.getState().contextCompactionStatuses[workId] === 'compacting') return { status: 'failed', accepted: false }
+    if (!text.trim() && !files.length) return { status: 'failed', accepted: false, error: '请输入消息或添加附件' }
     if (files.length > maxChatAttachments) {
       setError(`已选 ${files.length}/${maxChatAttachments} 个文件，请删减后再发送`)
       return { status: 'failed', accepted: false, error: '附件数量超过限制，请编辑后重试' }
@@ -207,6 +206,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
     hideBrowserForNewTurn()
 
     let accepted = false
+    let failureReason = ''
     let failed = false
     let steered = false
     try {
@@ -221,7 +221,10 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
           return notices
         })
         if (event.type === 'api_retry' || event.type === 'api_retry_resolved') return
-        if (event.type === 'error') failed = true
+        if (event.type === 'error') {
+          failed = true
+          failureReason = event.content || ''
+        }
         if (event.type === 'user_choice') useWorkActivityStore.getState().wait(workId, controller, event.id)
         // A choice can also resolve by timeout; only clear its matching request.
         if (event.type === 'tool_call_result') useWorkActivityStore.getState().answer(workId, event.id)
@@ -429,11 +432,14 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
           store.stopGeneration(workId)
         }
       } else {
-        setError(e.message)
-        updateLastMessage(workId, (msg) => ({
-          ...msg,
-          content: [...msg.content, { type: 'error', text: e.message }],
-        }))
+        failureReason = e.message || '发送失败，请重试'
+        if (accepted) {
+          setError(failureReason)
+          updateLastMessage(workId, msg => ({
+            ...msg,
+            content: [...msg.content, { type: 'error', text: failureReason }],
+          }))
+        }
       }
     } finally {
       clearTimeout(slowTimerRef.current)
@@ -462,7 +468,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
       useWorkActivityStore.getState().finish(workId, controller, controller.signal.aborted || !accepted ? 'stopped' : failed ? 'failed' : 'completed')
       onTurnFinished?.()
     }
-    return { status: controller.signal.aborted ? 'stopped' : failed ? 'failed' : 'completed', accepted }
+    return { status: controller.signal.aborted ? 'stopped' : failed ? 'failed' : 'completed', accepted, error: failureReason }
   }
 
   const insertSteeringMessage = (message, previousAssistant) => {
@@ -477,6 +483,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
   queue.setHandlers({
     isBlocked: () => useWorksStore.getState().streamingWorkIds.has(workId) || useWorksStore.getState().contextCompactionStatuses[workId] === 'compacting',
     isExternalRunning: () => Boolean(useWorksStore.getState().backgroundChatRuns[workId]),
+    prepare: () => useWorksStore.getState().syncBackgroundChatRuns().catch(() => {}),
     send: item => item.command ? handleShellCommand(item.command, item.text) : sendTurn(item.text, item.files, item.thinkingEffort, item.permissionMode, item.scenarioHint),
     afterStop: () => useWorksStore.getState().refreshWorkMessages(workId, { required: true }),
     stop: async () => {

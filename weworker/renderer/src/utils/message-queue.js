@@ -6,6 +6,7 @@ export function createMessageQueue(handlers = {}) {
   let editingText = ''
   let pausedReason = null
   let transition = null
+  let preparing = false
   let disposed = false
   let sequence = 0
   let state = { items, running: false, editingId, pausedReason, transitioning: false }
@@ -14,9 +15,25 @@ export function createMessageQueue(handlers = {}) {
     handlers.onChange?.(state)
   }
   const schedule = () => queueMicrotask(pump)
+  const canSend = () => !disposed && !active && !transition && !pausedReason
+    && items.length > 0 && items[0].id !== editingId && handlers.send && !handlers.isBlocked?.()
+
   async function pump() {
-    if (disposed || active || transition || pausedReason || !items.length || items[0].id === editingId || !handlers.send) return
-    if (handlers.isBlocked?.()) return
+    if (preparing || !canSend()) return
+    if (handlers.prepare) {
+      // Keep the message editable and reorderable while checking for a background reply.
+      preparing = true
+      try {
+        await handlers.prepare()
+      } catch (error) {
+        if (canSend()) {
+          pausedReason = error?.message || '无法检查当前会话，队列暂停'
+          publish()
+        }
+        return
+      } finally { preparing = false }
+      if (!canSend()) return
+    }
     const item = items[0]
     items = items.slice(1)
     let settle

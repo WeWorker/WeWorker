@@ -240,6 +240,51 @@ describe('conversation message queue', () => {
     turns[1].resolve({ status: 'completed' })
   })
 
+  it('waits without pausing when a background run is discovered before dispatch', async () => {
+    const { queue, turns, calls } = fixture()
+    let blocked = false
+    const checked = deferred()
+    queue.setHandlers({
+      prepare: () => checked.promise,
+      isBlocked: () => blocked,
+    })
+    const id = queue.enqueue({ text: 'wait for the background reply' })
+    await tick()
+    blocked = true
+    checked.resolve()
+    await tick()
+    assert.equal(calls.length, 0)
+    assert.equal(queue.snapshot().running, false)
+    assert.equal(queue.snapshot().pausedReason, null)
+    assert.equal(queue.snapshot().items[0].id, id)
+    blocked = false
+    queue.wake()
+    await tick()
+    assert.deepEqual(calls.map(item => item.id), [id])
+    turns[0].resolve({ status: 'completed', accepted: true })
+  })
+
+  it('prioritizes an immediate send during the background check without stopping an unstarted reply', async () => {
+    const { queue, turns, calls } = fixture()
+    const checked = deferred()
+    let stops = 0
+    queue.setHandlers({ prepare: () => checked.promise, stop: () => { stops++ } })
+    const first = queue.enqueue({ text: 'first' })
+    const urgent = queue.enqueue({ text: 'urgent' })
+    await tick()
+    await queue.sendNow(urgent)
+    assert.equal(stops, 0)
+    assert.equal(calls.length, 0)
+    checked.resolve()
+    await tick()
+    assert.deepEqual(calls.map(item => item.id), [urgent])
+    assert.deepEqual(queue.snapshot().items.map(item => item.id), [first])
+    turns[0].resolve({ status: 'completed', accepted: true })
+    await tick()
+    assert.deepEqual(calls.map(item => item.id), [urgent, first])
+    turns[1].resolve({ status: 'completed', accepted: true })
+  })
+
   it('blocks draining during compaction until woken', async () => {
     const { queue, turns, calls } = fixture()
     let blocked = true

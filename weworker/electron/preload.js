@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getHttpAuthToken: () => ipcRenderer.invoke('get-http-auth-token'),
   getBackendUrl: () => ipcRenderer.invoke('get-backend-url'),
+  stageChatRequest: (workId, body) => ipcRenderer.invoke('chat-request:stage', workId, body),
+  releaseChatRequest: (workId, reference) => ipcRenderer.invoke('chat-request:release', workId, reference),
   readMainLog: (lines) => ipcRenderer.invoke('read-main-log', lines),
   createTemplateSkillLocal: (payload) => ipcRenderer.invoke('dedicated-agents:create-template-skill-local', payload),
   getAppSettings: () => ipcRenderer.invoke('app-settings:get'),
