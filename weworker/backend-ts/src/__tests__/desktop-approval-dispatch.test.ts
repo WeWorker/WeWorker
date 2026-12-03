@@ -35,6 +35,9 @@ describe.each([
     const context = vm.createContext({
       desktopPermission: resolveDesktopChatPermission(mode), dedicatedAgent: null,
       settings: { webcli_route_enabled: webcliRouteEnabled },
+      // 生产派生的夹具镜像：webcliRouteEnabled && !dedicatedAgent(null) && !retryCompaction(false) && full|workspace
+      contextualEnabled: webcliRouteEnabled === true && ['full', 'workspace'].includes(mode),
+
       message: 'Public fixture request', workId: 'fixture-work', turnId: 'fixture-turn', chatStartTime: 0,
       // The shared routing branch reads these request-scoped values; keep the
       // fixture attachment-free so the scenario hint stays disabled.
@@ -42,6 +45,7 @@ describe.each([
       send: vi.fn(), appendWorkLog: vi.fn(), chatLog: { info: vi.fn() }, tag: 'fixture', getSettings: () => ({}),
       finished: false, res: { off: vi.fn(), end: vi.fn() }, onClose: vi.fn(), broadcastSSE: vi.fn(),
       screenshotUrl: undefined, retryCompaction: false, workWithMessages: { messages: [] }, savedUserMessage: undefined,
+      discardDesktopTurn: vi.fn(),
       tryRoutedTurn: async () => ({ handled: await dispatch() }),
       generationWork: generation ? { workId: 'fixture-work' } : undefined,
       exploration: generation ? null : { dispatch: true, startUrl: 'https://example.com', query: 'Public query', reason: 'explicit' },

@@ -1,5 +1,5 @@
-import { defineConfig, configDefaults } from 'vitest/config'
 import { fileURLToPath } from 'node:url'
+import { defineConfig, configDefaults } from 'vitest/config'
 
 export default defineConfig({
   // Local publishing helpers import pinned upstream code with the same error

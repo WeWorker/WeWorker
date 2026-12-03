@@ -59,7 +59,8 @@ describe('智能路由接线', () => {
 
   it('approved exact routes are scoped, revalidated and fall back before visible output', () => {
     expect(sources.server).toContain('workWithMessages.workspace_directory')
-    expect(sources.server).toContain('localFastRoutes.execute(match.route, { workId, isReserved: fastRouteReserved })')
+    expect(sources.server).toContain('localFastRoutes.execute(match.route, {')
+    expect(sources.server).toContain('workId, isReserved: fastRouteReserved,')
     expect(sources.server).toContain("directRoute = { status: 'failed', reason: 'local_route_failed' }")
     expect(sources.server.indexOf("store.appendMessage(workId, 'assistant', [{ type: 'text', text: answer }")).toBeLessThan(
       sources.server.indexOf("send({ type: 'text_delta', content: answer })"),

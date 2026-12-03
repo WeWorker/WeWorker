@@ -49,9 +49,12 @@ describe('assistant segments around steering', () => {
     const scope = vm.createContext({ assistantContent: content, currentText: 'trailing partial answer', segments,
       turnSucceeded: false, observation: undefined, abortController: turn.controller,
       turnTimingResult: { totalMs: 1, llmMs: 1, execMs: 0, steps: 1 },
+      // 桌面多轮直答夹具：turnSucceeded=false 走 else 分支，三个 mock 仅需可解析
+      contextualEnabled: false, clearDesktopDisplay: vi.fn(), discardDesktopTurn: vi.fn(),
+      workId: 'fixture-work', turnId: 'fixture-turn',
       turnTiming: { remainingModelMs: () => 1000 }, stepIndex: 1,
     })
-    vm.runInContext(ts.transpileModule(source.slice(flushStart, flushEnd) + source.slice(finalizeStart, finalizeEnd), {
+    await vm.runInContext(ts.transpileModule('(async () => {\n' + source.slice(flushStart, flushEnd) + source.slice(finalizeStart, finalizeEnd) + '\n})()', {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText, scope)
     turn.finish()

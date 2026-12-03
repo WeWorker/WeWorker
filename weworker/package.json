@@ -87,6 +87,7 @@
           "webcli.cjs",
           "webcli.cmd",
           "webcli.ps1",
+          "context-acl-windows.exe",
           "skills/**",
           "wecli-columns/**",
           "wecli-migrated-commands.json",
