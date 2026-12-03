@@ -53,7 +53,7 @@ export function normalizeContextSnapshot(snapshot, configuredContextLimit) {
   const contextLimit = Math.max(1, Number(configuredContextLimit) || Number(snapshot.context_limit) || 1000000)
   return {
     version: 1,
-    phase: snapshot.phase === 'turn_end' ? 'turn_end' : 'request_start',
+    phase: ['turn_end', 'model_usage'].includes(snapshot.phase) ? snapshot.phase : 'request_start',
     estimated_total_tokens: estimatedTotal,
     context_limit: contextLimit,
     actual_input_tokens: !invalidCalibration && snapshot.actual_input_tokens != null && Number.isFinite(Number(snapshot.actual_input_tokens))

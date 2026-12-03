@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { mapMessagesAfterStop } from '../utils/chat-generation-stop.js'
 import { applyTerminalEventToMessages } from '../utils/terminal-chat-output.js'
 import { calibrateContextSnapshot, calibrateCompactedContextSnapshot, createContextTokenAnchor, projectIncrementalContextSnapshot } from '../utils/context-snapshot.js'
+import { loadContextUsageCache, saveContextUsage } from '../utils/context-usage-cache.js'
 import { API, backendFetch } from '../api/http.js'
 import { leaveWebsiteExploration } from './website-exploration.js'
 import { showAlert } from './dialog.js'
@@ -15,6 +16,7 @@ import { useConversationModelsStore, modelSelectionPayload } from './conversatio
 const pendingHistoryLoads = new Map()
 const pendingArchiveRequests = new Map()
 const pendingCreateWorkRequests = new Map()
+const cachedContext = loadContextUsageCache()
 
 // Lazy import to avoid circular dependency
 let _scheduledTasksStore = null
@@ -34,8 +36,8 @@ export const useWorksStore = create((set, get) => ({
   draftProjectId: null,
   draftFolderKey: null,
   messages: {}, // workId -> Message[]
-  contextSnapshots: {}, // workId -> latest local context composition
-  contextTokenAnchors: {}, // workId -> provider total and calibrated non-conversation baseline
+  contextSnapshots: cachedContext, // workId -> latest local context composition
+  contextTokenAnchors: Object.fromEntries(Object.entries(cachedContext).map(([id, snapshot]) => [id, createContextTokenAnchor(snapshot)])), // workId -> provider total and calibrated non-conversation baseline
   contextCompactionStatuses: {}, // workId -> compacting/completed/skipped/failed
   memoryStatuses: {}, // workId -> latest explicit memory processing status
   healthCheckMeta: null, // { siteId, siteName, toolNames } | null
@@ -256,6 +258,7 @@ export const useWorksStore = create((set, get) => ({
       discardMessageQueue(id)
       useChatDraftStore.getState().discard(`work:${id}`)
       get().abortControllers[id]?.abort()
+      saveContextUsage(id, null)
       set((s) => {
         const works = s.works.filter((w) => w.id !== id)
         const messages = { ...s.messages }
@@ -446,6 +449,7 @@ export const useWorksStore = create((set, get) => ({
       const nextAnchor = Number.isFinite(Number(snapshot.actual_input_tokens)) && Number(snapshot.actual_input_tokens) > 0 && snapshot.token_source === 'provider_calibrated'
         ? createContextTokenAnchor(snapshot)
         : s.contextTokenAnchors[workId]
+      if (hasProviderUsage) saveContextUsage(workId, nextSnapshot)
       return {
         contextSnapshots: { ...s.contextSnapshots, [workId]: nextSnapshot },
         contextTokenAnchors: { ...s.contextTokenAnchors, [workId]: nextAnchor },
@@ -464,6 +468,8 @@ export const useWorksStore = create((set, get) => ({
         ? calibrateCompactedContextSnapshot(current, actualInputTokens, s.contextTokenAnchors[workId])
         : calibrateContextSnapshot(current, actualInputTokens)
       const nextAnchor = createContextTokenAnchor(nextSnapshot)
+      delete nextSnapshot.restored
+      saveContextUsage(workId, nextSnapshot)
       return {
         contextSnapshots: {
           ...s.contextSnapshots,

@@ -2221,6 +2221,7 @@ async function* streamChatWithBaseUrl(
   let turnFailed = false
   let apiRetryPending = false
   const contextUsageTracker = createContextUsageTracker()
+  let publishedInputTokens: number | undefined
   const readQueryCalls = new Set<string>()
   try {
     log.info(' starting for-await over queryHandle')
@@ -2254,6 +2255,13 @@ async function* streamChatWithBaseUrl(
       }
       if (msg.type === 'assistant') assistantResponseCount += 1
       const latestModelInputTokens = contextUsageTracker.observe(msg)
+      const startsModelRequest = msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_start'
+      const hasFullResponseUsage = msg.type === 'assistant' && !includePartialMessages && !msg.parent_tool_use_id && !msg.error
+      if (startsModelRequest) publishedInputTokens = undefined
+      if (latestModelInputTokens !== undefined && (latestModelInputTokens !== publishedInputTokens || hasFullResponseUsage)) {
+        publishedInputTokens = latestModelInputTokens
+        yield { type: 'context_snapshot', context: turnContextCollector.modelUsage(latestModelInputTokens) }
+      }
       if (apiRetryPending && (
         (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_start')
         || (msg.type === 'assistant' && !msg.parent_tool_use_id && !msg.error)

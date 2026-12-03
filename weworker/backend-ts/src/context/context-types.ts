@@ -1,5 +1,5 @@
 export type ContextScope = 'runtime' | 'work' | 'long_term'
-export type ContextSnapshotPhase = 'request_start' | 'turn_end'
+export type ContextSnapshotPhase = 'request_start' | 'model_usage' | 'turn_end'
 export type ContextTokenSource = 'estimated' | 'provider_calibrated'
 
 export interface ConversationCompactionSnapshot {
