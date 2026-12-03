@@ -204,12 +204,13 @@ export function createAdapterUpdates({
   }
 
   async function listHub() {
-    return hubItems(await source.catalog(), inventory())
+    const entries = await source.catalog()
+    return hubItems(entries.filter(entry => entry.hasPublishedPackage), inventory())
   }
 
   async function listHubPage(page: number, q: string) {
     const result = await source.catalogPage(page, q)
-    return { ...result, items: hubItems(result.items, inventory()) }
+    return { ...result, items: hubItems(result.items.filter(entry => entry.hasPublishedPackage), inventory()) }
   }
 
   // Recheck only the target across the download; other queued installs can advance the global revision.
