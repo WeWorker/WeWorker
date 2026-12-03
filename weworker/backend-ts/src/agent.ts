@@ -770,6 +770,7 @@ async function summarizeConversationOnly(input: {
 async function probeContextUsage(input: {
   contextAssembly: { sdk: { system_prompt: string; prompt: string } }
   settings: Settings
+  allowInconclusiveTurnLimit?: boolean
   abortController?: AbortController
   onProgress?: () => void
   claudeSetup: { pathToClaudeCodeExecutable?: string }
@@ -778,7 +779,7 @@ async function probeContextUsage(input: {
   mcpServer: McpServerConfig
   disallowedTools: string[]
   settingSources: SettingSource[]
-}): Promise<UsageEvent> {
+}): Promise<UsageEvent | undefined> {
   const probeQuery = query({
     prompt: input.contextAssembly.sdk.prompt,
     options: {
@@ -815,8 +816,14 @@ async function probeContextUsage(input: {
           kind: 'post_compaction_probe',
         }
       }
-      const detail = (result.errors ?? []).filter(Boolean).join('; ') || `上下文 token 探针返回状态 ${result.subtype ?? 'unknown'}`
-      throw new Error(detail)
+      const errors = (result.errors ?? []).filter(Boolean)
+      // A one-turn probe can exhaust its turns without proving that the prompt is too large.
+      // During overflow recovery, let the real continuation validate the compacted input.
+      if (input.allowInconclusiveTurnLimit && result.subtype === 'error_max_turns'
+        && (errors.length === 0 || errors.every(error => /^Reached maximum number of turns \(1\)[.!]?$/i.test(error.trim())))) {
+        return undefined
+      }
+      throw new Error(errors.join('; ') || `上下文 token 探针返回状态 ${result.subtype ?? 'unknown'}`)
     }
     throw new Error('上下文 token 探针未返回结果')
   } finally {
@@ -1312,6 +1319,7 @@ async function* streamChatWithModelRuntime(
     response: recovery.response,
     resume: recovery.resume,
     dropOldestHistory: recovery.dropOldestHistory,
+    allowInconclusiveProbe: recovery.allowInconclusiveProbe,
     sessionBaseUrl: args[1].base_url,
     adoptModelRuntime: () => {
       adopted = true
@@ -1336,6 +1344,7 @@ interface StreamChatInternalOptions {
   response?: Message
   resume?: boolean
   dropOldestHistory?: boolean
+  allowInconclusiveProbe?: boolean
   /** Configured base URL before any per-turn relay rewrite; part of the session fingerprint. */
   sessionBaseUrl: string
   /** Transfer the per-turn model runtime to a new persistent session. */
@@ -1929,6 +1938,7 @@ async function* streamChatWithBaseUrl(
         const usage = await withCompactionWatchdog('probe', abortController, (probeAbort, onProgress) => probeContextUsage({
           contextAssembly,
           settings,
+          allowInconclusiveTurnLimit: internal?.allowInconclusiveProbe,
           abortController: probeAbort,
           onProgress,
           claudeSetup,
@@ -1938,8 +1948,8 @@ async function* streamChatWithBaseUrl(
           disallowedTools,
           settingSources,
         }))
-        yield { type: 'usage', usage } as SSEEvent
-        if (usage.total_input_tokens > settings.context_limit) {
+        if (usage) yield { type: 'usage', usage } as SSEEvent
+        if (usage && usage.total_input_tokens > settings.context_limit) {
           yield { type: 'error', content: `上下文超限：压缩后实际输入 ${usage.total_input_tokens} token，配置窗口为 ${settings.context_limit} token` }
         }
       } catch (error) {
