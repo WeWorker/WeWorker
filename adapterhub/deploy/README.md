@@ -5,7 +5,7 @@
 ```bash
 cd adapterhub
 npm ci                                   # fflate
-cd web && npm ci && npx vite build && cd ..   # 产物 → dist/
+(cd web && npm ci && npm run build)   # 产物 → dist/
 node tools/import-adapters.js --source ../adapters --data-dir data   # 生成目录数据
 npm test
 node tools/package-deploy.js             # 产出 adapterhub-deploy-linux-<日期>.tar.gz

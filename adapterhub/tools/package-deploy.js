@@ -67,7 +67,10 @@ try {
   writeFileSync(path.join(bundleRoot, 'DEPLOYMENT.json'), `${JSON.stringify(manifest, null, 2)}\n`)
 
   mkdirSync(path.dirname(output), { recursive: true })
-  const archive = spawnSync('tar', ['--force-local', '-czf', output, '-C', stage, 'weworker-adapterhub'], { stdio: 'inherit', shell: false })
+  // A relative archive name avoids GNU tar's host:path syntax on Windows.
+  const archive = spawnSync('tar', ['-czf', './' + path.basename(output), '-C', stage, 'weworker-adapterhub'], {
+    cwd: path.dirname(output), stdio: 'inherit', shell: false,
+  })
   if (archive.error || archive.status !== 0) throw new Error(`tar failed (${archive.error?.message || archive.status})`)
   console.log(JSON.stringify({ output, bytes: statSync(output).size, sha256: sha256(output) }, null, 2))
 } finally {
