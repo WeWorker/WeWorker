@@ -10,7 +10,7 @@ const INTRANET_FFLATE = {
   packages: {
     'node_modules/fflate': {
       version: '0.8.3',
-      resolved: 'http://wnpm.weoa.com:8001/fflate/-/fflate-0.8.3.tgz',
+      resolved: 'http://registry.example.org:8001/fflate/-/fflate-0.8.3.tgz',
       integrity: 'sha512-tbZNuJrLwGUp3zshBtdy4W+ORxZuIh8a5ilyIEQDC5rY1f3U20JMry0Ll3WBzU58EZKsEuJFXhb5gwv8CsPvgA==',
     },
   },
@@ -23,15 +23,16 @@ function fixtureLockfile(content) {
   return file
 }
 
-test('rewrites intranet wnpm resolved URLs to the public mirror', () => {
+test('rewrites HTTP fflate resolved URLs to the public mirror', () => {
   const file = fixtureLockfile(`${JSON.stringify(INTRANET_FFLATE, null, 2)}\n`)
 
   assert.deepEqual(normalizeLockfileRegistry([file]), [file])
 
   const updated = fs.readFileSync(file, 'utf8')
   assert.match(updated, /registry\.npmmirror\.com\/fflate\/-\/fflate-0\.8\.3\.tgz/)
-  assert.ok(!updated.includes('wnpm.weoa.com'))
-  assert.ok(updated.includes('sha512-tbZNuJrLwGUp3zsh'))
+  assert.ok(!updated.includes('registry.example.org'))
+  assert.deepEqual(normalizeLockfileRegistry([file]), [])
+  assert.equal(JSON.parse(updated).packages['node_modules/fflate'].integrity, INTRANET_FFLATE.packages['node_modules/fflate'].integrity)
 })
 
 test('leaves lockfiles without intranet URLs untouched and is idempotent', () => {

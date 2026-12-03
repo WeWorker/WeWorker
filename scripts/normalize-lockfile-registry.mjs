@@ -1,19 +1,25 @@
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-// 行内 wnpm registry 地址。dev 分支的 package-lock.json 可能包含指向该地址的
-// resolved 条目（行内发布链路需要），但公开 CI 与外部贡献者无法访问行内网络，
-// 安装依赖前需要把地址改写为公网镜像。仅在 CI 运行目录内改写，不回写仓库。
-const INTRANET_REGISTRY = 'http://wnpm.weoa.com:8001'
+// Only the public fflate tarball needs a mirror in historical lockfiles.
 const PUBLIC_MIRROR = 'https://registry.npmmirror.com'
 
 export function normalizeLockfileRegistry(files) {
   const changed = []
   for (const file of files) {
     const source = fs.readFileSync(file, 'utf8')
-    const normalized = source.split(INTRANET_REGISTRY).join(PUBLIC_MIRROR)
-    if (normalized !== source) {
-      fs.writeFileSync(file, normalized)
+    const lock = JSON.parse(source)
+    let modified = false
+    for (const [name, entry] of Object.entries(lock.packages ?? {})) {
+      if (!/(?:^|\/)node_modules\/fflate$/.test(name) || !entry.resolved?.startsWith('http://')) continue
+      const url = new URL(entry.resolved)
+      const tarball = `/fflate/-/fflate-${entry.version}.tgz`
+      if (url.pathname !== tarball || url.search || url.hash || url.username || url.password) continue
+      entry.resolved = PUBLIC_MIRROR + tarball
+      modified = true
+    }
+    if (modified) {
+      fs.writeFileSync(file, JSON.stringify(lock, null, 2) + '\n')
       changed.push(file)
     }
   }
