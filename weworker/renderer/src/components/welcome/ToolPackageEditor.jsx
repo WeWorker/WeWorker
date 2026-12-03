@@ -1660,12 +1660,6 @@ export default function ToolPackageEditor({
                 <BackIcon />
                 <span>{showScenarioWorkspace ? '场景列表' : 'Skill 列表'}</span>
               </button>
-              {!showScenarioWorkspace && (
-                <div className="tool-package-detail-tabs" role="tablist" aria-label="Skill 编辑视图">
-                  <button type="button" role="tab" aria-selected={skillEditorTab === 'skill'} onClick={() => setSkillEditorTab('skill')}>Skill 配置</button>
-                  <button type="button" role="tab" aria-selected={skillEditorTab === 'toolkit'} onClick={() => setSkillEditorTab('toolkit')}>工具列表</button>
-                </div>
-              )}
             </div>
           ) : (
             <div className="header-tab-row" style={headerTabRowStyle}>
@@ -1838,17 +1832,14 @@ export default function ToolPackageEditor({
                 </>
               ) : (
                 <>
-                  <div className="tool-package-list-page__intro tool-package-list-page__intro--skills">
-                    <div className="tool-package-list-page__title-row">
-                      <h1>Skills</h1>
-                      <SkillAddMenu
-                        busy={importingSkillZip}
-                        onUpload={importSkillZipFile}
-                        onCreate={createBlankSkill}
-                        className="tool-package-list-page__primary"
-                      />
-                    </div>
-                    <p>浏览与配置站点 Skill，也可管理公共 Skill</p>
+                  <div className="tool-package-list-page__intro">
+                    <h1>Skills</h1>
+                    <SkillAddMenu
+                      busy={importingSkillZip}
+                      onUpload={importSkillZipFile}
+                      onCreate={createBlankSkill}
+                      className="tool-package-list-page__primary"
+                    />
                   </div>
                   <div className="skill-catalog-toolbar">
                     <AppDropdownSelect

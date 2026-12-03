@@ -19,7 +19,7 @@ export interface Release {
   description?: string
 }
 
-type CatalogEntry = Omit<Release, 'sha256'> & { name: string; release?: Release; blockedReason?: string }
+type CatalogEntry = Omit<Release, 'sha256'> & { name: string; hasPublishedPackage: boolean; release?: Release; blockedReason?: string }
 const MAX_CATALOG_PAGES = 100
 const SHA256 = /^sha256:[a-f0-9]{64}$/
 
@@ -114,11 +114,12 @@ export function createAdapterUpdateSource(endpoint = profile.endpoint, request =
         if (!isAdapterId(item?.name) || !isUpdateVersion(item.version) || entries.has(item.name)) continue
         const entry: CatalogEntry = {
           name: item.name, version: item.version, official: item.origin === 'official',
+          hasPublishedPackage: item.installable === true,
           displayName: typeof item.display === 'string' ? item.display.slice(0, 200) : undefined,
           description: typeof item.description === 'string' ? item.description.slice(0, 1000) : undefined,
         }
         const sha256 = item.artifact?.sha256
-        if (item.installable !== true) entry.blockedReason = 'Hub 尚未发布安装包'
+        if (!entry.hasPublishedPackage) entry.blockedReason = 'Hub 尚未发布安装包'
         else if (typeof sha256 !== 'string' || !SHA256.test(sha256)) entry.blockedReason = '安装包缺少有效的 SHA-256 摘要'
         else {
           const size = item.artifact?.size

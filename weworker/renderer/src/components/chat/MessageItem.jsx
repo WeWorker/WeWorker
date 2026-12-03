@@ -1,4 +1,3 @@
-import WorkingIndicator from './WorkingIndicator.jsx'
 import React, { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
@@ -36,11 +35,10 @@ const BUBBLE_ASSISTANT = {
   boxShadow: 'none',
 }
 
-export default function MessageItem({ message, workId, streaming, compacting = false, isLast, selectMode, isSelected, onToggleSelect, onEnterSelectMode, onDelete, onChoice, onShellCommand, plan, planSnapshot, planSentinelRef, hideEmbeddedPlan, hideLivePlan = false, planExpanded, onPlanExpandedChange, planStepDetails, onPlanStepDetailsChange, suppressPlanTools, compactAssistant = false }) {
+export default function MessageItem({ message, workId, streaming, compacting = false, selectMode, isSelected, onToggleSelect, onEnterSelectMode, onDelete, onChoice, onShellCommand, plan, planSnapshot, planSentinelRef, hideEmbeddedPlan, hideLivePlan = false, planExpanded, onPlanExpandedChange, planStepDetails, onPlanStepDetailsChange, suppressPlanTools, compactAssistant = false }) {
   const isUser = message.role === 'user'
   const showStreaming = streaming && !compacting
-  const isEmpty = !message.content?.length
-  const hasVisibleUserContent = isUser && !isEmpty
+  const hasVisibleUserContent = isUser && !!message.content?.length
   const hasVisibleAssistantContent = !isUser && (
     !!plan
     || !!planSnapshot
@@ -52,9 +50,7 @@ export default function MessageItem({ message, workId, streaming, compacting = f
       return block.type !== 'text'
     })
   )
-  const showBubble = isUser
-    ? (hasVisibleUserContent || (isEmpty && showStreaming && isLast))
-    : (hasVisibleAssistantContent || (isEmpty && showStreaming && isLast))
+  const showBubble = hasVisibleUserContent || hasVisibleAssistantContent
 
   const [showMenu, setShowMenu] = useState(false)
   const [menuPos, setMenuPos] = useState({ x: 0, y: 0 })
@@ -207,27 +203,22 @@ export default function MessageItem({ message, workId, streaming, compacting = f
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: isUser ? 'flex-end' : 'flex-start', gap: 4, minWidth: 0 }}>
         {showBubble && (
           <div className={isUser ? 'message-bubble message-bubble--user' : 'message-bubble message-bubble--assistant'} style={isUser ? BUBBLE_USER : BUBBLE_ASSISTANT}>
-            {isEmpty && showStreaming && isLast ? (
-              <WorkingIndicator />
-            ) : (
-              renderMessageContent(message.content ?? [], {
-                isUser,
-                onChoice,
-                onShellCommand,
-                livePlan: !isUser && plan ? plan : null,
-                planSnapshot: !isUser ? planSnapshot : null,
-                hideLivePlan: !isUser && hideLivePlan,
-                streaming: !isUser && showStreaming,
-                suppressPlanTools: !isUser && suppressPlanTools,
-                planSentinelRef: !isUser ? planSentinelRef : null,
-                hideEmbeddedPlan: !isUser && hideEmbeddedPlan,
-                planExpanded: !isUser ? planExpanded : undefined,
-                onPlanExpandedChange: !isUser ? onPlanExpandedChange : undefined,
-                planStepDetails: !isUser ? planStepDetails : undefined,
-                onPlanStepDetailsChange: !isUser ? onPlanStepDetailsChange : undefined,
-              })
-            )}
-            {!isEmpty && showStreaming && isLast && !isUser && <WorkingIndicator />}
+            {renderMessageContent(message.content ?? [], {
+              isUser,
+              onChoice,
+              onShellCommand,
+              livePlan: !isUser && plan ? plan : null,
+              planSnapshot: !isUser ? planSnapshot : null,
+              hideLivePlan: !isUser && hideLivePlan,
+              streaming: !isUser && showStreaming,
+              suppressPlanTools: !isUser && suppressPlanTools,
+              planSentinelRef: !isUser ? planSentinelRef : null,
+              hideEmbeddedPlan: !isUser && hideEmbeddedPlan,
+              planExpanded: !isUser ? planExpanded : undefined,
+              onPlanExpandedChange: !isUser ? onPlanExpandedChange : undefined,
+              planStepDetails: !isUser ? planStepDetails : undefined,
+              onPlanStepDetailsChange: !isUser ? onPlanStepDetailsChange : undefined,
+            })}
           </div>
         )}
       </div>

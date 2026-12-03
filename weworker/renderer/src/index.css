@@ -3214,7 +3214,6 @@ html.dark .tool-package-list-item.is-active:hover {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  min-height: 54px;
 }
 
 .tool-package-list-page__intro h1 {

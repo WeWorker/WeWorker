@@ -95,16 +95,31 @@ export async function compactConversation(workId, { signal } = {}) {
   }
 }
 
+const MAX_INLINE_WINDOWS_CHAT_BYTES = 2048
+
 export async function streamChat(workId, message, onEvent, signal, attachments = [], maxChatAttachments = 60, modelMessage = message, retryCompaction = false, thinkingEffort = 'off', permissionMode = 'ask', scenario = undefined) {
   console.log(`[frontend] streamChat called, workId=${workId}, signal.aborted=${signal?.aborted}`)
   let res
   try {
-    res = await backendFetch(`/works/${workId}/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, modelMessage, attachments, retryCompaction, thinkingEffort, permissionMode, ...(scenario && !attachments.length && modelMessage === message ? { scenario } : {}) }),
-      signal,
-    })
+    const payload = JSON.stringify({ message, ...(modelMessage !== message ? { modelMessage } : {}), attachments, retryCompaction, thinkingEffort, permissionMode, ...(scenario && !attachments.length && modelMessage === message ? { scenario } : {}) })
+    const api = globalThis.window?.electronAPI
+    // Large uploads can be refused on managed Windows desktops before reaching the local server.
+    const shouldStage = api?.platform === 'win32' && typeof api.stageChatRequest === 'function'
+      && typeof api.releaseChatRequest === 'function'
+      && new TextEncoder().encode(payload).byteLength > MAX_INLINE_WINDOWS_CHAT_BYTES
+    signal?.throwIfAborted()
+    const reference = shouldStage ? await api.stageChatRequest(workId, payload) : null
+    try {
+      signal?.throwIfAborted()
+      res = await backendFetch(`/works/${workId}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: reference ? JSON.stringify({ chatRequestRef: reference }) : payload,
+        signal,
+      })
+    } finally {
+      if (reference) await api.releaseChatRequest(workId, reference).catch(() => {})
+    }
   } catch (error) {
     if (!retryCompaction && isContextOverflowError(error?.message)) {
       onEvent({ type: 'context_compaction_start', compaction: { status: 'started' } })

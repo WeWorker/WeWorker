@@ -10,6 +10,7 @@ import { chatTurns as sharedChatTurns } from './chat-turn-lifecycle.js'
 import { listScheduledTaskRuns } from './scheduled-task-progress.js'
 import { listBackgroundChatRuns } from './background-chat-progress.js'
 import { createAssistantSegments } from './chat-assistant-segments.js'
+import { createChatRequestStorage } from '../../electron/chat-request-storage.js'
 import cors from 'cors'
 import { createWebsiteExplorationRouter } from './website-exploration.js'
 import { createWebsiteExplorationAdapterRouter } from './website-exploration-adapters.js'
@@ -323,6 +324,7 @@ const adapterUpdates = createAdapterUpdates({
 
 const app = express()
 const HTTP_AUTH_TOKEN = process.env.WEWORKER_HTTP_TOKEN || ''
+const chatRequestStorage = createChatRequestStorage(HTTP_AUTH_TOKEN)
 const BACKEND_INSTANCE_ID = process.env.WEWORKER_BACKEND_INSTANCE_ID || ''
 const MODEL_CONFIG_TOKEN = process.env.WEWORKER_MODEL_CONFIG_TOKEN || ''
 
@@ -3460,6 +3462,20 @@ app.post('/works/:id/chat', async (req, res) => {
     const onDisconnect = () => { if (!res.writableEnded) turn.controller.abort() }
     res.on('close', onDisconnect)
     try {
+      if (Object.hasOwn(body, 'chatRequestRef')) {
+        try {
+          if (Object.keys(body).length !== 1) throw new Error('Invalid staged request envelope')
+          req.body = await chatRequestStorage.consume(workId, body.chatRequestRef)
+        } catch {
+          if (!res.destroyed && !res.writableEnded) res.status(400).json({ detail: '待发送消息已失效，请点击立即发送重试' })
+          return
+        }
+        if (turn.controller.signal.aborted) {
+          if (!res.destroyed && !res.writableEnded) res.status(409).json({ detail: '发送已取消' })
+          return
+        }
+        chatLog.info(`staged_request_loaded messageChars=${typeof req.body.message === 'string' ? req.body.message.length : 0}`)
+      }
       chatLog.info('request_handler_started')
       await handleChatRequest(req, res, turn.controller, turnId)
     } catch (error) {

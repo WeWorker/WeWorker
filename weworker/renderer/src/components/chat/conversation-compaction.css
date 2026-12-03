@@ -1,0 +1,71 @@
+.conversation-compaction-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-body);
+  line-height: 1.5;
+}
+
+.conversation-compaction-status::before,
+.conversation-compaction-status::after {
+  content: '';
+  flex: 1 0 12px;
+  height: 1px;
+  background: var(--border);
+  background: color-mix(in srgb, var(--border) 86%, var(--accent) 14%);
+}
+
+.conversation-compaction-status__content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 6px;
+  min-width: 0;
+  text-align: center;
+}
+
+.conversation-compaction-status__content svg {
+  flex: none;
+}
+
+.conversation-compaction-status[data-conversation-compaction-status='failed'] {
+  color: var(--error);
+}
+
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  .conversation-compaction-status__shimmer {
+    background-image: linear-gradient(105deg,
+      var(--text-secondary) 42%,
+      color-mix(in srgb, var(--text-secondary), white var(--compaction-highlight-strength, 75%)) 50%,
+      var(--text-secondary) 58%);
+    background-size: 260% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    animation: conversation-compaction-shimmer 2s linear infinite;
+  }
+}
+
+/* The highlight clears both edges before the loop resets. */
+@keyframes conversation-compaction-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-compaction-status__shimmer {
+    --compaction-highlight-strength: 45%;
+    animation-duration: 3s;
+  }
+}
+
+@media (forced-colors: active) {
+  .conversation-compaction-status__shimmer {
+    animation: none;
+    background: none;
+    color: inherit;
+  }
+}

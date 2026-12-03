@@ -26,10 +26,11 @@ function fixture() {
     return hold
   })
   const chatLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  const chatRequestStorage = { consume: vi.fn(async () => ({})) }
   const sharedChatTurns = createChatTurnRegistry()
   const context = vm.createContext({
     app: { post: (route: string, handler: any) => routes.set(route, handler) },
-    sharedChatTurns, runWithTurnExecutionContext, getSteerableChatSession: lookup, notify, checkpoint, chatLog,
+    sharedChatTurns, runWithTurnExecutionContext, getSteerableChatSession: lookup, notify, checkpoint, chatLog, chatRequestStorage,
     store: { getWork: () => ({ id: 'fixture-work' }), getWorkspaceDirectoryForWork: () => undefined, appendMessage: append },
     importChatAttachments: importAttachments, messagePromptText: (message: any) => JSON.stringify(message.content),
     createHash, channelQrId: () => '11111111-1111-4111-8111-111111111111', handleChatRequest: run,
@@ -38,8 +39,8 @@ function fixture() {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, context)
   vm.runInContext("chatSteeringListeners.set('fixture-work', { checkpoint, notify })", context)
-  const response = () => ({ status: vi.fn().mockReturnThis(), json: vi.fn(), on: vi.fn(), off: vi.fn() })
-  return { routes, sharedChatTurns, steer, lookup, notify, checkpoint, previousAssistant, append, importAttachments, finish, run, chatLog, response, get observedContext() { return observedContext } }
+  const response = () => ({ status: vi.fn().mockReturnThis(), json: vi.fn(), on: vi.fn(), off: vi.fn(), writableEnded: false, destroyed: false })
+  return { routes, sharedChatTurns, steer, lookup, notify, checkpoint, previousAssistant, append, importAttachments, chatRequestStorage, finish, run, chatLog, response, get observedContext() { return observedContext } }
 }
 
 describe('chat queue endpoints', () => {
@@ -91,6 +92,45 @@ describe('chat queue endpoints', () => {
     expect(stop.json).not.toHaveBeenCalled()
     f.finish(); await running; await stopping
     expect(stop.json).toHaveBeenCalledWith({ status: 'stopped' })
+  })
+  it('loads a staged request before forwarding its original full payload', async () => {
+    const f = fixture(); const res = f.response()
+    const staged = {
+      message: 'original user text', modelMessage: 'complete model text',
+      attachments: [{ name: 'fixture.txt', path: 'fixture/path.txt' }], thinkingEffort: 'high',
+    }
+    f.chatRequestStorage.consume.mockResolvedValue(staged)
+    const req = { params: { id: 'fixture-work' }, body: { chatRequestRef: 'fixture-ref' } }
+    const running = f.routes.get('/works/:id/chat')!(req, res)
+    expect(f.chatRequestStorage.consume).toHaveBeenCalledWith('fixture-work', 'fixture-ref')
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledWith(req, res, expect.any(AbortController), expect.any(String)))
+    expect(req.body).toBe(staged)
+    expect(f.chatLog.info).toHaveBeenCalledWith('staged_request_loaded messageChars=18')
+    f.finish(); await running
+  })
+  it('rejects mixed staged envelopes without forwarding and releases the turn lock', async () => {
+    const f = fixture(); const res = f.response()
+    await f.routes.get('/works/:id/chat')!({ params: { id: 'fixture-work' }, body: { chatRequestRef: 'fixture-ref', message: 'not allowed' } }, res)
+    expect(f.chatRequestStorage.consume).not.toHaveBeenCalled()
+    expect(f.run).not.toHaveBeenCalled()
+    expect(res.status).toHaveBeenCalledWith(400)
+    expect(f.sharedChatTurns.isActive('fixture-work')).toBe(false)
+    const next = f.response()
+    const running = f.routes.get('/works/:id/chat')!({ params: { id: 'fixture-work' }, body: { message: 'next' } }, next)
+    expect(f.run).toHaveBeenCalledTimes(1)
+    f.finish(); await running
+  })
+  it('does not forward a staged request cancelled during lookup', async () => {
+    const f = fixture(); const req: any = { params: { id: 'fixture-work' }, body: { chatRequestRef: 'fixture-ref' } }
+    const res = f.response()
+    let release!: (value: any) => void
+    f.chatRequestStorage.consume.mockImplementation(() => new Promise(resolve => { release = resolve }))
+    const running = f.routes.get('/works/:id/chat')!(req, res)
+    const stop = f.routes.get('/works/:id/chat/stop')!(req, f.response())
+    release({ message: 'cancelled text' })
+    await running; await stop
+    expect(f.run).not.toHaveBeenCalled()
+    expect(f.sharedChatTurns.isActive('fixture-work')).toBe(false)
   })
   it('logs a metadata-only request before entering the handler and reuses its turn context', async () => {
     const f = fixture(); const req = { params: { id: 'fixture-work' }, body: { message: 'private prompt', attachments: [{ name: 'private.txt' }] } }

@@ -30,6 +30,7 @@ import { BrowserControlClient, normalizeBrowserMode } from './dedicated-browser.
 import { sanitizeSiteAuthRequest, siteAuthNotification } from './site-auth-ipc.js'
 import { packagedMetricsEnvironment } from './metrics-environment.js'
 import { TemplateSkillWriteError, writeTemplateSkillLocally } from './template-skill-writer.js'
+import { createChatRequestStorage } from './chat-request-storage.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const isDev = !app.isPackaged
@@ -196,6 +197,23 @@ process.on('unhandledRejection', (reason) => log(`[main] unhandledRejection: ${r
 let mainWindow
 const servicePorts = { backend: 8765, exploration: 8766, bridge: 3711 }
 const httpAuthToken = randomBytes(32).toString('base64url')
+const chatRequestStorage = createChatRequestStorage(httpAuthToken)
+
+function isChatRequestSender(event) {
+  return mainWindow && !mainWindow.isDestroyed()
+    && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame
+}
+
+ipcMain.handle('chat-request:stage', (event, workId, body) => {
+  if (!isChatRequestSender(event)) throw new Error('不允许的消息来源')
+  // An independently started development backend does not share this desktop's token.
+  if (pythonManager.getStatus() === 'external_running') return null
+  return chatRequestStorage.stage(workId, body)
+})
+ipcMain.handle('chat-request:release', (event, workId, reference) => {
+  if (!isChatRequestSender(event)) throw new Error('不允许的消息来源')
+  return chatRequestStorage.release(workId, reference)
+})
 const webwrightModelToken = randomBytes(32).toString('base64url')
 const explorationInstanceId = randomUUID()
 const webwrightHome = resolveWebwrightHome()
@@ -526,6 +544,7 @@ const startup = app.whenReady().then(async () => {
   if (takeoverRequested) return
   openMainLog()
   log('[main] app ready')
+  void chatRequestStorage.cleanup()
   Object.assign(servicePorts, await selectServicePorts())
   if (takeoverRequested) return
   log(`[main] service ports: backend=${servicePorts.backend}, exploration=${servicePorts.exploration}, bridge=${servicePorts.bridge}`)

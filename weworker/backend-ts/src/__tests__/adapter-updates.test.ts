@@ -32,7 +32,7 @@ function feed(pkg = files('1.1.0'), official = true) {
   zip.end()
   const release = async () => ({ version: '1.1.0', official, uploader: official ? '官方' : 'example-user',
     sha256: 'sha256:' + createHash('sha256').update(await bytes).digest('hex') })
-  const catalog = vi.fn(async () => [{ name: id, version: '1.1.0', official, release: await release() }])
+  const catalog = vi.fn(async () => [{ name: id, version: '1.1.0', official, hasPublishedPackage: true, release: await release() }])
   return { service, index: vi.fn(async () => new Map([[id, await release()]])), catalog,
     catalogPage: vi.fn(async (page: number) => ({ items: await catalog(), page, hasMore: false })),
     detail: vi.fn(async (name: string) => ({ name, commands: [] })),
@@ -215,7 +215,7 @@ it('runs three Hub downloads, reports progress, and drains the queue in order af
   const gates = new Map<string, () => void>()
   const source = {
     ...createAdapterUpdateSource(service),
-    catalog: async () => [...fixtures].map(([name, { release }]) => ({ name, ...release, release })),
+    catalog: async () => [...fixtures].map(([name, { release }]) => ({ name, ...release, hasPublishedPackage: true, release })),
     download: vi.fn<ReturnType<typeof createAdapterUpdateSource>['download']>(async (name, _version, report) => {
       report?.({ received: 512, total: 1024, elapsedMs: 500, bytesPerSecond: 1024 })
       await new Promise<void>(resolve => gates.set(name, resolve))
@@ -265,11 +265,31 @@ it('reads the WebCLI catalog across pages and keeps placeholders read-only', asy
   ] }))
   const source = createAdapterUpdateSource(service, request)
   expect(await source.catalog()).toMatchObject([
-    { name: id, displayName: 'Demo', release: { sha256: digest, official: true } },
-    { name: 'placeholder.example.com' },
+    { name: id, displayName: 'Demo', hasPublishedPackage: true, release: { sha256: digest, official: true } },
+    { name: 'placeholder.example.com', hasPublishedPackage: false },
   ])
   expect(request.mock.calls[1][0]).toBe(service + '/api/v1/adapters?page_size=100&page=2&sort=name')
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('hides unpublished Hub packages without dropping later pages or published local versions', async () => {
+  installAdapter({ files: files('2.0.0'), origin })
+  const placeholder = { name: 'placeholder.example.com', version: '0.0.0', origin: 'official', installable: false }
+  const published = { name: id, version: '1.1.0', origin: 'official', publisherRole: 'admin',
+    installable: true, artifact: { sha256: 'sha256:' + 'a'.repeat(64) } }
+  const request = vi.fn<typeof fetch>(async url => {
+    const params = new URL(String(url)).searchParams
+    const page = Number(params.get('page'))
+    const searching = params.get('q') === placeholder.name
+    return Response.json({ page, pageSize: 1, total: searching ? 1 : 2,
+      items: page === 1 ? [placeholder] : [published] })
+  })
+  const updater = createAdapterUpdates({ source: createAdapterUpdateSource(service, request) })
+  await expect(updater.listHubPage(1, '')).resolves.toEqual({ items: [], page: 1, hasMore: true })
+  await expect(updater.listHubPage(2, '')).resolves.toMatchObject({ page: 2, hasMore: false,
+    items: [{ name: id, installedVersion: '2.0.0', action: null, unavailableReason: '本地版本更新，无需降级' }] })
+  await expect(updater.listHubPage(1, placeholder.name)).resolves.toEqual({ items: [], page: 1, hasMore: false })
+  expect((await updater.listHub()).map(item => item.name)).toEqual([id])
 })
 
 it('falls back to a trusted catalog and applies a newer version from it', async () => {

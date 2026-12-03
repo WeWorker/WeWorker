@@ -116,7 +116,7 @@ test('immediate send stops a background chat and waits for its saved history', a
   stopped.resolve(); await tick()
   assert.deepEqual(events, ['stop', 'sync', 'refresh'])
   refreshed.resolve(); await sending; await tick()
-  assert.deepEqual(events, ['stop', 'sync', 'refresh', 'send'])
+  assert.deepEqual(events, ['stop', 'sync', 'refresh', 'sync', 'send'])
 })
 
 test('required history refresh fails without replacing the existing conversation', async t => {

@@ -193,7 +193,7 @@ test('shows catalog loading in the notification and clears it when the request s
   assert.equal(lastNotice(), undefined)
 })
 
-test('loads one page at a time and retains cards while retrying the next page', async t => {
+test('retains cards when retrying a page and continues through empty filtered pages', async t => {
   let intersect, resolvePage, attempts = 0
   globalThis.IntersectionObserver = class {
     constructor(callback) { intersect = () => callback([{ isIntersecting: true }]) }
@@ -203,8 +203,11 @@ test('loads one page at a time and retains cards while retrying the next page', 
   t.after(() => { delete globalThis.IntersectionObserver })
   const calls = stubFetch(t, ({ params }) => {
     if (params.get('page') === '1') return Response.json({ page: 1, hasMore: true, items: [{ name: 'example.first' }] })
-    if (++attempts === 1) return new Promise(resolve => { resolvePage = resolve })
-    return Response.json({ page: 2, hasMore: false, items: [{ name: 'example.next' }] })
+    if (params.get('page') === '2') {
+      if (++attempts === 1) return new Promise(resolve => { resolvePage = resolve })
+      return Response.json({ page: 2, hasMore: true, items: [] })
+    }
+    return Response.json({ page: 3, hasMore: false, items: [{ name: 'example.next' }] })
   })
   await mount(t, AdapterHub)
   assert.equal(calls.length, 1)
@@ -215,6 +218,10 @@ test('loads one page at a time and retains cards while retrying the next page', 
   assert.equal(document.querySelectorAll('.tool-package-entry--hub').length, 1)
   await act(async () => button('加载失败，重试').click())
   assert.deepEqual(calls.map(({ params }) => params.get('page')), ['1', '2', '2'])
+  assert.equal(document.querySelectorAll('.tool-package-entry--hub').length, 1)
+  assert.ok(button('加载更多'))
+  await act(async () => intersect())
+  assert.deepEqual(calls.map(({ params }) => params.get('page')), ['1', '2', '2', '3'])
   assert.equal(document.querySelectorAll('.tool-package-entry--hub').length, 2)
   assert.equal(document.querySelector('.adapter-hub__pagination'), null)
 })
@@ -222,13 +229,15 @@ test('loads one page at a time and retains cards while retrying the next page', 
 test('searches AdapterHub entries and installs the selected version', async t => {
   const calls = stubFetch(t, ({ path, params }) => {
     if (path === '/adapter-hub/install-progress') return Response.json({ items: [] })
-    if (path === '/adapter-hub') return Response.json({ page: Number(params.get('page')), hasMore: false, items: params.get('q') ? [
-      { name: 'example.news', description: '示例资讯能力', version: '0.4.0', installedVersion: '0.4.0', action: null },
-    ] : [
-      { name: 'example.mail', description: '示例邮箱能力', version: '1.2.0', official: true },
-      { name: 'example.news', description: '示例资讯能力', version: '0.4.0', installedVersion: '0.4.0', action: null },
-      { name: 'example.local', version: '2.0.0', action: null, unavailableReason: 'Hub 尚未发布安装包' },
-    ] })
+    if (path === '/adapter-hub') {
+      const query = params.get('q')
+      const entries = [
+        { name: 'example.mail', description: '示例邮箱能力', version: '1.2.0', official: true },
+        { name: 'example.news', description: '示例资讯能力', version: '0.4.0', installedVersion: '0.4.0', action: null },
+      ]
+      return Response.json({ page: Number(params.get('page')), hasMore: false,
+        items: query ? entries.filter(entry => entry.description.includes(query)) : entries })
+    }
     if (path === '/adapter-hub/example.mail/install') return Response.json({ name: 'example.mail', version: '1.2.0', site: { id: 'example.mail', name: 'example.mail', description: '示例邮箱能力', enabled: true, version: '1.2.0' } })
     if (path === '/sites') return Response.json([site])
     throw new Error(`Unexpected path ${path}`)
@@ -236,24 +245,23 @@ test('searches AdapterHub entries and installs the selected version', async t =>
   siteStore.setState({ sites: [site] })
   const render = await mount(t, AdapterHub)
   const rows = () => [...document.querySelectorAll('.tool-package-entry--hub')]
-  assert.equal(rows().length, 3)
-  assert.equal(rows()[2].querySelector('.tool-package-card-action').textContent.trim(), '不可安装')
-  assert.match(rows()[2].textContent, /Hub 尚未发布安装包/)
-  assert.equal(rows()[2].querySelector('.tool-package-card-action').disabled, true)
+  assert.equal(rows().length, 2)
   assert.equal(rows()[1].querySelector('.tool-package-card-action').textContent.trim(), '已安装')
   assert.equal(rows()[1].querySelector('.tool-package-card-action').disabled, true)
   const search = document.querySelector('.adapter-hub__search')
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, '资讯')
+  const searchFor = value => act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, value)
     search.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
-  await act(async () => delay(260))
+  await searchFor('占位')
+  await act(() => delay(260))
+  assert.equal(rows().length, 0)
+  assert.match(document.querySelector('.adapter-hub__empty').textContent, /没有匹配的 Adapter/)
+  await searchFor('资讯')
+  await act(() => delay(260))
   assert.ok(calls.some(({ params }) => params.get('q') === '资讯' && params.get('page') === '1'))
   assert.deepEqual(rows().map(row => row.querySelector('.tool-package-entry__title').textContent), ['example.news'])
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, '')
-    search.dispatchEvent(new window.Event('input', { bubbles: true }))
-  })
+  await searchFor('')
   await act(async () => {
     rows()[0].querySelector('.tool-package-card-action').click()
     await delay(320)
@@ -464,12 +472,21 @@ test('renders the complete workspace and refreshes Adapter Skills only on the Sk
   assert.equal(refreshCalls().length, 0)
   await act(async () => topTabs()[1].click())
   assert.equal(refreshCalls().length, 1)
-  assert.equal(document.querySelector('h1').textContent, 'Skills')
+  const intro = document.querySelector('.tool-package-list-page__intro')
+  assert.equal(intro.querySelector('h1').textContent, 'Skills')
+  assert.ok(intro.querySelector('button[aria-label="添加 Skill"]'))
+  assert.equal(intro.querySelector('p'), null)
+  assert.ok(intro.nextElementSibling.matches('.skill-catalog-toolbar'))
   const skillRows = [...document.querySelectorAll('.tool-package-entry--skill')]
   const siteSkill = skillRows.find(row => row.textContent.includes(`webcli-${site.id}`))
   const publicSkill = skillRows.find(row => row.textContent.includes('example-public-skill'))
   assert.match(siteSkill.textContent, /Adapter 版本 1\.0\.0/)
   assert.doesNotMatch(publicSkill.textContent, /Adapter 版本/)
+  await act(async () => publicSkill.click())
+  assert.match(document.querySelector('.tool-package-editor-pane').textContent, /SKILL\.md/)
+  assert.equal(document.querySelector('[aria-label="Skill 编辑视图"]'), null)
+  await act(async () => button('Skill 列表').click())
+  assert.ok(document.querySelector('.skill-catalog-toolbar'))
   await act(async () => topTabs()[2].click())
   assert.equal(document.querySelector('h1').textContent, '场景')
   assert.match(document.body.textContent, /Adapter 版本 1\.0\.0/)
