@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import MessageItem from './MessageItem.jsx'
+import WorkingIndicator from './WorkingIndicator.jsx'
 import SaveCodewordModal from './SaveCodewordModal.jsx'
 import ComplexTaskPlanPanel from './ComplexTaskPlanPanel.jsx'
 import { useWorksStore } from '../../store/works.js'
@@ -175,6 +176,9 @@ export default function MessageList({ messages, streaming, compactionStatus, wor
     const total = Math.floor((heartbeat.total_ms ?? 600_000) / 1000)
     return `请求超时（${elapsed}s/${total}s）`
   })()
+
+  const isCompacting = compactionStatus === 'compacting'
+  const showWorking = streaming && !isCompacting && messages.at(-1)?.role === 'assistant'
 
   const scrollToBottom = () => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -406,9 +410,8 @@ export default function MessageList({ messages, streaming, compactionStatus, wor
             <MessageItem
               message={msg}
               workId={workId}
-              isLast={i === messages.length - 1}
               streaming={streaming && (i === messages.length - 1 || (!!msg.streamingTurnId && msg.streamingTurnId === messages.at(-1)?.streamingTurnId))}
-              compacting={compactionStatus === 'compacting'}
+              compacting={isCompacting}
               compactAssistant={msg.role === 'assistant' && messages[i - 1]?.role === 'assistant'}
               plan={planAnchor?.messageIndex === i ? displayPlan : null}
               planSnapshot={effectivePlanSnapshots[i] ?? null}
@@ -452,6 +455,7 @@ export default function MessageList({ messages, streaming, compactionStatus, wor
           </span>
         </div>
       )}
+      {showWorking && <WorkingIndicator />}
       <div ref={bottomRef} />
       </div>
 
