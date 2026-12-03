@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { calibrateCompactedContextSnapshot, calibrateContextSnapshot, contextUsagePercent, createContextTokenAnchor, createEmptyContextSnapshot, formatContextTokens, normalizeContextSnapshot, projectIncrementalContextSnapshot } from '../utils/context-snapshot.js'
 import { formatContextLimitInput, parseContextLimitInput } from '../utils/context-window.js'
 import { useWorksStore } from '../store/works.js'
-
 describe('context snapshot display helpers', () => {
   it('uses the current configured window for old snapshots without losing measured usage', () => {
     const previous = { ...createEmptyContextSnapshot(1000000), estimated_total_tokens: 40000,
@@ -15,6 +14,19 @@ describe('context snapshot display helpers', () => {
     assert.equal(contextUsagePercent(snapshot), 25)
     assert.equal(previous.context_limit, 1000000)
     assert.equal(normalizeContextSnapshot(previous).context_limit, 1000000)
+  })
+
+  it('updates the displayed percentage for consecutive model requests within a turn', () => {
+    const workId = 'fixture-live-context'
+    const start = createEmptyContextSnapshot(64_000)
+    for (const tokens of [13_000, 42_000, 30_000]) {
+      const snapshot = calibrateContextSnapshot({ ...start, phase: 'model_usage' }, tokens)
+      useWorksStore.getState().setContextSnapshot(workId, snapshot)
+      const shown = normalizeContextSnapshot(useWorksStore.getState().contextSnapshots[workId])
+      assert.equal(shown.phase, 'model_usage')
+      assert.equal(shown.displayed_total_tokens, tokens)
+      assert.equal(contextUsagePercent(shown), tokens / 64_000 * 100)
+    }
   })
 
   it('provides a resident empty snapshot before a task has context usage', () => {

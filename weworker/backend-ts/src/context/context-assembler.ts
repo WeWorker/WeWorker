@@ -175,7 +175,24 @@ export function createTurnContextCollector(requestSnapshot: ContextSnapshot) {
   const toolCalls = new Map<string, { name: string; result?: string }>()
   const skillTexts = new Map<string, string>()
 
+  function snapshot(inputTokens: number | undefined): ContextSnapshot {
+    const toolText = [...toolCalls.entries()]
+      .filter(([id]) => !skillTexts.has(id))
+      .map(([, tool]) => `\n[Tool] ${tool.name}${tool.result ? `\n${tool.result}` : ''}`)
+      .join('')
+    const skillTokens = [...skillTexts.values()].reduce((sum, text) => sum + estimateContextTokens(text), 0)
+    return buildTurnEndContextSnapshot({
+      ...requestSnapshot,
+      categories: requestSnapshot.categories.map(item => item.id === 'skills'
+        ? { ...item, estimated_tokens: item.estimated_tokens + skillTokens }
+        : item),
+    }, `${assistantText}${toolText}`, inputTokens)
+  }
+
   return {
+    modelUsage(inputTokens: number): ContextSnapshot {
+      return { ...snapshot(inputTokens), phase: 'model_usage' }
+    },
     observe(event: TurnContextEvent): void {
       if (event.type === 'skill_context' && event.id && event.content) {
         skillTexts.set(event.id, event.content)
@@ -196,26 +213,8 @@ export function createTurnContextCollector(requestSnapshot: ContextSnapshot) {
       { type: 'context_snapshot'; context: ContextSnapshot },
       { type: 'done' },
     ] {
-      const toolText = [...toolCalls.entries()]
-        .filter(([id]) => !skillTexts.has(id))
-        .map(([, tool]) => tool)
-        .map((tool) => `\n[Tool] ${tool.name}${tool.result ? `\n${tool.result}` : ''}`)
-        .join('')
-      const skillTokens = [...skillTexts.values()].reduce((sum, text) => sum + estimateContextTokens(text), 0)
-      const snapshot = {
-        ...requestSnapshot,
-        estimated_total_tokens: requestSnapshot.estimated_total_tokens + skillTokens,
-        categories: requestSnapshot.categories.map(item => item.id === 'skills'
-          ? { ...item, estimated_tokens: item.estimated_tokens + skillTokens }
-          : item),
-      }
-      const context = buildTurnEndContextSnapshot(
-        snapshot,
-        `${assistantText}${toolText}`,
-        actualInputTokens,
-      )
       return [
-        { type: 'context_snapshot', context },
+        { type: 'context_snapshot', context: snapshot(actualInputTokens) },
         { type: 'done' },
       ]
     },

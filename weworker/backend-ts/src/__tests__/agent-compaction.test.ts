@@ -675,6 +675,26 @@ it.each(['qa_only', 'no_bash', 'full', 'workspace', 'ask'] as const)(
   },
 )
 
+it('publishes per-request context usage during a tool loop independently of billing totals', async () => {
+  mocks.query.mockImplementation(() => ({
+    async *[Symbol.asyncIterator]() {
+      yield { type: 'stream_event', event: { type: 'message_start', message: { usage: { input_tokens: 100, cache_read_input_tokens: 400 } } } }
+      yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'public-read', content: 'Public fixture output. '.repeat(200) }] } }
+      yield { type: 'stream_event', parent_tool_use_id: 'public-child', event: { type: 'message_start', message: { usage: { input_tokens: 10000 } } } }
+      yield { type: 'stream_event', event: { type: 'message_start', message: { usage: { input_tokens: 0 } } } }
+      yield { type: 'stream_event', event: { type: 'message_delta', usage: { input_tokens: 700, cache_read_input_tokens: 400 } } }
+      yield { type: 'result', subtype: 'success', usage: { input_tokens: 9999 } }
+    }, close() {},
+  }))
+  const events = await collect([message('fixture', 'Read the sample')], { streaming: true, channelPermissionMode: 'full', workId: undefined })
+  const live = events.filter(event => event.context?.phase === 'model_usage')
+  expect(live.map(event => event.context?.displayed_total_tokens)).toEqual([500, 1100])
+  const conversationTokens = (event: typeof live[number]) => event.context!.categories.find(category => category.id === 'conversation')!.estimated_tokens
+  expect(conversationTokens(live[1])).toBeGreaterThan(conversationTokens(live[0]))
+  expect(events.indexOf(live[1])).toBeLessThan(events.findIndex(event => event.type === 'usage'))
+  expect(events.find(event => event.context?.phase === 'turn_end')?.context?.actual_input_tokens).toBe(1100)
+})
+
 it.each(['channel', 'desktop'])('recovers a %s overflow once with the original question and completed tool results', async entry => {
   const original = history()
   const saved = structuredClone(original)
