@@ -29,3 +29,12 @@ npm run dev
 - 站点清单：`src/lib/sites.json`（与仓库根 `adapters/` 对齐）
 - 外链与仓库地址：`src/lib/siteConfig.js`
 - 设计系统备忘：`design-system/weworker-open/`
+
+## 键盘与无障碍检查
+
+改动官网的导航、按钮或链接后，请用键盘走一遍（`npm run build && npm run preview`）：
+
+1. 在每个页面按 `Tab`：第一次应出现“跳到主要内容”链接，按 `Enter` 后焦点进入 `<main>`；之后依次经过导航、页面内容和页脚，顺序与视觉顺序一致。
+2. 每个可聚焦元素都要有可见的焦点环（`src/index.css` 中的 `:focus-visible`，2px 实线轮廓）。在浅色和深色主题下各看一次。
+3. 只有图标的链接或按钮要有 `aria-label`；装饰性图标和图片用 `aria-hidden` 或空 `alt`。多个 `<nav>` 要有各自的 `aria-label`，当前页的链接要有 `aria-current="page"`。
+4. `Ctrl/⌘ + K` 打开命令面板后，焦点在搜索框，`Esc` 关闭。

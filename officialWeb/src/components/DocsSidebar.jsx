@@ -6,7 +6,7 @@ export default function DocsSidebar() {
   const activeSlug = slug || 'introduction'
 
   return (
-    <nav className="w-64 flex-shrink-0 pr-4">
+    <nav aria-label="文档目录" className="w-64 flex-shrink-0 pr-4">
       <div className="sticky top-20 space-y-6 border-r border-border/60 pr-3">
         {DOCS_SIDEBAR.map((group) => (
           <div key={group.group}>
@@ -41,7 +41,11 @@ export default function DocsSidebar() {
 
                 return (
                   <li key={key}>
-                    <Link to={`/docs/${item.slug}`} className={className}>
+                    <Link
+                      to={`/docs/${item.slug}`}
+                      className={className}
+                      aria-current={activeSlug === item.slug ? 'page' : undefined}
+                    >
                       {item.title}
                     </Link>
                   </li>

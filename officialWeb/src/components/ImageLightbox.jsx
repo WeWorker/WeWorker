@@ -25,6 +25,9 @@ export default function ImageLightbox() {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="图片预览，按 Esc 关闭"
       onClick={close}
       style={{
         position: 'fixed',

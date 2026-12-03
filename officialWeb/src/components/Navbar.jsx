@@ -16,9 +16,10 @@ export default function Navbar({ theme, onToggleTheme }) {
           WeWorker
         </Link>
 
-        <nav className="flex items-center gap-1.5">
+        <nav aria-label="主导航" className="flex items-center gap-1.5">
           <Link
             to="/docs/quick-start"
+            aria-current={pathname.startsWith('/docs') ? 'page' : undefined}
             className={`px-3 py-1.5 rounded-md text-sm transition-colors ${
               pathname.startsWith('/docs')
                 ? 'text-[rgb(var(--color-text))] bg-surface'
@@ -29,6 +30,7 @@ export default function Navbar({ theme, onToggleTheme }) {
           </Link>
           <Link
             to="/download"
+            aria-current={pathname === '/download' ? 'page' : undefined}
             className={`px-3 py-1.5 rounded-md text-sm transition-colors ${
               pathname === '/download'
                 ? 'text-[rgb(var(--color-text))] bg-surface'
@@ -39,6 +41,7 @@ export default function Navbar({ theme, onToggleTheme }) {
           </Link>
           <Link
             to="/stats"
+            aria-current={pathname === '/stats' ? 'page' : undefined}
             className={`px-3 py-1.5 rounded-md text-sm transition-colors ${
               pathname === '/stats'
                 ? 'text-[rgb(var(--color-text))] bg-surface'

@@ -87,6 +87,7 @@ export default function CommandPalette() {
           <input
             ref={inputRef}
             type="search"
+            aria-label="搜索命令"
             className="cmd-input"
             placeholder="搜索命令：下载、文档、示例…"
             value={query}

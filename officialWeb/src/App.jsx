@@ -35,10 +35,11 @@ function AppShell({ theme, onToggleTheme }) {
 
   return (
     <div className="page-shell min-h-screen flex flex-col bg-bg text-[rgb(var(--color-text))]">
+      <a href="#main-content" className="skip-link">跳到主要内容</a>
       <SiteBackground variant={isHome ? 'home' : 'plain'} />
       <CursorGlow />
       <Navbar theme={theme} onToggleTheme={onToggleTheme} />
-      <main className="flex-1 pt-14">
+      <main id="main-content" tabIndex={-1} className="flex-1 pt-14">
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/download" element={<Download />} />

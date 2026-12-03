@@ -429,9 +429,34 @@ body {
   border: 0;
 }
 
-:where(a, button, input, [role='button'], summary):focus-visible {
+:where(a, button, input, select, textarea, [role='button'], [tabindex]:not([tabindex='-1']), summary):focus-visible {
+  /* A real outline (not only a box-shadow) so the ring also shows in forced-colors / high-contrast mode. */
+  outline: 2px solid rgb(var(--color-accent));
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px rgb(var(--color-bg));
+}
+
+/* The page is focused by the skip link; it does not need a ring. */
+main:focus {
   outline: none;
-  box-shadow: 0 0 0 2px rgb(var(--color-bg)), 0 0 0 4px rgb(var(--color-accent) / 0.55);
+}
+
+.skip-link {
+  position: fixed;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 100;
+  padding: 0.5rem 0.9rem;
+  border-radius: 0.5rem;
+  background: rgb(var(--color-bg));
+  color: rgb(var(--color-text));
+  border: 1px solid rgb(var(--color-accent));
+  font-size: 0.875rem;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
 }
 
 :where(a, button, [role='button']) {
@@ -629,6 +654,12 @@ body {
   border-radius: 1rem;
   overflow: hidden;
   box-shadow: 0 24px 64px -24px rgb(var(--color-accent) / 0.25);
+}
+
+/* .cmd-input removes its own outline, so show the focus on the row around it. */
+.cmd-input-wrap:focus-within {
+  outline: 2px solid rgb(var(--color-accent));
+  outline-offset: -2px;
 }
 
 .cmd-input-wrap {

@@ -266,7 +266,7 @@ function DocsToc({ headings, activeId }) {
       <div className="text-[11px] font-semibold text-muted uppercase tracking-widest mb-3">
         本页目录
       </div>
-      <nav>
+      <nav aria-label="本页目录">
         <ul className="space-y-0.5">
           {headings.map(h => (
             <li key={h.id}>
