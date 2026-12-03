@@ -21,6 +21,8 @@ npm run dev
 
 公开仓库 CI 会通过 `scripts/check-public-config.mjs` 校验上述版本与 `weworker/package.json` 一致。
 
+安装包文件名和下载链接由 `scripts/check-download-links.mjs` 校验：官网 `downloadConfig.js`、`public/downloads/README.md` 的命名规则、`README.md` 与 `README_CN.md` 的平台列表，都要与 `weworker/package.json` 里 electron-builder 的 `artifactName` 一致。该脚本只读本地文件，不联网，也不下载安装包。本地运行：`node scripts/check-download-links.mjs`。
+
 ## 结构
 
 - 落地页：`src/pages/Landing.jsx`
