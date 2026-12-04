@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { nullAuth } from './auth.js'
+import { createDesktopDeviceRoutes } from './desktop-device.js'
 import { readAdapterPackage } from '../lib/adapt-package.js'
 import { artifactForAdapter, artifactForAdapterVersion, artifactForSite, getAdapter, getCommand, getSite, incrementAdapterDownload, incrementSiteDownload, listAdapters, listAdapterCommands, listAdapterReleases, listCommands, listSites, createAccessToken, listAccessTokens, revokeAccessToken, listFavorites, addFavorite, removeFavorite, listManagedAdapters, checkAdapterPublish, preflightAdapterPublish, importAdapter, addAdapterOwner, canManageAdapter, useridFromAccessToken, isAdmin, adapterVersionIndex, upsertExperience, listExperiences } from './db.js'
 
@@ -57,9 +58,11 @@ function staticFile(res, webDir, pathname) {
 }
 
 export function createHandler({ db, dataDir, webDir, auth = nullAuth }) {
+  const handleDesktopDevice = createDesktopDeviceRoutes({ db, auth, sendJson })
   return async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://localhost')
+      if (await handleDesktopDevice(req, res, url)) return
       if (await auth.handleRoute(req, res, url)) return
       auth.attachUser(req)
       const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
@@ -134,7 +137,7 @@ export function createHandler({ db, dataDir, webDir, auth = nullAuth }) {
       // 批量发布预检：与正式发布复用 PAT、权限、版本规则，但不写文件或数据库。
       if (auth.configured && url.pathname === '/api/v1/adapters/publish-preflight' && req.method === 'POST') {
         const token = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1]
-        const userid = token ? useridFromAccessToken(db, token) : (req.oaUser?.userid || null)
+        const userid = token ? useridFromAccessToken(db, token, { allowDesktopPublish: true }) : (req.oaUser?.userid || null)
         if (!userid) return error(res, 401, 'UNAUTHORIZED', '请先登录或提供访问令牌（Authorization: Bearer ahp_...）')
         const chunks = []
         let totalBytes = 0
@@ -162,7 +165,7 @@ export function createHandler({ db, dataDir, webDir, auth = nullAuth }) {
       if (auth.configured && url.pathname === '/api/v1/adapters' && req.method === 'POST') {
         // 鉴权优先 PAT（webcli CLI 用），回退 session cookie（网页登录态）
         const token = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1]
-        const userid = token ? useridFromAccessToken(db, token) : (req.oaUser?.userid || null)
+        const userid = token ? useridFromAccessToken(db, token, { allowDesktopPublish: true }) : (req.oaUser?.userid || null)
         if (!userid) return error(res, 401, 'UNAUTHORIZED', '请先登录或提供访问令牌（Authorization: Bearer ahp_...）')
         const chunks = []
         let totalBytes = 0
@@ -280,7 +283,7 @@ export function createHandler({ db, dataDir, webDir, auth = nullAuth }) {
         }) })
       }
       if (auth.configured && url.pathname === '/api/v1/experiences' && req.method === 'POST') {
-        // 鉴权优先 PAT（webcli CLI 用），回退 session cookie（网页登录态）——与 POST /adapters 同款
+        // 修复经验写入沿用普通 PAT 或网页登录态，桌面发布凭证不具备此权限。
         const token = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1]
         const userid = token ? useridFromAccessToken(db, token) : (req.oaUser?.userid || null)
         if (!userid) return error(res, 401, 'UNAUTHORIZED', '请先登录或提供访问令牌（Authorization: Bearer ahp_...）')
