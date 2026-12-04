@@ -1918,7 +1918,8 @@ app.post('/adapter-hub/publisher/session-package', (req, res) => {
   try {
     const pkg = hubPublisher.takeSessionPackage(req.body?.upload_id)
     res.set({ 'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream',
-      'X-Adapter-Name': pkg.name, 'X-Adapter-Version': pkg.version, 'X-Adapter-SHA256': pkg.sha256 }).send(pkg.bytes)
+      'X-Adapter-Hub-Base': hubPublisher.hubBase, 'X-Adapter-Name': pkg.name,
+      'X-Adapter-Version': pkg.version, 'X-Adapter-SHA256': pkg.sha256 }).send(pkg.bytes)
   } catch (error) {
     res.status(error instanceof PublisherError ? error.status : 400).json({ detail: '无法使用此预览，请重新选择 Adapter。' })
   }

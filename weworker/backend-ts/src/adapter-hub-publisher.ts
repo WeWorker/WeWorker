@@ -60,6 +60,7 @@ export function createAdapterHubPublisher(endpoint = profile.endpoint, request =
   function cancelPending() { generation++; pending = undefined }
 
   return {
+    hubBase: base,
     async status() {
       if (!secure) return { available: false }
       const saved = token()
@@ -172,7 +173,9 @@ export function createAdapterHubPublisher(endpoint = profile.endpoint, request =
         const published = await call('adapters', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(bytes) }, saved)
         if (!published?.ok || published.name !== name || published.version !== version) throw new PublisherError(502, 'AdapterHub 返回了无效的发布结果。')
         staged = undefined
-        return { name, version, duplicate: published.duplicate === true, detailUrl: new URL(`sites/${encodeURIComponent(name)}`, base).href }
+        return { name, version, duplicate: published.duplicate === true,
+          ...(typeof published.owner === 'string' ? { userid: published.owner } : {}),
+          detailUrl: new URL(`sites/${encodeURIComponent(name)}`, base).href }
       } finally { publishing = false }
     },
   }
