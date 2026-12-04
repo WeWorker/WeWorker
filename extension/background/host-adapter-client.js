@@ -40,17 +40,26 @@ export function createHostAdapterClient(request) {
     async tool(toolName) {
       const result = await catalog();
       if (result?.available === false) throw new Error('Adapter catalog requires inspection before execution.');
-      for (const manifest of result?.adapters || []) {
-        const command = manifest.commands.find((entry) => entry.legacyNames?.includes(toolName));
-        if (command) return { managed: true, manifest, command };
+      const key = toolName.toLowerCase();
+      const name = [...managedNames].sort((a, b) => b.length - a.length).find((item) => key.startsWith(item.toLowerCase() + '.'));
+      if (name) {
+        const manifest = result?.adapters.find((entry) => entry.name === name);
+        if (!manifest) throw new Error('Selected Adapter command is unavailable; refresh the catalog.');
+        const callId = toolName.slice(name.length + 1);
+        const command = manifest.commands.find((entry) => entry.id === callId || entry.aliases?.includes(callId));
+        if (command && toolName.startsWith(name + '.')) return { managed: true, manifest, command };
       }
-      const name = [...managedNames].sort((a, b) => b.length - a.length).find((item) => toolName.startsWith(item + '.'));
-      if (!name) return { managed: false };
-      const manifest = result?.adapters.find((entry) => entry.name === name);
-      const callId = toolName.slice(name.length + 1);
-      const command = manifest?.commands.find((entry) => entry.id === callId || entry.aliases?.includes(callId));
-      if (!manifest || !command) throw new Error('Selected Adapter command is unavailable; refresh the catalog.');
-      return { managed: true, manifest, command };
+      let legacy;
+      for (const manifest of result?.adapters || []) {
+        for (const command of manifest.commands) {
+          if (!command.legacyNames?.some(alias => alias.toLowerCase() === key)) continue;
+          if (legacy) throw new Error('Ambiguous legacy Adapter command; use a qualified command name.');
+          legacy = { managed: true, manifest, command };
+        }
+      }
+      if (legacy) return legacy;
+      if (name) throw new Error('Selected Adapter command is unavailable; refresh the catalog.');
+      return { managed: false };
     },
     async bundle(manifest) {
       const snapshot = manifest?._hostSnapshot;

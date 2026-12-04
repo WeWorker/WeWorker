@@ -79,6 +79,33 @@ describe('same-package command aliases', () => {
     expect(managedAdapterSkill(view)).toContain('`legacy.demo.list_items`');
   });
 
+  it('prefers qualified commands over peer legacy names and blocks fallback after disable', () => {
+    const peer = install({ ...manifest([command('peer-list', [], ['demo.list-items', 'demo.list_items', 'legacy.peer.list'])]), name: 'peer' });
+    const owner = install();
+    for (const name of ['demo.list-items', 'demo.list_items']) {
+      expect(resolveAdapterCall(name)).toMatchObject({ command: { id: 'list-items' }, snapshot: { name: 'demo', digest: owner.digest } });
+      expect(resolveV2Tool(name)).toMatchObject({ adapter: { name: 'demo' }, command: { id: 'list-items' } });
+    }
+    selectAdapter('demo', 'disabled');
+    for (const name of ['demo.list-items', 'demo.list_items', 'DEMO.list-items']) {
+      expect(() => resolveAdapterCall(name)).toThrow(/unavailable/);
+      expect(resolveV2Tool(name)).toBeNull();
+    }
+    expect(resolveAdapterCall('legacy.peer.list').snapshot.digest).toBe(peer.digest);
+    expect(resolveV2Tool('legacy.peer.list').adapter.name).toBe('peer');
+  });
+
+  it('keeps a conflicting legacy name unavailable to every claimant, including the third', () => {
+    for (const name of ['first', 'second', 'third']) {
+      install({ ...manifest([command('list', [], ['legacy.shared', `legacy.${name}`])]), name });
+      if (name !== 'first') {
+        expect(() => resolveAdapterCall('legacy.shared')).toThrow(/ambiguous/i);
+        expect(resolveV2Tool('legacy.shared')).toBeNull();
+      }
+      expect(resolveAdapterCall(`legacy.${name}`).snapshot.name).toBe(name);
+    }
+  });
+
   it('resolves a single canonical command and snapshot across host, facade and Extension', async () => {
     const installed = install();
     const canonical = resolveAdapterCall('demo.list-items');

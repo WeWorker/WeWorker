@@ -169,16 +169,16 @@ it.each([
   expect(readDesktopAdapterCatalogInputs().state.installations[id]?.digest).toBe(original.digest)
 })
 
-it('explains a Hub install domain conflict and permits retry after disabling the conflicting Adapter', async () => {
+it('installs a Hub Adapter alongside an enabled package for the same host', async () => {
   const existing = 'existing.example.com'
-  installAdapter({ files: files('1.0.0', ['example.com'], existing), origin })
+  const peer = installAdapter({ files: files('1.0.0', ['example.com'], existing), origin: { kind: 'generated' } })
   const updater = createAdapterUpdates({ source: feed() })
-  const error = await updater.installFromHub(id, '1.1.0').catch(cause => cause)
-  expect(error).toMatchObject({ code: 'ADAPTER_DOMAIN_CONFLICT' })
-  expect(adapterUpdateErrorMessage(error)).toContain('站点匹配规则与已启用的 Adapter 冲突')
-  expect(readDesktopAdapterCatalogInputs().state.installations[id]).toBeUndefined()
-  expect(toggleDesktopAdapter(existing)).toBe(false)
   await expect(updater.installFromHub(id, '1.1.0')).resolves.toEqual({ name: id, version: '1.1.0' })
+  expect(describeDesktopAdapters().adapters).toMatchObject([
+    { id, managed: { enabled: true, version: '1.1.0', diagnostics: [] } },
+    { id: existing, managed: { enabled: true, version: '1.0.0', digest: peer.digest, diagnostics: [] } },
+  ])
+  expect(readDesktopAdapterCatalogInputs().state.installations[existing]?.origin).toEqual({ kind: 'generated' })
 })
 
 it('rejects an update if the local selection changes during download', async () => {
