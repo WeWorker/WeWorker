@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { DownOutlined } from '@ant-design/icons'
 import SiteIcon from '../icons/SiteIcon.jsx'
 import { fetchAdapterHubDetail } from '../../api/adapter-hub-api.js'
+import { publishedAdapterUser } from '../../utils/adapter-publish-attribution.js'
 import { installedAdapterVersion } from '../../api/adapter-updates-api.js'
 import { showNotification, useNotificationsStore } from '../../store/notifications.js'
 import { shortToolName } from '../../utils/tool-name.js'
@@ -60,11 +61,28 @@ export default function AdapterDetailView({ mode, site, entry, onClose, action }
     }
   }, [remote, id, attempt])
 
+  const localVersion = remote ? null : installedAdapterVersion(site)
+  const knownUser = remote ? null : publishedAdapterUser(id, localVersion) || site.uploader
+  const [releaseUser, setReleaseUser] = useState(null)
+  useEffect(() => {
+    if (remote || knownUser || !localVersion || localVersion === '未知') return
+    // Old local installs have no uploader. Fetch only the missing attribution;
+    // the page content remains local and usable even when the Hub is offline.
+    const controller = new AbortController()
+    fetchAdapterHubDetail(id, controller.signal).then(record => {
+      if (!controller.signal.aborted && record?.name === id && record.version === localVersion && typeof record.publishedBy === 'string') {
+        setReleaseUser({ id, version: localVersion, user: record.publishedBy.trim() })
+      }
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [remote, knownUser, id, localVersion])
+
   const detail = remote ? hubDetail : site
   const name = remote ? detail?.display || entry.name : site.name
   const commands = (remote ? detail?.commands : detail?.tools) || []
   const scenarios = detail?.scenarios || []
-  const uploader = detail?.uploader || '未知'
+  const uploader = (remote ? detail?.publishedBy || detail?.uploader : knownUser ||
+    (releaseUser?.id === id && releaseUser.version === localVersion && releaseUser.user)) || '未知'
   const domains = [...new Set([detail?.domains, detail?.match].filter(Array.isArray).flat()
     .filter(value => typeof value === 'string' && value.trim()))]
   return (

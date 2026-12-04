@@ -3177,13 +3177,25 @@ html.dark .tool-package-list-item.is-active:hover {
   overflow: hidden;
 }
 
-.adapter-view-tabs {
+.adapter-workspace__header {
   display: flex;
-  flex: 0 0 auto;
-  gap: 22px;
-  padding: 16px 32px 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+  padding: 10px 32px 0;
+  min-height: 32px;
+  box-sizing: content-box;
   background: var(--bg-primary);
 }
+
+.adapter-view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.adapter-workspace__actions { flex: none; }
 
 .adapter-view-tabs button {
   padding: 0 0 4px;

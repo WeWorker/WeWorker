@@ -5,6 +5,7 @@ import { useSitesStore } from '../../store/sites.js'
 import AppSwitch from '../common/AppSwitch.jsx'
 import SiteIcon from '../icons/SiteIcon.jsx'
 import AdapterDetailView from './AdapterDetailView.jsx'
+import AdapterHubPublisher from './AdapterHubPublisher.jsx'
 import AdapterTransferButton from './AdapterTransferButton.jsx'
 import './adapter-management.css'
 import './adapter-hub.css'
@@ -29,6 +30,7 @@ export default function AdapterManagement() {
   const [operation, setOperation] = useState(null)
   const [transfer, setTransfer] = useState(null)
   const [selectedSite, setSelectedSite] = useState(null)
+  const [publishSource, setPublishSource] = useState(null)
   const [query, setQuery] = useState('')
   const runningOperation = useRef(false)
   const reportedToggleError = useRef(null)
@@ -142,6 +144,8 @@ export default function AdapterManagement() {
           aria-label="搜索已安装的 Adapter"
         />
       </div>
+      {publishSource && <AdapterHubPublisher source={publishSource} onClose={() => setPublishSource(null)}
+        onPublished={() => setSnapshot(null)} />}
       {visibleIds.length > 0 ? (
         <div className="tool-package-card-grid" role="list" aria-label="已安装的 Adapter">
           {visibleIds.map(id => {
@@ -149,6 +153,7 @@ export default function AdapterManagement() {
             const name = site?.name || id
             const item = Object.hasOwn(items, id) ? items[id] : null
             const available = snapshot?.status === 'ready' && item?.status === 'available' && item.latestVersion
+            const canPublish = snapshot?.status === 'ready' && site && item?.hubMissing === true
             return (
               <article key={id} role="listitem" className="tool-package-entry tool-package-entry--adapter" onClick={() => setSelectedSite(site || { id, name, version: item?.currentVersion })} onKeyDown={event => {
                    if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return
@@ -164,12 +169,18 @@ export default function AdapterManagement() {
                   <AdapterTransferButton job={transfer ?? { status: 'downloading' }} entry={{ name }} activeLabel="更新中…" minimumWaitingProgress={50} />
                 ) : <button
                   type="button"
-                  className={`tool-package-card-action${available ? ' is-update' : ''}`}
+                  className={`tool-package-card-action${available || canPublish ? ' is-update' : ''}`}
                   disabled={unavailable || (available && togglingIds.includes(id))}
-                  aria-label={available ? `更新 ${name} 至 ${item.latestVersion}` : `检测 ${name} 最新版本`}
-                  onClick={event => { event.stopPropagation(); available ? run('apply', id, item.latestVersion) : run('check', id) }}
+                  aria-haspopup={canPublish ? 'dialog' : undefined}
+                   aria-label={canPublish ? `上传 ${name}` : available ? `更新 ${name} 至 ${item.latestVersion}` : `检测 ${name} 最新版本`}
+                  onClick={event => {
+                     event.stopPropagation()
+                     if (canPublish) setPublishSource({ id })
+                     else if (available) void run('apply', id, item.latestVersion)
+                     else void run('check', id)
+                   }}
                 >
-                  {operation?.id === id ? '检测中…' : available ? '更新' : '检测'}
+                  {operation?.id === id ? '检测中…' : canPublish ? '上传' : available ? '更新' : '检测'}
                 </button>}
                 <div className="tool-package-entry__footer">
                   <div className="adapter-management__versions">

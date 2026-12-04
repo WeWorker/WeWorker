@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchAdapterHub, fetchAdapterHubInstallProgress, installAdapterFromHub } from '../../api/adapter-hub-api.js'
+import { discardHubAdapterPreview, fetchAdapterHub, fetchAdapterHubInstallProgress, installAdapterFromHub } from '../../api/adapter-hub-api.js'
 import { showNotification, useNotificationsStore } from '../../store/notifications.js'
 import { useSitesStore } from '../../store/sites.js'
 import SiteIcon from '../icons/SiteIcon.jsx'
 import AdapterDetailView from './AdapterDetailView.jsx'
+import AdapterHubPublisher from './AdapterHubPublisher.jsx'
 import './adapter-hub.css'
 
 import TransferButton from './AdapterTransferButton.jsx'
+import { createPortal } from 'react-dom'
+import { Plus } from 'lucide-react'
 
-export default function AdapterHub() {
+export default function AdapterHub({ actionSlot } = {}) {
   const addInstalledSite = useSitesStore(state => state.addInstalledSite)
   const [entries, setEntries] = useState(null)
   const [failed, setFailed] = useState(false)
@@ -21,12 +24,47 @@ export default function AdapterHub() {
   const [installed, setInstalled] = useState(() => new Map())
   const [reloadTick, setReloadTick] = useState(0)
   const [selectedEntry, setSelectedEntry] = useState(null)
+  const [publishSource, setPublishSource] = useState(null)
+  const filePicker = useRef(null)
+  const pickerLifetime = useRef(null)
+  const pendingPicker = useRef(false)
+  const [picking, setPicking] = useState(false)
   const submitting = useRef(new Set())
   const progressRevision = useRef(0)
   const gridRef = useRef(null)
   const footerRef = useRef(null)
   const feed = useRef(null)
   const needle = query.trim()
+
+  useEffect(() => {
+    const controller = new AbortController()
+    pickerLifetime.current = controller.signal
+    return () => controller.abort()
+  }, [])
+
+  async function choosePackage() {
+    if (!window.electronAPI?.pickAdapterHubPackage) {
+      filePicker.current?.click()
+      return
+    }
+    if (pendingPicker.current) return
+    const signal = pickerLifetime.current
+    pendingPicker.current = true
+    setPicking(true)
+    try {
+      const preview = await window.electronAPI.pickAdapterHubPackage()
+      if (signal.aborted) {
+        if (preview?.upload_id) void discardHubAdapterPreview(preview.upload_id).catch(() => {})
+      } else if (preview) {
+        setPublishSource({ preview })
+      }
+    } catch {
+      if (!signal.aborted) showNotification('无法预览 Adapter 包。请选择有效的 .zip 或 .adapt 文件（最大 32 MiB）。', { type: 'error' })
+    } finally {
+      pendingPicker.current = false
+      if (!signal.aborted) setPicking(false)
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -160,8 +198,12 @@ export default function AdapterHub() {
     } />
   }
 
+  const uploadButton = <button type="button" className="tool-package-list-page__primary" aria-label="上传 Adapter" aria-haspopup="dialog" disabled={picking} onClick={choosePackage}>
+    <Plus size={14} aria-hidden="true" /><span>{picking ? '正在读取…' : '上传'}</span>
+  </button>
   return (
     <section className="tool-package-list-page adapter-hub" aria-label="AdapterHub">
+      {actionSlot ? createPortal(uploadButton, actionSlot) : actionSlot === undefined && uploadButton}
       <div className="adapter-hub__toolbar">
         <input
           type="search"
@@ -171,7 +213,13 @@ export default function AdapterHub() {
           placeholder="搜索 Adapter"
           aria-label="搜索 AdapterHub"
         />
+        <input ref={filePicker} type="file" accept=".zip,.adapt" hidden onChange={event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (file) setPublishSource({ file })
+        }} />
       </div>
+      {publishSource && <AdapterHubPublisher source={publishSource} onClose={() => setPublishSource(null)} onPublished={() => setReloadTick(tick => tick + 1)} />}
       {entries === null ? null : failed ? (
         <div className="adapter-hub__empty">
           <span>AdapterHub 暂不可用，请稍后重试。</span>
