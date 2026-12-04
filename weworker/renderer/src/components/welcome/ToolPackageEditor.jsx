@@ -917,6 +917,7 @@ export default function ToolPackageEditor({
   const isEditorPage = page === TOOL_PACKAGE_EDITOR_PAGE
   const isAdapterWorkspace = workspaceTab === WORKSPACE_TAB_ADAPTERS
   const [adapterView, setAdapterView] = useState('manage')
+  const [adapterActionSlot, setAdapterActionSlot] = useState(null)
   const [selectedToolKey, setSelectedToolKey] = useState('')
 
   React.useEffect(() => {
@@ -1756,25 +1757,28 @@ export default function ToolPackageEditor({
             </main>
           ) : isAdapterWorkspace ? (
             <div className="adapter-workspace">
-              <div className="adapter-view-tabs" role="tablist" aria-label="Adapter 视图">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={adapterView === 'manage'}
-                  onClick={() => setAdapterView('manage')}
-                >
-                  已安装 Adapter
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={adapterView === 'hub'}
-                  onClick={() => setAdapterView('hub')}
-                >
-                  AdapterHub
-                </button>
+              <div className="adapter-workspace__header">
+                <div className="adapter-view-tabs" role="tablist" aria-label="Adapter 视图">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={adapterView === 'manage'}
+                    onClick={() => setAdapterView('manage')}
+                  >
+                    已安装 Adapter
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={adapterView === 'hub'}
+                    onClick={() => setAdapterView('hub')}
+                  >
+                    AdapterHub
+                  </button>
+                </div>
+                <div className="adapter-workspace__actions" ref={setAdapterActionSlot} />
               </div>
-              {adapterView === 'manage' ? <AdapterManagement /> : <AdapterHub />}
+              {adapterView === 'manage' ? <AdapterManagement /> : <AdapterHub actionSlot={adapterActionSlot} />}
             </div>
           ) : (
             <section

@@ -108,6 +108,24 @@ ADAPTERHUB_AUTH_MODULE=/path/to/your-auth.mjs
 
 模块导出 `createAuthProvider({ db })`，返回 `{ handleRoute(req,res,url), attachUser(req), sendMe(req,res), configured }`；`configured=true` 时服务端才会挂载发布（`POST /api/v1/adapters`、`publish-preflight`）与令牌管理（`/api/v1/me/tokens`）路由。管理员通过 `ADAPTERHUB_ADMINS` 标记，用 `webcli adapterhub publish <dir|file.adapt>` 更新目录（令牌：`webcli adapterhub login <PAT>`）。
 
+### 桌面发布授权
+
+启用认证模块后，`POST /api/v1/desktop/device/start` 返回 `device_code`、`user_code`、`verification_uri_complete`、`expires_in`、`interval`。桌面端以配置的 Hub 根地址（末尾补 `/`）解析相对的 `verification_uri_complete`，保留反向代理路径前缀。用户在 Hub 网页登录后输入桌面端显示的授权码，确认授予发布权限。
+
+桌面端每隔 `interval` 秒向 `POST /api/v1/desktop/device/poll` 发送 JSON `{device_code}`。响应状态为 `pending`、`slow_down`、`expired` 或 `confirmed`。只有第一次成功领取返回 `token`、`expires_at`（Unix 毫秒）和 `userid`。授权请求在 5 分钟内有效，仅保存在当前 Hub 进程中。使用多个实例时，须把一次授权的发起、网页确认和轮询路由到同一实例。
+
+桌面发布令牌有效期为 30 天，仅用于发布、发布预检和自身会话管理。持令牌调用 `GET /api/v1/desktop/session` 可查询 `{userid,expires_at}`，调用 `DELETE /api/v1/desktop/session` 可撤销。用户也可在 Hub 的访问令牌设置中撤销。无凭证的 `GET /api/v1/desktop/session` 仅返回 `{available:true}`，用于识别启用了桌面发布授权的 Hub。
+
+### 从 WeWorker 发布
+
+在 AdapterHub 页签右上角点「上传」，选择本地 ZIP 或 `.adapt` 文件；也可以在「已安装 Adapter」中，点击远端目录尚未收录的本地包上的「上传」。两种方式都会先在本机解析名称、版本、描述和命令；预览不会发布，也不会要求登录。发布时服务器仍会检查权限和版本冲突。
+
+使用既有 Hub 网页登录的桌面发行版可选择启用独立持久浏览器会话。扫码后由 Hub 的 `/api/v1/me` 确认身份，WeWorker 内的二次确认展示账号、包名和版本；用户确认后才发布。此模式不要求部署上述设备授权接口，不读取或复制浏览器 Cookie，也不会在会话失效时静默切换其他账号。只读部署不会因出现桌面上传入口而获授写权限。
+
+浏览器会话模式默认关闭。发行方可在已打包应用的 `electron/hub-login-profile.json` 中设置 `enabled: true`、`base` 和 `loginOrigins`：`base` 必须与桌面后端预览包的 Hub 根地址一致，`loginOrigins` 仅列受信任的登录源。优先使用 HTTPS；不得把账号、Cookie 或令牌打入配置。公开构建不附带部署专用配置。
+
+发布完成后可打开 Hub 详情页。「设置 → 登录凭证」可检查当前发布授权，并在需要时退出账号。
+
 ## API（只读面）
 
 `GET /api/v1/healthz`、`GET /api/v1/adapters`（分页/检索/排序）、`GET /api/v1/adapters/index`（name/version/sha256 轻量索引）、`GET /api/v1/adapters/:name`、`/versions`、`/commands`、`/download`，以及 v1 sites 冻存兼容端点。写入面仅在上传能力启用（认证模块）后存在。

@@ -748,8 +748,10 @@ function sha256hex(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
 
-export function createAccessToken(db, userid, name, ttlMs) {
-  const token = 'ahp_' + randomBytes(24).toString('base64url')
+const DESKTOP_TOKEN_PREFIX = 'ahd_'
+
+export function createAccessToken(db, userid, name, ttlMs, { desktop = false } = {}) {
+  const token = (desktop ? DESKTOP_TOKEN_PREFIX : 'ahp_') + randomBytes(24).toString('base64url')
   const now = Date.now()
   const hash = sha256hex(token)
   const safeName = String(name || '默认令牌').trim().slice(0, 100) || '默认令牌'
@@ -768,12 +770,23 @@ export function revokeAccessToken(db, userid, id) {
   return r.changes > 0
 }
 
-export function useridFromAccessToken(db, token) {
+function activeAccessToken(db, token) {
   const hash = sha256hex(String(token || ''))
-  const row = db.prepare('SELECT userid FROM access_tokens WHERE token_hash=? AND revoked=0 AND expires_at>?').get(hash, Date.now())
+  const now = Date.now()
+  const row = db.prepare('SELECT id,userid,expires_at FROM access_tokens WHERE token_hash=? AND revoked=0 AND expires_at>?').get(hash, now)
   if (!row) return null
-  db.prepare('UPDATE access_tokens SET last_used_at=? WHERE token_hash=?').run(Date.now(), hash)
-  return row.userid
+  db.prepare('UPDATE access_tokens SET last_used_at=? WHERE token_hash=?').run(now, hash)
+  return row
+}
+
+export function useridFromAccessToken(db, token, { allowDesktopPublish = false } = {}) {
+  if (!allowDesktopPublish && String(token || '').startsWith(DESKTOP_TOKEN_PREFIX)) return null
+  return activeAccessToken(db, token)?.userid || null
+}
+
+export function desktopSessionFromAccessToken(db, token) {
+  if (!String(token || '').startsWith(DESKTOP_TOKEN_PREFIX)) return null
+  return activeAccessToken(db, token)
 }
 
 // ── 修复经验（自进化二期；读匿名，写需 PAT）──

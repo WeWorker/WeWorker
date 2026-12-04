@@ -41,6 +41,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getHttpAuthToken: () => ipcRenderer.invoke('get-http-auth-token'),
   getBackendUrl: () => ipcRenderer.invoke('get-backend-url'),
+  pickAdapterHubPackage: () => ipcRenderer.invoke('adapter-hub:pick-package'),
+  ...(process.argv.includes('--weworker-hub-passport') ? {
+    publishAdapterHubWithSession: id => ipcRenderer.invoke('adapter-hub:passport-publish', id),
+    cancelAdapterHubSessionPublish: id => ipcRenderer.invoke('adapter-hub:passport-cancel', id),
+    onAdapterHubPublishConfirmation: listener => {
+      if (typeof listener !== 'function') return () => {}
+      const handler = (_event, { uploadId, confirmationId, userid, name, version }) => listener({ uploadId, confirmationId, userid, name, version })
+      ipcRenderer.on('adapter-hub:publish-confirmation', handler)
+      return () => ipcRenderer.removeListener('adapter-hub:publish-confirmation', handler)
+    },
+    respondAdapterHubPublishConfirmation: (uploadId, confirmationId, approved) =>
+      ipcRenderer.invoke('adapter-hub:publish-confirmation-response', uploadId, confirmationId, approved),
+    getAdapterHubSessionStatus: () => ipcRenderer.invoke('adapter-hub:passport-status'),
+    logoutAdapterHubSession: () => ipcRenderer.invoke('adapter-hub:passport-logout'),
+  } : {}),
   stageChatRequest: (workId, body) => ipcRenderer.invoke('chat-request:stage', workId, body),
   releaseChatRequest: (workId, reference) => ipcRenderer.invoke('chat-request:release', workId, reference),
   readMainLog: (lines) => ipcRenderer.invoke('read-main-log', lines),

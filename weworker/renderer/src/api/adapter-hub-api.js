@@ -1,4 +1,4 @@
-import { backendFetch } from './http.js'
+import { backendFetch, readBackendJson } from './http.js'
 
 function normalizeEntry(raw) {
   if (!raw || typeof raw.name !== 'string' || !raw.name.trim()) return null
@@ -58,4 +58,61 @@ export async function installAdapterFromHub(id, version) {
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new Error(data?.detail || data?.error || '安装 Adapter 失败，请稍后重试。')
   return data
+}
+
+const publisherPath = '/adapter-hub/publisher'
+
+// The public preload omits all session methods when Passport is not configured.
+// A partial session bridge is a broken configured build, not permission to downgrade.
+export function usesAdapterHubPassport(api) {
+  return api != null && ['publishAdapterHubWithSession', 'cancelAdapterHubSessionPublish',
+    'onAdapterHubPublishConfirmation', 'respondAdapterHubPublishConfirmation',
+    'getAdapterHubSessionStatus', 'logoutAdapterHubSession'].some(method => method in api)
+}
+
+export async function fetchHubPublisher(signal) {
+  return readBackendJson(await backendFetch(publisherPath, { signal, cache: 'no-store' }), '无法读取发布授权')
+}
+
+export async function startHubPublisher(signal) {
+  return readBackendJson(await backendFetch(`${publisherPath}/start`, { method: 'POST', signal }), '无法获取登录二维码')
+}
+
+export async function pollHubPublisher(signal) {
+  return readBackendJson(await backendFetch(`${publisherPath}/poll`, { method: 'POST', signal }), '无法查询登录状态')
+}
+
+export async function revokeHubPublisher(signal) {
+  const response = await backendFetch(publisherPath, { method: 'DELETE', signal })
+  if (!response.ok) await readBackendJson(response, '无法撤销发布授权')
+}
+
+export async function cancelHubPublisher() {
+  await backendFetch(`${publisherPath}/pending`, { method: 'DELETE' })
+}
+
+export async function previewHubAdapter(file, signal) {
+  return readBackendJson(await backendFetch(`${publisherPath}/preview`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file,
+  }), '无法读取 Adapter 包')
+}
+
+export async function previewInstalledHubAdapter(id, signal) {
+  return readBackendJson(await backendFetch(`${publisherPath}/installed/${encodeURIComponent(id)}/preview`, {
+    method: 'POST', signal,
+  }), '无法读取已安装的 Adapter')
+}
+
+export async function discardHubAdapterPreview(uploadId) {
+  await backendFetch(`${publisherPath}/preview/${encodeURIComponent(uploadId)}`, { method: 'DELETE' })
+}
+
+export async function uploadHubAdapter(uploadId, signal) {
+  return readBackendJson(await backendFetch(`${publisherPath}/upload`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ upload_id: uploadId }),
+  }), '上传 Adapter 失败')
 }

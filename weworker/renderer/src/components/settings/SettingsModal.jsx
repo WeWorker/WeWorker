@@ -48,6 +48,7 @@ import './settings-secret-input.css'
 import ModelAccountPanel from './ModelAccountPanel.jsx'
 import { API, backendFetch } from '../../api/http.js'
 import { fetchProviderModels } from '../../api/provider-models.js'
+import { fetchHubPublisher, revokeHubPublisher, usesAdapterHubPassport } from '../../api/adapter-hub-api.js'
 import { getAnthropicUrlHint, getOpenAiUrlHint } from '../../utils/provider-url.js'
 import { showConfirm } from '../../store/dialog.js'
 import { showNotification, useNotificationsStore } from '../../store/notifications.js'
@@ -114,7 +115,7 @@ function hasInvalidBlacklistEntries(entries) {
 
 const SETTINGS_GROUPS = [
   { label: '常用设置', items: [['model', '模型'], ['config', '应用偏好'], ['memory', '记忆']] },
-  { label: '高级设置', items: [['channels', '通道'], ['permissions', '权限与安全'], ['browser', '浏览器'], ['network', '网络'], ['logs', '运行日志']] },
+  { label: '高级设置', items: [['channels', '通道'], ['permissions', '权限与安全'], ['browser', '浏览器'], ['credentials', '登录凭证'], ['network', '网络'], ['logs', '运行日志']] },
   { label: '扩展', items: [['model-discovery', '模型识别'], ['webcli-route', 'WebCLI 路由'], ['fast-routes', '快捷路由']] },
   { label: '应用信息', items: [['about', '关于']] },
 ]
@@ -125,6 +126,7 @@ const SETTINGS_DESCRIPTIONS = {
   channels: '配置外部消息通道与连接方式。',
   permissions: '管理网站访问与操作权限。',
   browser: '管理网站操作浏览器与连接设置。',
+  credentials: '查看本机的 AdapterHub 登录凭证状态。',
   network: '管理模型连通性检查的超时设置。',
   logs: '查看运行记录，帮助排查问题。',
   'webcli-route': '默认关闭。开启后，在直接路由未命中时为 Agent 提供命令推荐。',
@@ -247,6 +249,7 @@ export default function SettingsPage({ onClose }) {
             {tab === 'channels' && <ChannelsTab />}
             {tab === 'permissions' && <PermissionsTab />}
             {tab === 'browser' && <BrowserTab />}
+            {tab === 'credentials' && <CredentialsTab />}
             {tab === 'network' && <NetworkTab />}
             {tab === 'webcli-route' && <WebcliRouteTab />}
             {tab === 'model-discovery' && <ModelDiscoveryTab />}
@@ -493,6 +496,73 @@ function BrowserTab() {
     <div className="settings-stack">
       <BrowserSettingsGroup />
       <SiteLoginSettings />
+    </div>
+  )
+}
+
+async function readAdapterHubCredentialStatus(signal) {
+  const api = window.electronAPI
+  try {
+    if (usesAdapterHubPassport(api)) {
+      if (typeof api.getAdapterHubSessionStatus !== 'function') return '当前环境不支持查看凭证状态'
+      const status = await api.getAdapterHubSessionStatus()
+      if (status?.authenticated === true) return '已存在凭证'
+      if (status?.authenticated === false) return '暂无凭证'
+    } else {
+      const status = await fetchHubPublisher(signal)
+      if (status?.available === false) return '当前环境不支持查看凭证状态'
+      if (status?.available === true && status.userid == null) return '暂无凭证'
+      if (status?.available === true && typeof status.userid === 'string' && status.userid.trim()) return '已存在凭证'
+    }
+  } catch {
+    // Never show raw IPC or device authorization diagnostics.
+  }
+  return '无法读取凭证状态，请刷新重试'
+}
+
+function CredentialsTab() {
+  const [status, setStatus] = useState(null)
+  const [revision, setRevision] = useState(0)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
+  const passport = usesAdapterHubPassport(window.electronAPI)
+  useEffect(() => {
+    const controller = new AbortController()
+    readAdapterHubCredentialStatus(controller.signal).then(value => { if (!controller.signal.aborted) setStatus(value) })
+    return () => controller.abort()
+  }, [revision])
+  const refresh = () => {
+    setLogoutError('')
+    setStatus(null)
+    setRevision(value => value + 1)
+  }
+  const logout = async () => {
+    if (loggingOut || status !== '已存在凭证') return
+    setLoggingOut(true)
+    try {
+      if (!await showConfirm('退出后，下次发布 Adapter 需要重新登录。', '退出发布账号？')) return
+      if (passport) {
+        if (await window.electronAPI.logoutAdapterHubSession() !== true) throw new Error()
+      } else {
+        await revokeHubPublisher()
+      }
+      refresh()
+    } catch {
+      setLogoutError('退出失败，请刷新状态后重试。')
+    } finally {
+      setLoggingOut(false)
+    }
+  }
+  return (
+    <div className="settings-group">
+      <SettingRow title="AdapterHub" description={<><span role="status">{status ?? '正在读取凭证状态…'}</span>{logoutError && <span role="alert"> · {logoutError}</span>}</>}>
+        <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+          disabled={status === null || loggingOut} onClick={refresh}>刷新</button>
+        {status === '已存在凭证' && (!passport || typeof window.electronAPI?.logoutAdapterHubSession === 'function') && (
+          <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+            disabled={loggingOut} onClick={logout}>退出发布账号</button>
+        )}
+      </SettingRow>
     </div>
   )
 }

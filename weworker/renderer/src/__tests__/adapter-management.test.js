@@ -390,6 +390,20 @@ test('opens local Adapter details from the installed inventory without a Hub req
   assert.ok(document.querySelector('.tool-package-entry--adapter'))
 })
 
+for (const [version, expected] of [['1.0.0', 'fixture-publisher'], ['2.0.0', '未知']]) {
+  test(`local details use the Hub publisher only for the installed version: ${version}`, async t => {
+    stubFetch(t, ({ path }) => {
+      if (path === '/adapter-updates') return snapshot('ready')
+      if (path === `/adapter-hub/${site.id}/detail`) return Response.json({ name: site.id, version, publishedBy: 'fixture-publisher' })
+      throw new Error(`Unexpected path ${path}`)
+    })
+    siteStore.setState({ sites: [{ ...site, uploader: undefined }] })
+    await mount(t, AdapterManagement)
+    await act(async () => document.querySelector('.tool-package-entry--adapter').click())
+    assert.equal(document.querySelector('.adapter-detail__metadata dd').textContent, expected)
+  })
+}
+
 test('shows Hub detail loading in a notification and dismisses it on return', async t => {
   let finish
   const pending = new Promise(resolve => { finish = resolve })
@@ -463,7 +477,12 @@ test('renders the complete workspace and refreshes Adapter Skills only on the Sk
   assert.deepEqual(topTabs().map(tab => tab.textContent.trim()), ['Adapter', 'Skills', '场景'])
   assert.deepEqual(viewTabs().map(tab => tab.textContent.trim()), ['已安装 Adapter', 'AdapterHub'])
   assert.equal(viewTabs()[0].getAttribute('aria-selected'), 'true')
+  assert.equal(document.querySelector('.adapter-workspace__actions button'), null)
   await act(async () => viewTabs()[1].click())
+  const upload = document.querySelector('.adapter-workspace__header .adapter-workspace__actions button[aria-label="上传 Adapter"]')
+  assert.ok(upload?.classList.contains('tool-package-list-page__primary'))
+  assert.equal(upload.closest('[role="tablist"]'), null)
+  assert.equal(document.querySelectorAll('button[aria-label="上传 Adapter"]').length, 1)
   assert.equal(document.querySelector('.adapter-hub__search').getAttribute('placeholder'), '搜索 Adapter')
   assert.match(document.querySelector('.tool-package-entry--hub').textContent, /example-hub-adapter.*2\.0\.0.*官方/)
   await act(async () => viewTabs()[0].click())
