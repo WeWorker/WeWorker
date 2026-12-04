@@ -103,6 +103,7 @@ import type { StaticToolDef } from './adapter-parser.js'
 import { toggleDesktopAdapter } from '../../../webcli/adapter-desktop.js'
 import { getDesktopAdapterCatalog, refreshDesktopAdapterSkillsIfStale } from './adapter-catalog-cache.js'
 import { adapterUpdateErrorMessage, createAdapterUpdates } from './adapter-updates.js'
+import { createAdapterHubPublisher, MAX_PUBLISH_BYTES, PublisherError } from './adapter-hub-publisher.js'
 import { findAdaptersDirectory, resolveToolsForAdapter } from './adapter-tool-list.js'
 import { getOfficialScenarioDefs, resolveSiteScenarios } from './site-scenarios.js'
 import { createUserScenario, deleteUserScenario, getCustomScenariosForSite, hasOfficialScenario, resetUserScenario, saveUserScenario } from './user-scenarios.js'
@@ -1869,6 +1870,64 @@ app.delete('/router/fast-routes/local/:id', (req, res) => {
     res.status(error instanceof LocalRouteError && error.reason === 'unavailable' ? 404 : 409).json({ detail: '本地路由不存在或状态已变化' })
   }
 })
+
+const hubPublisher = createAdapterHubPublisher()
+
+function publisherRoute(run: (req: express.Request) => unknown | Promise<unknown>): express.RequestHandler {
+  return async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    try {
+      res.json(await run(req))
+    } catch (error) {
+      res.status(error instanceof PublisherError ? error.status : 502)
+        .json({ detail: error instanceof PublisherError ? error.message : 'AdapterHub 发布操作失败，请稍后重试。' })
+    }
+  }
+}
+
+app.get('/adapter-hub/publisher', publisherRoute(() => hubPublisher.status()))
+app.post('/adapter-hub/publisher/start', publisherRoute(() => hubPublisher.start()))
+app.post('/adapter-hub/publisher/poll', publisherRoute(() => hubPublisher.poll()))
+app.delete('/adapter-hub/publisher/pending', publisherRoute(() => { hubPublisher.cancelPending(); return { ok: true } }))
+app.delete('/adapter-hub/publisher', publisherRoute(() => hubPublisher.logout()))
+app.post('/adapter-hub/publisher/preview', express.raw({ type: 'application/octet-stream', limit: MAX_PUBLISH_BYTES, inflate: false }), publisherRoute(req => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw new PublisherError(400, '请选择有效的 Adapter ZIP 包。')
+  return hubPublisher.preview(req.body)
+}))
+app.post('/adapter-hub/publisher/preview-local', publisherRoute(async req => {
+  let zip: unknown
+  try { ({ zip } = await chatRequestStorage.consume('adapter-hub-preview', req.body?.reference)) }
+  catch { throw new PublisherError(400, '所选 ZIP 已失效，请重新选择。') }
+  if (typeof zip !== 'string' || zip.length > Math.ceil(MAX_PUBLISH_BYTES / 3) * 4) {
+    throw new PublisherError(400, '请选择有效的 Adapter ZIP 包。')
+  }
+  const bytes = Buffer.from(zip, 'base64')
+  if (!bytes.length || bytes.length > MAX_PUBLISH_BYTES) throw new PublisherError(400, 'Adapter ZIP 包大小无效。')
+  return hubPublisher.preview(bytes)
+}))
+app.post('/adapter-hub/publisher/installed/:id/preview', publisherRoute(req => {
+  const id = req.params.id
+  if (typeof id !== 'string' || !adapterUpdates.snapshot().items[id]?.hubMissing) {
+    throw new PublisherError(409, '请先检测远端状态，只有尚未收录的本地 Adapter 可从此处上传。')
+  }
+  return hubPublisher.preview(id)
+}))
+app.delete('/adapter-hub/publisher/preview/:id', publisherRoute(req => { hubPublisher.discard(req.params.id); return { ok: true } }))
+// The desktop main process consumes exactly the package the user previewed. No Hub credentials pass through this endpoint.
+app.post('/adapter-hub/publisher/session-package', (req, res) => {
+  try {
+    const pkg = hubPublisher.takeSessionPackage(req.body?.upload_id)
+    res.set({ 'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream',
+      'X-Adapter-Name': pkg.name, 'X-Adapter-Version': pkg.version, 'X-Adapter-SHA256': pkg.sha256 }).send(pkg.bytes)
+  } catch (error) {
+    res.status(error instanceof PublisherError ? error.status : 400).json({ detail: '无法使用此预览，请重新选择 Adapter。' })
+  }
+})
+app.post('/adapter-hub/publisher/upload', publisherRoute(async req => {
+  const result = await hubPublisher.publish(req.body?.upload_id)
+  void adapterUpdates.startCheck()
+  return result
+}))
 
 app.get('/adapter-hub', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')

@@ -11,7 +11,7 @@ const HUB_QUEUE_LIMIT = 100
 type HubJob = { phase: 'queued' | 'preparing' | 'downloading' | 'verifying' | 'extracting' | 'writing'; progress?: DownloadProgress; totalBytes?: number }
 type HubResult = { name: string; version: string }
 
-type Item = { currentVersion: string; latestVersion?: string; unavailableReason?: string; status: 'available' | 'current' | 'local-newer' | 'unlisted' | 'unsupported' }
+type Item = { currentVersion: string; latestVersion?: string; unavailableReason?: string; hubMissing?: true; status: 'available' | 'current' | 'local-newer' | 'unlisted' | 'unsupported' }
 type Status = 'idle' | 'checking' | 'ready' | 'error'
 type Commit = { name: string; profile: string; previousRevision: number; revision: number; hubInstall?: boolean }
 
@@ -23,7 +23,7 @@ export function createAdapterUpdates({
   getCatalog = (inputs): DesktopAdapterCatalog => buildDesktopAdapterCatalog(inputs),
   onInstalled = (_commit: Commit) => {},
 }: {
-  source?: ReturnType<typeof createAdapterUpdateSource>
+  source?: Omit<ReturnType<typeof createAdapterUpdateSource>, 'catalogNames'> & Partial<Pick<ReturnType<typeof createAdapterUpdateSource>, 'catalogNames'>>
   readInputs?: () => { paths: DesktopAdapterPaths; state: DesktopAdapterState }
   getCatalog?: (inputs: { paths: DesktopAdapterPaths; state: DesktopAdapterState }) => DesktopAdapterCatalog
   onInstalled?: (commit: Commit) => void
@@ -32,6 +32,7 @@ export function createAdapterUpdates({
   let checkedAt: string | undefined
   let releases = new Map<string, Release>()
   let catalogVersions = new Map<string, { version: string; blockedReason?: string }>()
+  let knownHubNames: Set<string> | undefined
   let checking: Promise<void> | undefined
   let activeUpdate: { name: string; job: HubJob } | undefined
   const hubJobs = new Map<string, HubJob>()
@@ -104,6 +105,7 @@ export function createAdapterUpdates({
           item.status = cmp > 0 ? 'unsupported' : cmp < 0 ? 'local-newer' : 'current'
           if (cmp > 0 && latest.blockedReason) item.unavailableReason = latest.blockedReason
         }
+        if (knownHubNames && !knownHubNames.has(adapter.id) && !releases.has(adapter.id) && !latest) item.hubMissing = true
         items[adapter.id] = item
       }
       return { status, checkedAt, items }
@@ -115,6 +117,7 @@ export function createAdapterUpdates({
   function startCheck() {
     if (checking) return checking
     status = 'checking'
+    knownHubNames = undefined
     checking = Promise.resolve().then(async () => {
       try {
         try {
@@ -125,6 +128,7 @@ export function createAdapterUpdates({
           releases = new Map(catalog.flatMap(entry => entry.release ? [[entry.name, entry.release] as const] : []))
           catalogVersions = new Map(catalog.map(entry => [entry.name, { version: entry.version, blockedReason: entry.blockedReason }]))
         }
+        knownHubNames = await source.catalogNames?.(AbortSignal.timeout(10_000)).catch(() => undefined)
         checkedAt = new Date().toISOString()
         status = 'ready'
       } catch {

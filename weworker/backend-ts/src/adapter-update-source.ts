@@ -101,7 +101,7 @@ export function createAdapterUpdateSource(endpoint = profile.endpoint, request =
     throw new Error('Adapter Hub is unavailable.')
   }
 
-  async function catalogPage(page: number, q = '', pageSize = 24, signal = AbortSignal.timeout(10_000)) {
+  async function readCatalogPage(page: number, q = '', pageSize = 24, signal = AbortSignal.timeout(10_000)) {
     return metadata(async (base, attemptSignal) => {
       const data = await readJson(await request(base + adapterCatalogRoute({ page, q, pageSize, sort: 'name' }), {
         redirect: 'error', signal: attemptSignal,
@@ -131,12 +131,51 @@ export function createAdapterUpdateSource(endpoint = profile.endpoint, request =
       }
       const hasMore = page * data.pageSize < data.total
       if (hasMore && data.items.length === 0) throw new Error('Incomplete Adapter catalog.')
-      return { items: [...entries.values()], page, hasMore }
+      return {
+        items: [...entries.values()], page, hasMore,
+        total: data.total as number, pageSize: data.pageSize as number,
+        names: data.items.map((item: { name?: unknown } | null) => item?.name) as unknown[],
+      }
     }, signal)
   }
+
+  async function catalogPage(page: number, q = '', pageSize = 24, signal = AbortSignal.timeout(10_000)) {
+    const { items, hasMore } = await readCatalogPage(page, q, pageSize, signal)
+    return { items, page, hasMore }
+  }
+
   return {
     service,
     catalogPage,
+    // The desktop release index omits unpublished entries. Only a complete catalog
+    // traversal can supply the names used for the publish affordance.
+    async catalogNames(signal = AbortSignal.timeout(10_000)): Promise<Set<string>> {
+      const names = new Set<string>()
+      let total: number | undefined
+      let pageSize: number | undefined
+      for (let page = 1; page <= MAX_CATALOG_PAGES; page++) {
+        const result = await readCatalogPage(page, '', 100, signal)
+        total ??= result.total
+        pageSize ??= result.pageSize
+        const remaining = total - names.size
+        // An explicitly configured intranet HTTP catalog can drive the local preview affordance.
+        // Never trust an HTTP downgrade from a configured HTTPS hub; publishing still requires preflight.
+        const configuredTransport = activeService === service || activeService?.startsWith('https://')
+        if (!configuredTransport || result.total !== total || result.pageSize !== pageSize
+          || result.names.length !== Math.min(pageSize, remaining)) {
+          throw new Error('Incomplete Adapter catalog.')
+        }
+        for (const name of result.names) {
+          if (!isAdapterId(name) || names.has(name)) throw new Error('Incomplete Adapter catalog.')
+          names.add(name)
+        }
+        if (!result.hasMore) {
+          if (names.size !== total) throw new Error('Incomplete Adapter catalog.')
+          return names
+        }
+      }
+      throw new Error('Adapter catalog exceeded the page limit.')
+    },
     async catalog(): Promise<CatalogEntry[]> {
       const entries = new Map<string, CatalogEntry>()
       const signal = AbortSignal.timeout(10_000)

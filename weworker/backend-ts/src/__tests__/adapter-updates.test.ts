@@ -10,6 +10,7 @@ import { describeDesktopAdapters, readDesktopAdapterCatalogInputs, toggleDesktop
 import { installAdapter } from '../../../../webcli/adapter-install-store.js'
 import { createAdapterUpdateSource } from '../adapter-update-source.js'
 import { adapterUpdateErrorMessage, createAdapterUpdates } from '../adapter-updates.js'
+import { prepareAdapterPublishPackage, prepareInstalledAdapterPublishPackage } from '../adapter-publish-package.js'
 
 const service = 'https://example.com/adapterhub'
 const id = 'demo.example.com'
@@ -51,6 +52,19 @@ beforeEach(() => {
   vi.stubEnv('WEWORKER_ADAPTER_DATA_DIR', path.join(root, 'data'))
 })
 afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }) })
+
+it('previews a wrapped ZIP and an installed Adapter as the same publishable package', async () => {
+  const pkg = files('1.0.0')
+  const wrapped = new Map([...pkg].map(([name, data]) => [`fixture/${name}`, data]))
+  const preview = await prepareAdapterPublishPackage(await feed(wrapped).download())
+  expect(preview).toMatchObject({ name: id, version: '1.0.0', commands: [{ id: 'list', description: 'List' }] })
+  installAdapter({ files: pkg, origin })
+  const local = await prepareInstalledAdapterPublishPackage(id)
+  expect(local.bytes.equals(preview.bytes)).toBe(true)
+  expect(local.sha256).toBe('sha256:' + createHash('sha256').update(local.bytes).digest('hex'))
+  await expect(prepareAdapterPublishPackage(Buffer.from('not a zip'))).rejects.toThrow()
+  await expect(prepareInstalledAdapterPublishPackage('../outside')).rejects.toThrow()
+})
 
 it('reads Hub detail and commands from the configured remote source', async () => {
   const request = vi.fn<typeof fetch>(async url => {
@@ -292,6 +306,29 @@ it('hides unpublished Hub packages without dropping later pages or published loc
   expect((await updater.listHub()).map(item => item.name)).toEqual([id])
 })
 
+it('marks a local name missing only after a complete HTTPS catalog scan', async () => {
+  const missing = 'missing.example.org'
+  installAdapter({ files: files('1.0.0'), origin: { kind: 'generated' } })
+  installAdapter({ files: files('1.0.0', ['example.org'], missing), origin: { kind: 'generated' } })
+  const placeholder = { name: id, version: '0.0.0', installable: false }
+  const listed = { name: 'other.example.net', version: '1.0.0', installable: false }
+  let secondPage = listed
+  const request = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/index')) return Response.json({ channel: 'desktop', items: [] })
+    const page = Number(url.searchParams.get('page'))
+    return Response.json({ page, pageSize: 1, total: 2, items: [page === 1 ? placeholder : secondPage] })
+  })
+  const updater = createAdapterUpdates({ source: createAdapterUpdateSource(service, request) })
+  await updater.startCheck()
+  expect(updater.snapshot().items[id]).toEqual({ currentVersion: '1.0.0', status: 'unsupported' })
+  expect(updater.snapshot().items[missing]).toMatchObject({ hubMissing: true, status: 'unsupported' })
+  secondPage = placeholder
+  await updater.startCheck()
+  expect(updater.snapshot().status).toBe('ready')
+  expect(updater.snapshot().items[missing].hubMissing).toBeUndefined()
+})
+
 it('falls back to a trusted catalog and applies a newer version from it', async () => {
   installAdapter({ files: files('1.0.0'), origin })
   const source = feed()
@@ -326,6 +363,15 @@ it('tries HTTPS and falls back to the configured HTTP Hub for catalog and releas
     'http://example.com/hub/api/v1/adapters?page_size=100&page=1&sort=name',
     `http://example.com/hub/api/v1/adapters/${id}/download?version=1.1.0`,
   ])
+})
+
+it('allows a complete explicitly configured HTTP catalog for preview but rejects a silent downgrade', async () => {
+  const request = vi.fn<typeof fetch>(async url => {
+    if (String(url).startsWith('https:')) throw new Error('TLS unavailable')
+    return Response.json({ page: 1, pageSize: 100, total: 1, items: [{ name: id, installable: false }] })
+  })
+  await expect(createAdapterUpdateSource('http://example.com/hub', request).catalogNames()).resolves.toEqual(new Set([id]))
+  await expect(createAdapterUpdateSource('https://example.com/hub', request).catalogNames()).rejects.toThrow('Incomplete Adapter catalog')
 })
 
 it('reuses a matching ETag and refuses the website HTML fallback', async () => {
