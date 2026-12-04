@@ -321,12 +321,17 @@ describe("loadV2Adapters", () => {
     expect(adapters[0].source).toBe("builtin");
   });
 
-  it("excludes conflicting match domains from effective execution", () => {
+  it.each([
+    ['identical hosts', { match: ['blog.example.com'] }],
+    ['parent and subdomain', { match: ['example.com'] }],
+    ['wildcard and exact host', { match: ['*.example.com'] }],
+    ['site domain and exact host', { domains: ['example.com'] }],
+  ])('loads both built-ins with %s', (_label, coverage) => {
     const { builtinDir, userDir } = makeSource([
       { name: "blog", manifest: v2Manifest("blog"), files: defaultFiles },
-      { name: "blog2", manifest: v2Manifest("blog2", { match: ["blog.example.com"] }), files: defaultFiles },
+      { name: "blog2", manifest: v2Manifest("blog2", coverage), files: defaultFiles },
     ]);
-    expect(loadV2Adapters({ builtinDir, userDir })).toEqual([]);
+    expect(loadV2Adapters({ builtinDir, userDir }).map(adapter => adapter.name)).toEqual(['blog', 'blog2']);
   });
 });
 

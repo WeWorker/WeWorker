@@ -153,15 +153,19 @@ describe('unified catalog and installer', () => {
     expect(snapshot(paths).effective[0].commands[0].requires_confirmation).toBe(false);
   });
 
-  it('replaces an explicitly selected built-in and restores it on removal', () => {
+  it('restores a built-in on removal even when its host is shared with another enabled package', () => {
     const { paths } = setup();
     writePackageDirectory(join(paths.builtinDir, 'demo'), files());
     const original = readPackageDirectory(join(paths.builtinDir, 'demo')).digest;
     expect(snapshot(paths).effective[0].source).toBe('builtin');
-    installAdapter({ files: files({ version: '2.0.0' }), origin: hub }, { paths });
+    installAdapter({ files: files({ version: '2.0.0', domain: 'example.org' }), origin: hub, allowPermissionChange: true }, { paths });
+    const peer = installAdapter({ files: files({ name: 'other' }), origin: local }, { paths });
     expect(snapshot(paths).effective[0].source).toBe('user');
     removeInstalledAdapter('demo', { paths });
-    expect(snapshot(paths).effective[0].source).toBe('builtin');
+    expect(snapshot(paths).effective).toMatchObject([
+      { name: 'demo', source: 'builtin', digest: original },
+      { name: 'other', source: 'user', digest: peer.digest },
+    ]);
     expect(readPackageDirectory(join(paths.builtinDir, 'demo')).digest).toBe(original);
   });
 
@@ -199,12 +203,28 @@ describe('unified catalog and installer', () => {
     expect(() => installAdapter({ files: files(), origin: local }, { paths: { ...custom, userDir: paths.userDir } })).toThrow(/different profile/);
   });
 
-  it('blocks domain overlap without damaging the currently active package', () => {
+  it('disables, enables, updates and removes one same-host package without changing its peer', () => {
     const { paths } = setup();
-    installAdapter({ files: files(), origin: local }, { paths });
-    expect(() => installAdapter({ files: files({ name: 'other', domain: 'sub.example.com' }), origin: local }, { paths })).toThrow(/conflicts/);
-    expect(snapshot(paths).effective.map((entry) => entry.name)).toEqual(['demo']);
-    expect(readAdapterState(paths).installations.other).toBeUndefined();
+    const demo = installAdapter({ files: files(), origin: local }, { paths });
+    const peer = installAdapter({ files: files({ name: 'other', safety: 'write' }), origin: hub }, { paths });
+    const active = () => Object.fromEntries(snapshot(paths).effective.map(entry => [entry.name, entry.digest]));
+    expect(active()).toEqual({ demo: demo.digest, other: peer.digest });
+    const peerRecord = readAdapterState(paths).installations.other;
+
+    selectAdapter('demo', 'disabled', { paths });
+    expect(active()).toEqual({ other: peer.digest });
+    selectAdapter('demo', 'user', { paths });
+    expect(active()).toEqual({ demo: demo.digest, other: peer.digest });
+
+    // The peer's write grant and Hub origin do not authorize the same change for demo.
+    expect(() => installAdapter({ files: files({ safety: 'write' }), origin: local }, { paths })).toThrow(/additional permissions/);
+    expect(() => installAdapter({ files: files(), origin: hub }, { paths })).toThrow(/source-change/);
+    const updated = installAdapter({ files: files({ version: '1.1.0' }), origin: local }, { paths });
+    expect(active()).toEqual({ demo: updated.digest, other: peer.digest });
+    removeInstalledAdapter('demo', { paths });
+    expect(active()).toEqual({ other: peer.digest });
+    expect(readAdapterState(paths).installations.other).toEqual(peerRecord);
+    expect(snapshot(paths).diagnostics).toEqual([]);
   });
 
   it('isolates a damaged package and never falls back to modified mirror code', () => {
