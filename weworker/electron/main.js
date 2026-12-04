@@ -1,4 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, session, Tray } from 'electron'
+import { createHubPassport, readPackagedHubPassportProfile, readSessionPackage } from './hub-passport.js'
+import { createHubPublishConfirmation } from './hub-publish-confirmation.js'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
@@ -214,6 +216,56 @@ ipcMain.handle('chat-request:release', (event, workId, reference) => {
   if (!isChatRequestSender(event)) throw new Error('不允许的消息来源')
   return chatRequestStorage.release(workId, reference)
 })
+const confirmation = createHubPublishConfirmation({
+  getWindow: () => mainWindow,
+  rendererURL: isDev ? devRendererUrl : new URL('../renderer/dist/index.html', import.meta.url).href,
+})
+let adapterPickerOpen = false
+ipcMain.handle('adapter-hub:pick-package', async event => {
+  if (!confirmation.accepts(event) || pythonManager.getStatus() !== 'running') throw new Error('请先启动 WeWorker 本地服务。')
+  if (adapterPickerOpen) return null
+  adapterPickerOpen = true
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 Adapter ZIP 包', properties: ['openFile'],
+      filters: [{ name: 'Adapter ZIP', extensions: ['zip', 'adapt'] }],
+    })
+    if (result.canceled || !result.filePaths[0]) return null
+    if (!confirmation.accepts(event)) throw new Error('上传窗口已关闭。')
+    const file = await fs.promises.open(result.filePaths[0], 'r')
+    const maxBytes = 32 * 1024 * 1024
+    let bytes
+    try {
+      const stat = await file.stat()
+      if (!stat.isFile() || stat.size < 1 || stat.size > maxBytes) throw new Error('Adapter ZIP 包大小应在 32 MB 以内。')
+      const buffer = Buffer.alloc(stat.size + 1)
+      let offset = 0
+      while (offset < buffer.length) {
+        const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset)
+        if (!bytesRead) break
+        offset += bytesRead
+      }
+      if (offset !== stat.size) throw new Error('文件已变更，请重新选择。')
+      bytes = buffer.subarray(0, offset)
+    } finally { await file.close() }
+    const reference = await chatRequestStorage.stage('adapter-hub-preview', JSON.stringify({ zip: bytes.toString('base64') }))
+    try {
+      const url = new URL(pythonManager.getUrl())
+      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.port !== String(servicePorts.backend) || url.username || url.password) {
+        throw new Error('WeWorker 本地服务地址无效。')
+      }
+      const response = await fetch(new URL('/adapter-hub/publisher/preview-local', url), {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
+        headers: { 'X-WeWorker-Auth': httpAuthToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reference }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || '无法读取 Adapter ZIP 包。')
+      return data
+    } finally { await chatRequestStorage.release('adapter-hub-preview', reference).catch(() => {}) }
+  } finally { adapterPickerOpen = false }
+})
+
 const webwrightModelToken = randomBytes(32).toString('base64url')
 const explorationInstanceId = randomUUID()
 const webwrightHome = resolveWebwrightHome()
@@ -222,6 +274,35 @@ const bridgeManager = new BridgeManager(log, path.dirname(logFile), servicePorts
 // WeWorker 浏览器 is owned by the Bridge; the desktop attaches as a client and only sends fixed actions.
 const browserClient = new BrowserControlClient({ log, url: () => `ws://127.0.0.1:${servicePorts.bridge}` })
 const pythonManager = new NodeManager(log, logFile, httpAuthToken, webwrightHome, webwrightModelToken, explorationInstanceId, servicePorts)
+// Optional build-time deployment configuration; the normal public build uses device authorization.
+const hubLoginProfile = readPackagedHubPassportProfile(app.isPackaged)
+if (hubLoginProfile) {
+  const backend = (pathname, payload) => {
+    if (pythonManager.getStatus() !== 'running') throw new Error('本地服务尚未就绪。')
+    return fetch(new URL(pathname, `http://127.0.0.1:${servicePorts.backend}`), {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
+      headers: { 'Content-Type': 'application/json', 'X-WeWorker-Auth': httpAuthToken }, body: JSON.stringify(payload),
+    })
+  }
+  let publisher
+  function trustedPublisher(event) {
+    if (!confirmation.accepts(event)) throw new Error('不允许的发布请求。')
+    return publisher ??= createHubPassport({ ...hubLoginProfile, BrowserWindow, session, parent: () => mainWindow,
+      takePackage: async uploadId => {
+        const response = await backend('/adapter-hub/publisher/session-package', { upload_id: uploadId })
+        return readSessionPackage(response, hubLoginProfile.base)
+      },
+      confirm: confirmation.confirm,
+      refresh: async () => { await backend('/adapter-updates/check', {}) },
+    })
+  }
+  ipcMain.handle('adapter-hub:passport-publish', (event, id) => trustedPublisher(event).run(id))
+  ipcMain.handle('adapter-hub:publish-confirmation-response', confirmation.respond)
+  ipcMain.handle('adapter-hub:passport-cancel', (event, id) => trustedPublisher(event).cancel(id))
+  ipcMain.handle('adapter-hub:passport-status', event => trustedPublisher(event).status())
+  ipcMain.handle('adapter-hub:passport-logout', event => trustedPublisher(event).logout())
+}
+
 const webwrightManager = new WebwrightManager({
   log,
   isPackaged: app.isPackaged,
@@ -472,6 +553,7 @@ async function createWindow({ show = true } = {}) {
     backgroundColor: '#f5f5f7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      additionalArguments: !isDev && hubLoginProfile ? ['--weworker-hub-passport'] : [],
       contextIsolation: true,
       nodeIntegration: false,
     },

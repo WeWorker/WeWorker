@@ -8,7 +8,12 @@ import test from 'node:test'
 
 test('each app launch shares one fresh exploration identity between managers', () => {
   const source = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8')
-  const body = source.slice(source.indexOf('const servicePorts ='), source.indexOf('let isInstallingUpdate ='))
+  // Exercise manager construction, not the unrelated renderer IPC registrations.
+  const body = [
+    source.match(/^const servicePorts = .+$/m)[0], source.match(/^const httpAuthToken = .+$/m)[0],
+    source.slice(source.indexOf('const webwrightModelToken ='), source.indexOf('\n', source.indexOf('const pythonManager ='))),
+    source.slice(source.indexOf('const webwrightManager ='), source.indexOf('let isInstallingUpdate =')),
+  ].join('\n')
   const launch = () => {
     let backendId
     let serviceId
