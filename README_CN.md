@@ -250,7 +250,7 @@ npm run build:win
 
 ## 版本
 
-当前版本为 `1.1.0`。公开版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本为 `1.2.10`。公开版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ```bash
 git tag v1.1.0
