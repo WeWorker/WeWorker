@@ -11,7 +11,7 @@ vi.mock('../config.js', () => ({ getSettings: () => ({}), getSiteEnabled: () => 
 vi.mock('../adapter-parser.js', () => ({ parseAllAdapters: () => new Map() }))
 vi.mock('../style-settings.js', () => ({ resolveStyleId: () => undefined }))
 vi.mock('../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }))
-vi.mock('../notifier.js', () => ({ notify: async () => {} }))
+vi.mock('../notifier.js', () => ({ notify: async () => {}, collectExecutionFiles: () => [] }))
 vi.mock('../works-store.js', () => ({
   getOrCreateScheduledTaskProject: () => ({ id: 'fixture-project', name: '定时任务', created_at: '', updated_at: '' }),
   pruneScheduledTaskWorks: () => [],
