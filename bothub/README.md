@@ -17,6 +17,8 @@ bothub/
 
 **新增一个 Bot 的全部工作：建文件夹、写 `blueprint.json` 和 `skill/SKILL.md`（需要时再加 `intro.md` 和脚本）、在 index.json 的 order 里加一行。** 不改任何代码。产物正确性由 `weworker/renderer/src/__tests__/quick-create-templates.test.js` 兜底（含与历史产物逐字节对比的基线测试）。
 
+唯一的例外：模板 Skill 是通过 Electron 主进程的本地 IPC 写入的，写入器按白名单放行（`weworker/electron/template-skill-writer.js` 的 `TEMPLATE_SKILL_BASE_NAMES`）。新增 Bot 还要在这里登记一行，否则用户会在最后一步看到「内置模板 Skill 参数无效」；`template-skill-writer.test.mjs` 会校验 `index.json` 里的每个 Bot 都在白名单内。
+
 ## blueprint.json 字段
 
 ```jsonc

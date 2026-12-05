@@ -162,6 +162,23 @@ test('rejects unsafe resource paths, non-text content and oversized files', t =>
   assert.equal(fs.existsSync(path.join(locations.libraryDir, 'invoice-self-check-helper')), false)
 })
 
+test('accepts every Bot listed in bothub/index.json and caps the file count', t => {
+  const locations = fixtureLocations(t)
+  const index = JSON.parse(fs.readFileSync(path.join(BOTHUB_DIR, 'index.json'), 'utf8'))
+  // 本地 IPC 写入器是白名单制：index.json 里的每个 Bot 都必须能通过它创建，否则用户会卡在最后一步。
+  for (const id of index.order) {
+    const result = writeTemplateSkillLocally({ templateId: id, name: id, markdown: 'fixture body' }, locations)
+    assert.equal(result.name, id)
+  }
+  const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`scripts/f${i}.js`, 'x']))
+  assert.throws(() => writeTemplateSkillLocally({
+    templateId: 'invoice-self-check-helper',
+    name: 'invoice-self-check-helper-2',
+    markdown: 'fixture body',
+    files: many,
+  }, locations), error => error.code === 'SKILL_TOO_LARGE')
+})
+
 test('normalization matches the backend frontmatter contract', () => {
   const markdown = normalizeTemplateSkillMarkdown('plain body', 'invoice-self-check-helper')
   assert.match(markdown, /^---\nname: invoice-self-check-helper\ndescription: "invoice-self-check-helper"\nallowed-tools: Bash\(webcli call \*\)\n---\n\nplain body\n$/)

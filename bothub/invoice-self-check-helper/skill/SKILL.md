@@ -90,10 +90,10 @@ description: 在 CostPlus 费控系统复查历史报销发票的销售方注册
 - 回写内部库（外查成功后把状态、识别号、核准日期打包进 registrationStatus 一个字段）：
   `$body = '{"companyName":"<销售方全称>","registrationStatus":"<登记状态>|<统一社会信用代码>|<核准日期YYYY-MM-DD>|<查询日期YYYY-MM-DD>"}'; Invoke-RestMethod 'http://weworker.weoa.com/cost/upsert' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) | ConvertTo-Json -Compress`
 - 腾讯云发票状态核验（脚本直连 `VatInvoiceVerifyNew`；{{tencentScriptSuffix}}）：
-  1. 把本批发票（≤20 张）写成 JSON 数组文件，每项 `{ "InvoiceNo": "<invoiceNumber>", "InvoiceDate": "<billingDate>", "Amount": "<amount>" }`，没有金额就省略 `Amount`；
+  1. 把本批发票（≤20 张）写成 JSON 数组文件（放在系统临时目录，不要写进 Skill 目录），每项 `{ "InvoiceNo": "<invoiceNumber>", "InvoiceDate": "<billingDate>", "Amount": "<amount>" }`，没有金额就省略 `Amount`；
   2. 执行 `node "<Skill 目录>/scripts/verify-invoice-tencent.js" "<JSON 文件路径>"`（Skill 工具加载本 Skill 时会给出它的目录；路径必填），每张输出一行 JSON，`stateCode` 是发票状态。
 - 阿里云发票状态核验（脚本直连 `VerifyVATInvoice`；{{aliyunScriptSuffix}}）：
-  1. 把本批发票（≤20 张）写成 JSON 数组文件，每项 `{ "InvoiceNo": "<invoiceNumber>", "InvoiceDate": "<billingDate>", "InvoiceSum": "<amount>" }`，没有金额就省略 `InvoiceSum`；
+  1. 把本批发票（≤20 张）写成 JSON 数组文件（放在系统临时目录，不要写进 Skill 目录），每项 `{ "InvoiceNo": "<invoiceNumber>", "InvoiceDate": "<billingDate>", "InvoiceSum": "<amount>" }`，没有金额就省略 `InvoiceSum`；
   2. 执行 `node "<Skill 目录>/scripts/verify-invoice-aliyun.js" "<JSON 文件路径>"`（路径必填），每张输出一行 JSON，`invalidMark` / `cyjgxx` 是核验结论。
 
 ## 注意事项与约束

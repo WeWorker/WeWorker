@@ -1,5 +1,7 @@
 // BotHub 蓝图测试：从仓库根 bothub/ 磁盘加载蓝图（与运行时 Vite glob 同源），
-// 经 blueprint-engine 渲染后对照断言与基线快照（fixtures/bothub-parity，重构前旧实现产物）。
+// 经 blueprint-engine 渲染后对照断言与基线快照（fixtures/bothub-parity）。
+// 快照最初是重构前旧实现的产物；发票蓝图的 skill 在脚本抽出、文案搬入 dev-1.2.1 改动后已重新生成，
+// 现在锁定的是当前产物，不再等同于重构前输出。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

@@ -238,7 +238,7 @@ export default function QuickCreateFlow({ draftKey }) {
     if (backendCreated) return 'pair'
     const saved = existingDraft?.quickStep
     if (saved && saved in FLOW_STEP_KEYS) return saved
-    return template?.intro ? 'intro' : 'questions'
+    return template?.introMarkdown ? 'intro' : 'questions'
   })
   const [answers, setAnswers] = useState(() => ({ ...(template?.defaultAnswers || {}), ...(existingDraft?.templateAnswers || {}) }))
   const [botChannel, setBotChannel] = useState(existingDraft?.channel || 'wecom')
