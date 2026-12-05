@@ -7,7 +7,7 @@
  *
  * DSL 约定：
  * - 条件对象：{"and":[c]} {"or":[c]} {"not":c} {"var":"hasTencent"}
- *   {"answer":"use163","isNot":false} {"allAnswers":["id","key"]}
+ *   {"answer":"monitorEnabled","isNot":false} {"allAnswers":["id","key"]}
  *   （{"answer":"k"} 与 allAnswers 的真值 = String(v).trim() 非空；布尔判断一律用 is/isNot）
  * - 变量：{"from":"answerKey","trim":true,"stripBearer":true,"max":512,"json":true,"pad":true,"fallback":"…"}
  *   {"var":"其他变量","fallback":"…"} {"bool":条件} {"if":条件,"then":"…{{var}}…","else":"…"}
@@ -180,6 +180,26 @@ const VALIDATOR_KINDS = new Set(['name', 'members', 'hour', 'apiKey', 'credentia
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/
 
+/** 一道题合法的答案 key：monitor 固定四个；其余是 answerKey 本身加 credentials 的 fields。 */
+function answerKeysOf(question) {
+  if (question.type === 'monitor') return new Set(['monitorEnabled', 'monitorStart', 'monitorEnd', 'monitorInterval'])
+  const fields = Array.isArray(question.fields) ? question.fields.map((field) => field.answerKey) : []
+  return new Set([question.answerKey, ...fields])
+}
+
+/** defaults 必须是「本题的答案 key → 初始值」；写错 key 在加载期报错，而不是静默失效。 */
+function assertQuestionDefaults(question) {
+  const defaults = question.defaults
+  if (defaults === undefined) return
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) {
+    throw new Error(`问题 ${question.id} 的 defaults 必须是对象`)
+  }
+  const allowed = answerKeysOf(question)
+  for (const key of Object.keys(defaults)) {
+    if (!allowed.has(key)) throw new Error(`问题 ${question.id} 的 defaults 含有不属于它的答案 key：${key}`)
+  }
+}
+
 /** 校验并规范化一份蓝图数据；不合法直接抛错（加载期暴露坏蓝图，而不是渲染期）。 */
 export function normalizeBlueprint(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('蓝图必须是 JSON 对象')
@@ -189,8 +209,17 @@ export function normalizeBlueprint(raw) {
   }
   if (!ID_PATTERN.test(raw.id)) throw new Error('蓝图 id 格式不合法')
   if (!VERSION_PATTERN.test(raw.version)) throw new Error('蓝图 version 必须是 X.Y.Z')
-  const site = raw.site && typeof raw.site === 'object' ? raw.site : null
-  if (!site || !site.id) throw new Error('蓝图缺少 site.id')
+  if (raw.site !== undefined) {
+    throw new Error('site 已移除，绑定站点统一写在 sites 里')
+  }
+  const sites = Array.isArray(raw.sites) ? raw.sites : []
+  if (!sites.length) throw new Error('蓝图缺少 sites（至少一个绑定站点）')
+  sites.forEach((site, index) => {
+    if (!site || typeof site.id !== 'string' || !site.id.trim()) throw new Error(`第 ${index + 1} 个绑定站点缺少 id`)
+  })
+  if (raw.defaultAnswers !== undefined) {
+    throw new Error('defaultAnswers 已移入各题的 defaults（按 answerKey 映射）')
+  }
   const questions = (Array.isArray(raw.questions) ? raw.questions : []).map((question) => (
     { ...question, answerKey: question.answerKey || question.id }
   ))
@@ -201,32 +230,45 @@ export function normalizeBlueprint(raw) {
     if (question.validate && !VALIDATOR_KINDS.has(question.validate.kind)) {
       throw new Error(`问题 ${question.id} 的校验类型不支持：${question.validate.kind}`)
     }
+    assertQuestionDefaults(question)
   })
+  // 默认答案只写在各题里；这里合并成一张按 answerKey 索引的表，渲染与流程统一读它。
+  const defaultAnswers = {}
+  for (const question of questions) Object.assign(defaultAnswers, question.defaults)
+  // Skill 包里的资源文件（脚本等）：路径相对 skill/ 目录，内容是字符串。
+  const skillFiles = raw.skillFiles && typeof raw.skillFiles === 'object' && !Array.isArray(raw.skillFiles) ? raw.skillFiles : {}
+  for (const [filePath, content] of Object.entries(skillFiles)) {
+    const parts = String(filePath).split('/')
+    // 与后端安装时的规则保持一致：不越界、不含冒号、不能占用 SKILL.md。
+    if (filePath.startsWith('/') || filePath.includes('\\') || filePath === 'SKILL.md' || filePath === 'SKILL.md.disabled'
+      || parts.some((part) => !part || part === '.' || part === '..' || part.includes(':'))) {
+      throw new Error(`Skill 资源路径不合法：${filePath}`)
+    }
+    if (typeof content !== 'string') throw new Error(`Skill 资源 ${filePath} 的内容必须是字符串`)
+  }
   return {
     id: raw.id,
     version: raw.version,
     emoji: raw.emoji,
     name: raw.name,
     tagline: raw.tagline,
-    siteId: site.id,
-    siteLabel: site.label || site.id,
     // 派生字段：技能名默认即蓝图 id；默认名字默认即展示名。
     skillName: raw.skillName || raw.id,
     defaultName: raw.defaultName || raw.name,
-    defaultAnswers: { ...(raw.defaultAnswers || {}) },
+    defaultAnswers,
     questions,
     introMarkdown: typeof raw.introMarkdown === 'string' ? raw.introMarkdown : '',
-    introCta: typeof raw.introCta === 'string' && raw.introCta.trim() ? raw.introCta.trim() : '',
     vars: raw.vars || {},
-    sites: Array.isArray(raw.sites) && raw.sites.length ? raw.sites : [{ id: site.id }],
+    sites,
     skill: Array.isArray(raw.skill) ? raw.skill : [],
+    skillFiles,
     tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
     description: Array.isArray(raw.description) ? raw.description : [],
     examples: Array.isArray(raw.examples) ? raw.examples : [],
   }
 }
 
-/* ── skill.md 编译：条件表达式 + if/elif/else/endif 指令 ──── */
+/* ── SKILL.md 编译：条件表达式 + if/elif/else/endif 指令 ──── */
 
 /**
  * 条件表达式解析：变量名 + ! && || 与括号（固定文法，parse 而非 eval）。
@@ -277,7 +319,7 @@ export function parseConditionExpression(source) {
 const DIRECTIVE = /^<!--\s*(if|elif|else|endif)\s*(?::\s*([^>]*?)\s*)?-->$/
 
 /**
- * 把 skill.md 编译为引擎行数组：普通行原样保留（含 {{var}} 占位符），
+ * 把 SKILL.md 编译为引擎行数组：普通行原样保留（含 {{var}} 占位符），
  * `<!-- if: expr -->` / `<!-- elif: expr -->` / `<!-- else -->` / `<!-- endif -->`
  * 编译为条件块；else 的条件自动取整条链路条件的否定（保证四选一互斥）。
  */
@@ -320,7 +362,7 @@ export function compileSkillMarkdown(markdown) {
       if (!frame || !frame.chain.length) throw new Error(`endif 没有匹配的 if：${line}`)
     }
   }
-  if (stack.length !== 1) throw new Error('skill.md 存在未闭合的 if 块')
+  if (stack.length !== 1) throw new Error('SKILL.md 存在未闭合的 if 块')
   return root
 }
 
@@ -444,21 +486,19 @@ function buildContext(template, rawAnswers) {
   return { template: template || {}, answers, vars: { skillName: template?.skillName || '' } }
 }
 
-/** 已回答问题的气泡文案。 */
-export function questionAnswerText(template, questionId, answers) {
-  const question = (template?.questions || []).find((entry) => entry.id === questionId)
-  if (!question || !Array.isArray(question.summary) || !question.summary.length) return ''
-  const ctx = buildContext(template, answers)
-  for (const entry of question.summary) {
-    if (entry.when === undefined || evalCondition(entry.when, ctx)) return interpolateVars(String(entry.text ?? ''), ctx)
-  }
-  return ''
-}
-
 /** 填空渲染模板 Bot 的专属 Skill（不调用大模型）。 */
 export function renderTemplateSkill(template, answers) {
   if (!template) return ''
   return renderLines(template.skill, buildContext(template, answers)).join('\n')
+}
+
+/** 渲染 Skill 包里的资源文件（脚本等）：只做 {{var}} 替换，不解析条件指令。 */
+export function renderSkillFiles(template, answers) {
+  if (!template) return {}
+  const ctx = buildContext(template, answers)
+  const out = {}
+  for (const [filePath, content] of Object.entries(template.skillFiles || {})) out[filePath] = interpolateVars(content, ctx)
+  return out
 }
 
 /** 模板要绑定的站点列表（含条件附加站点）。 */

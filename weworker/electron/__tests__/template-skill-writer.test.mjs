@@ -3,12 +3,38 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   TemplateSkillWriteError,
   normalizeTemplateSkillMarkdown,
   writeTemplateSkillLocally,
 } from '../template-skill-writer.js'
-import { findTemplate, renderTemplateSkill } from '../../renderer/src/components/dedicated-agents/quick-create/templates.js'
+import {
+  compileSkillMarkdown,
+  normalizeBlueprint,
+  renderSkillFiles,
+  renderTemplateSkill,
+} from '../../renderer/src/components/dedicated-agents/quick-create/blueprint-engine.js'
+
+// 运行时加载器（templates.js）依赖 Vite 的 import.meta.glob，node 下是空清单；这里直接从 bothub/ 磁盘组装蓝图。
+const BOTHUB_DIR = fileURLToPath(new URL('../../../bothub', import.meta.url))
+function loadPackage(id) {
+  const dir = path.join(BOTHUB_DIR, id)
+  const files = {}
+  const walk = (current, prefix) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) walk(path.join(current, entry.name), relative)
+      else if (relative !== 'SKILL.md') files[relative] = fs.readFileSync(path.join(current, entry.name), 'utf8')
+    }
+  }
+  walk(path.join(dir, 'skill'), '')
+  return normalizeBlueprint({
+    ...JSON.parse(fs.readFileSync(path.join(dir, 'blueprint.json'), 'utf8')),
+    skill: compileSkillMarkdown(fs.readFileSync(path.join(dir, 'skill', 'SKILL.md'), 'utf8')),
+    skillFiles: files,
+  })
+}
 
 function fixtureLocations(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'weworker-template-skill-'))
@@ -80,19 +106,60 @@ test('measures the normalized Skill with its UTF-8 byte length', t => {
   }, locations), error => error.code === 'SKILL_TOO_LARGE')
 })
 
-test('writes the real invoice template without a loopback HTTP request', t => {
+test('writes the real invoice template package without a loopback HTTP request', t => {
   const locations = fixtureLocations(t)
-  const template = findTemplate('invoice-self-check-helper')
+  const template = loadPackage('invoice-self-check-helper')
   const source = renderTemplateSkill(template, template.defaultAnswers)
-  assert.ok(Buffer.byteLength(source, 'utf8') > 32 * 1024)
+  const files = renderSkillFiles(template, template.defaultAnswers)
+  // 脚本拆成资源文件后 SKILL.md 变小了，整个包仍然是会触发 loopback 限制的体量。
+  const packageBytes = Buffer.byteLength(source, 'utf8')
+    + Object.values(files).reduce((sum, content) => sum + Buffer.byteLength(content, 'utf8'), 0)
+  assert.ok(packageBytes > 32 * 1024)
+  assert.deepEqual(Object.keys(files).sort(), ['scripts/verify-invoice-aliyun.js', 'scripts/verify-invoice-tencent.js'])
 
   const result = writeTemplateSkillLocally({
     templateId: template.id,
     name: template.skillName,
     markdown: source,
+    files,
   }, locations)
   assert.equal(result.name, template.skillName)
-  assert.ok(fs.existsSync(path.join(locations.libraryDir, template.skillName, 'SKILL.md')))
+  const skillDir = path.join(locations.libraryDir, template.skillName)
+  assert.ok(fs.existsSync(path.join(skillDir, 'SKILL.md')))
+  for (const [relative, content] of Object.entries(files)) {
+    assert.equal(fs.readFileSync(path.join(skillDir, ...relative.split('/')), 'utf8'), content)
+  }
+})
+
+test('writes resource files next to SKILL.md and allows the fannisi template', t => {
+  const locations = fixtureLocations(t)
+  const result = writeTemplateSkillLocally({
+    templateId: 'fannisi-reimburse-helper',
+    name: 'fannisi-reimburse-helper',
+    markdown: 'fixture body',
+    files: { 'scripts/run.js': 'const a = 1;\n', 'notes/data.txt': 'hello' },
+  }, locations)
+  assert.equal(result.name, 'fannisi-reimburse-helper')
+  const skillDir = path.join(locations.libraryDir, result.name)
+  assert.equal(fs.readFileSync(path.join(skillDir, 'scripts', 'run.js'), 'utf8'), 'const a = 1;\n')
+  assert.equal(fs.readFileSync(path.join(skillDir, 'notes', 'data.txt'), 'utf8'), 'hello')
+})
+
+test('rejects unsafe resource paths, non-text content and oversized files', t => {
+  const locations = fixtureLocations(t)
+  const write = files => writeTemplateSkillLocally({
+    templateId: 'invoice-self-check-helper',
+    name: 'invoice-self-check-helper',
+    markdown: 'fixture body',
+    files,
+  }, locations)
+  assert.throws(() => write({ '../escape.js': 'x' }), TemplateSkillWriteError)
+  assert.throws(() => write({ 'a/../b.js': 'x' }), TemplateSkillWriteError)
+  assert.throws(() => write({ 'SKILL.md': 'x' }), TemplateSkillWriteError)
+  assert.throws(() => write({ 'x.js': 1 }), TemplateSkillWriteError)
+  assert.throws(() => write({ 'big.txt': 'a'.repeat(256 * 1024 + 1) }), error => error.code === 'SKILL_TOO_LARGE')
+  // 任何一项不合法都不能留下半个 Skill 目录。
+  assert.equal(fs.existsSync(path.join(locations.libraryDir, 'invoice-self-check-helper')), false)
 })
 
 test('normalization matches the backend frontmatter contract', () => {

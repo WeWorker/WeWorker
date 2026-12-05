@@ -84,19 +84,6 @@
   color: var(--text-primary);
 }
 
-.quick-create__hub-site {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  font-size: var(--font-size-caption);
-  font-weight: 400;
-  color: var(--text-secondary);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 1px 8px;
-}
-
 .quick-create__hub-desc {
   font-size: var(--font-size-caption);
   color: var(--text-secondary);
@@ -121,12 +108,6 @@
 .quick-create__hub-card.is-selectable:focus-visible .quick-create__hub-cta {
   background: var(--accent);
   color: #fff;
-}
-
-.quick-create__hub-cta.is-muted {
-  color: var(--text-muted);
-  border-color: var(--border);
-  background: transparent;
 }
 
 .quick-create__custom {
@@ -235,55 +216,7 @@
   color: var(--success, #22c55e);
 }
 
-/* ── 预览步骤：左边知识、右边回答摘要与任务卡片 ─────────────── */
-
-.quick-create__preview {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  gap: 14px;
-}
-
-@media (max-width: 900px) {
-  .quick-create__preview {
-    grid-template-columns: 1fr;
-  }
-}
-
-.quick-create__preview-side {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-secondary);
-  padding: 12px 14px;
-  font-size: var(--font-size-caption);
-  align-self: start;
-}
-
-.quick-create__answer-summary {
-  display: grid;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.quick-create__answer-summary-row {
-  display: grid;
-  gap: 2px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-primary);
-}
-
-.quick-create__answer-summary-q {
-  font-size: var(--font-size-caption);
-  color: var(--text-muted);
-}
-
-.quick-create__answer-summary-a {
-  font-size: var(--font-size-caption);
-  color: var(--text-primary);
-  word-break: break-word;
-  white-space: pre-wrap;
-}
+/* ── 配对完成后的任务卡片 ─────────────── */
 
 .quick-create__task-list {
   display: grid;

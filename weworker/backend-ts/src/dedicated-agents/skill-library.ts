@@ -103,11 +103,43 @@ export function listAgentSkills(locations: SkillLocations = {}): AgentSkillEntry
   return [...result.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export function readAgentSkill(name: string, locations: SkillLocations = {}): { name: string; scope: SkillScope; markdown: string } {
+const MAX_RESOURCE_FILES = 32
+const MAX_RESOURCE_BYTES = 256 * 1024
+
+/** Skill 目录里除 SKILL.md 外的文本资源（脚本等），供桌面端展示与比对。 */
+export function readAgentSkillFiles(dir: string): Record<string, string> {
+  const files: Record<string, string> = {}
+  const walk = (current: string, prefix: string): void => {
+    let entries: fs.Dirent[]
+    try { entries = fs.readdirSync(current, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isSymbolicLink()) continue
+      if (entry.isDirectory()) { walk(path.join(current, entry.name), relative); continue }
+      if (!entry.isFile() || relative === 'SKILL.md' || Object.keys(files).length >= MAX_RESOURCE_FILES) continue
+      try {
+        const content = fs.readFileSync(path.join(current, entry.name), 'utf8')
+        // 二进制文件（NUL 字节）读成文本会变成乱码，直接跳过。
+        if (!content.includes('\0') && Buffer.byteLength(content, 'utf8') <= MAX_RESOURCE_BYTES) files[relative] = content
+      } catch {
+        // Unreadable: skip.
+      }
+    }
+  }
+  walk(dir, '')
+  return files
+}
+
+export function readAgentSkill(name: string, locations: SkillLocations = {}): { name: string; scope: SkillScope; markdown: string; files: Record<string, string> } {
   const safe = normalizeSkillName(name)
   const located = locateSkill(safe, locations)
   if (!located) throw new DedicatedAgentError('Skill 不存在', 404)
-  return { name: safe, scope: located.scope, markdown: fs.readFileSync(path.join(located.dir, 'SKILL.md'), 'utf8') }
+  return {
+    name: safe,
+    scope: located.scope,
+    markdown: fs.readFileSync(path.join(located.dir, 'SKILL.md'), 'utf8'),
+    files: readAgentSkillFiles(located.dir),
+  }
 }
 
 function assertSize(markdown: string): void {

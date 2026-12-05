@@ -21,6 +21,26 @@ test('quick-create passes only template Skill data to the dedicated IPC', async 
   assert.deepEqual(result, { name: 'invoice-self-check-helper-2', scope: 'private' })
 })
 
+test('quick-create forwards the skill package files', async t => {
+  let received
+  globalThis.window = { electronAPI: {
+    createTemplateSkillLocal: async payload => {
+      received = payload
+      return { ok: true, name: payload.name, scope: 'private' }
+    },
+  } }
+  t.after(() => { delete globalThis.window })
+
+  const files = { 'scripts/verify.js': 'const a = 1;\n' }
+  await createTemplateSkillLocal('invoice-self-check-helper', 'invoice-self-check-helper', 'fixture', files)
+  assert.deepEqual(received, {
+    templateId: 'invoice-self-check-helper',
+    name: 'invoice-self-check-helper',
+    markdown: 'fixture',
+    files,
+  })
+})
+
 test('quick-create preserves local writer errors for duplicate retry', async t => {
   globalThis.window = { electronAPI: {
     createTemplateSkillLocal: async () => ({ ok: false, code: 'SKILL_EXISTS', detail: 'Skill「fixture」已存在，请换一个名称' }),

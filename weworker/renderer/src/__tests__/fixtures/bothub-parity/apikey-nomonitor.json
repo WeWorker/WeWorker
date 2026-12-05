@@ -17,12 +17,7 @@
  "siteIds": [
   "aiep.weoa.com"
  ],
- "summaries": {
-  "name": "API Key 使用助手",
-  "members": "张三",
-  "dailyHour": "每天 08:00",
-  "monitor": "不用了，先不开"
- },
+ "skillFiles": {},
  "visibleQuestions": [
   "name",
   "members",

@@ -19,7 +19,7 @@ import {
   describeCron,
   findTemplate,
   isQuestionEmpty,
-  questionAnswerText,
+  renderSkillFiles,
   renderTemplateSkill,
   validateTemplateAnswers,
   validateTemplateQuestion,
@@ -30,7 +30,7 @@ import { createTemplateSkill } from './skill-retry.js'
 import { createTemplateSkillLocal } from './local-skill.js'
 import TemplateIntro from './TemplateIntro.jsx'
 import { handleChatLinkClick } from '../../../utils/chat-links.js'
-import { codeBadgeStyle, hintStyle, labelStyle, markdownEditorStyle, sectionStyle, titleStyle } from '../styles.js'
+import { codeBadgeStyle, hintStyle, labelStyle, sectionStyle, titleStyle } from '../styles.js'
 import './quick-create.css'
 
 /** 问题说明文字：[[url]] 记号渲染为可点击链接，经系统默认浏览器打开。 */
@@ -57,9 +57,9 @@ function QuestionSubtitle({ text }) {
 }
 
 const PAIR_POLL_MS = 2500
-const FLOW_STEPS = ['回答问题', '预览知识', '绑定机器人', '完成配对']
+const FLOW_STEPS = ['回答问题', '绑定机器人', '完成配对']
 /** intro 为封面介绍页：不占步骤条（-1），从它进入 questions 才开始计步。 */
-const FLOW_STEP_KEYS = { intro: -1, questions: 0, preview: 1, bind: 2, pair: 3, done: 3 }
+const FLOW_STEP_KEYS = { intro: -1, questions: 0, bind: 1, pair: 2, done: 2 }
 
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({ value: hour, label: `${String(hour).padStart(2, '0')}:00` }))
 
@@ -224,7 +224,7 @@ function QuickPairStep({ agent, template, answers, draftKey, onDone }) {
 }
 
 /**
- * 模板快速创建流程：介绍 → 回答问题 → 预览/微调专属知识 → 扫码绑定 → 配对并自动建任务。
+ * 模板快速创建流程：介绍 → 回答问题 → 扫码绑定 → 配对并自动建任务。
  * 专属知识由模板填空生成，不调用大模型。
  */
 export default function QuickCreateFlow({ draftKey }) {
@@ -241,8 +241,6 @@ export default function QuickCreateFlow({ draftKey }) {
     return template?.intro ? 'intro' : 'questions'
   })
   const [answers, setAnswers] = useState(() => ({ ...(template?.defaultAnswers || {}), ...(existingDraft?.templateAnswers || {}) }))
-  const [skillMarkdown, setSkillMarkdown] = useState(() => existingDraft?.templateSkill
-    || (template ? renderTemplateSkill(template, existingDraft?.templateAnswers || template?.defaultAnswers) : ''))
   const [botChannel, setBotChannel] = useState(existingDraft?.channel || 'wecom')
   const [createdAgent, setCreatedAgent] = useState(() => (backendCreated ? existingDraft : null))
   const [error, setError] = useState('')
@@ -287,17 +285,15 @@ export default function QuickCreateFlow({ draftKey }) {
   const safeQIndex = Math.min(qIndex, Math.max(0, questions.length - 1))
   const templateTasks = buildTemplateTasks(template, answers)
 
-  const goPreview = () => {
-    const message = validateTemplateAnswers(template, answers)
+  /** 全部问题答完：直接进入绑定机器人。 */
+  const goBind = (current = answers) => {
+    const message = validateTemplateAnswers(template, current)
     setError(message)
     if (message) return
-    const markdown = renderTemplateSkill(template, answers)
-    setSkillMarkdown(markdown)
-    updateDraftAgent({ templateSkill: markdown }, draftKey)
-    setStepPersisted('preview')
+    setStepPersisted('bind')
   }
 
-  /** 提交当前问题的回答：通过则问下一题，最后一题直接进入预览。 */
+  /** 提交当前问题的回答：通过则问下一题，最后一题直接进入绑定。 */
   const submitAnswer = (nextAnswers = answers) => {
     const nextQuestions = visibleTemplateQuestions(template, nextAnswers)
     const question = nextQuestions[safeQIndex]
@@ -306,7 +302,7 @@ export default function QuickCreateFlow({ draftKey }) {
     setError(message)
     if (message) return
     if (safeQIndex + 1 >= nextQuestions.length) {
-      goPreview()
+      goBind(nextAnswers)
       return
     }
     setDirection('forward')
@@ -324,17 +320,17 @@ export default function QuickCreateFlow({ draftKey }) {
   }
 
   /** 重名时先比对内容：一致说明上次其实创建成功（网络瞬断误报后的重试），直接复用；不一致才加后缀新建。 */
-  const createSkillWithRetry = (markdown) => createTemplateSkill({
+  const createSkillWithRetry = (markdown, files) => createTemplateSkill({
     baseName: template.skillName,
     markdown,
-    createSkill: (name, content) => createTemplateSkillLocal(template.id, name, content),
+    files,
+    createSkill: (name, content, skillFiles) => createTemplateSkillLocal(template.id, name, content, skillFiles),
     fetchSkill: fetchAgentSkill,
   })
 
-  /** Save the rendered skill and create the agent; botPayload binds a scanned bot or makes it desktop-only. */
+  /** Save the rendered skill package and create the agent; botPayload binds a scanned bot or makes it desktop-only. */
   const createAgentFromTemplate = async (botPayload) => {
-    const markdown = String(skillMarkdown || '').trim() || renderTemplateSkill(template, answers)
-    const saved = await createSkillWithRetry(markdown)
+    const saved = await createSkillWithRetry(renderTemplateSkill(template, answers), renderSkillFiles(template, answers))
     const result = await createAgent({
       name: String(answers.name || '').trim(),
       description: buildTemplateDescription(template, answers),
@@ -389,7 +385,6 @@ export default function QuickCreateFlow({ draftKey }) {
           <Button data-app-button="action" onClick={() => update({ createMode: 'home' })}>‹ 选择创建方式</Button>
         )}
       </div>
-      {step !== 'intro' && <div style={{ ...hintStyle, marginBottom: 14 }}>{template.tagline}</div>}
       {stepIndex >= 0 && (
         <div className="quick-create__steps">
           {FLOW_STEPS.map((title, index) => (
@@ -406,7 +401,6 @@ export default function QuickCreateFlow({ draftKey }) {
           <TemplateIntro
             introMarkdown={template.introMarkdown}
             name={template.name}
-            cta={template.introCta}
             onStart={() => setStepPersisted('questions')}
           />
         )}
@@ -439,7 +433,7 @@ export default function QuickCreateFlow({ draftKey }) {
                   {question.type === 'text' && (
                     <Input
                       className="qflow__input"
-                      value={answers[question.answerKey || 'name']}
+                      value={answers[question.answerKey || 'name'] || ''}
                       maxLength={question.maxLength || 40}
                       onChange={(event) => updateAnswers({ [question.answerKey || 'name']: event.target.value })}
                       onPressEnter={() => submitAnswer()}
@@ -622,52 +616,6 @@ export default function QuickCreateFlow({ draftKey }) {
           )
         })()}
 
-        {step === 'preview' && (
-          <div>
-            <div style={{ ...hintStyle, marginBottom: 10 }}>
-              专属知识已经按你的回答填好了 ✍️（这一步不需要等 AI）。可以直接修改
-              {templateTasks.length > 0 ? '，右边是它会安排的定时任务：' : '，右边是你的回答和示例问题：'}
-            </div>
-            <div className="quick-create__preview">
-              <Input.TextArea
-                value={skillMarkdown}
-                onChange={(event) => {
-                  setSkillMarkdown(event.target.value)
-                  updateDraftAgent({ templateSkill: event.target.value }, draftKey)
-                }}
-                style={{ ...markdownEditorStyle, minHeight: 420 }}
-                aria-label="专属知识内容（可编辑）"
-              />
-              <div className="quick-create__preview-side">
-                <div style={labelStyle}>💬 你的回答</div>
-                <div className="quick-create__answer-summary">
-                  {questions.map((question) => (
-                    <div key={question.id} className="quick-create__answer-summary-row">
-                      <span className="quick-create__answer-summary-q">{question.title}</span>
-                      <span className="quick-create__answer-summary-a">{questionAnswerText(question.id, answers) || '—'}</span>
-                    </div>
-                  ))}
-                </div>
-                {templateTasks.length > 0 && (
-                  <>
-                    <div style={{ ...labelStyle, marginTop: 14 }}>📅 会自动创建的定时任务</div>
-                    {templateTasks.map((task) => (
-                      <div key={task.key} className="quick-create__task-item">
-                        <span>{task.title}</span>
-                        <span style={hintStyle}>{describeCron(task.cron_expression)}</span>
-                      </div>
-                    ))}
-                  </>
-                )}
-                <div style={{ ...labelStyle, marginTop: 14 }}>💬 示例问题</div>
-                <ul style={{ ...hintStyle, paddingLeft: 18 }}>
-                  {buildTemplateExamples(template, answers).map((example) => <li key={example}>{example}</li>)}
-                </ul>
-              </div>
-            </div>
-          </div>
-        )}
-
         {step === 'bind' && (
           <div>
             <div style={{ ...labelStyle, marginBottom: 12 }}>
@@ -723,13 +671,12 @@ export default function QuickCreateFlow({ draftKey }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           {error && step !== 'questions' && <span style={{ ...hintStyle, color: 'var(--error, #ef4444)', flex: 1 }}>{error}</span>}
           <Space style={{ marginLeft: 'auto' }}>
-            {(step === 'preview' || step === 'bind') && (
-              <Button data-app-button="action" disabled={saving} onClick={() => setStepPersisted(step === 'preview' ? 'questions' : 'preview')}>上一步</Button>
+            {step === 'bind' && (
+              <Button data-app-button="action" disabled={saving} onClick={() => { setError(''); setStepPersisted('questions') }}>上一步</Button>
             )}
             {step === 'bind' && (
               <Button data-app-button="action" onClick={handleSkipBot} disabled={saving}>暂不绑定，直接在桌面端用</Button>
             )}
-            {step === 'preview' && <Button data-app-button="action" type="primary" onClick={() => setStepPersisted('bind')}>下一步</Button>}
           </Space>
         </div>
       )}

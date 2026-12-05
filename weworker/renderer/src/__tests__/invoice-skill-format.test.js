@@ -1,8 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { findTemplate, renderTemplateSkill } from '../components/dedicated-agents/quick-create/templates.js'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { compileSkillMarkdown, normalizeBlueprint, renderTemplateSkill } from '../components/dedicated-agents/quick-create/blueprint-engine.js'
 
-const markdown = renderTemplateSkill(findTemplate('invoice-self-check-helper'), {})
+// 运行时加载器（templates.js）依赖 Vite 的 import.meta.glob，node 下是空清单；
+// 这里和 quick-create-templates.test.js 一样直接从 bothub/ 磁盘组装蓝图。
+const BOTHUB_DIR = fileURLToPath(new URL('../../../../bothub', import.meta.url))
+function loadPackage(id) {
+  const dir = path.join(BOTHUB_DIR, id)
+  return normalizeBlueprint({
+    ...JSON.parse(fs.readFileSync(path.join(dir, 'blueprint.json'), 'utf8')),
+    skill: compileSkillMarkdown(fs.readFileSync(path.join(dir, 'skill', 'SKILL.md'), 'utf8')),
+  })
+}
+
+const markdown = renderTemplateSkill(loadPackage('invoice-self-check-helper'), {})
 const lines = markdown.split('\n')
 
 // 含 Tab 的行即表头行与数据行示例。

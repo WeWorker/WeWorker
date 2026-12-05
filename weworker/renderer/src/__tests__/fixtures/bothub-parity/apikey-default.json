@@ -23,12 +23,7 @@
  "siteIds": [
   "aiep.weoa.com"
  ],
- "summaries": {
-  "name": "团队 Key 管家",
-  "members": "alice、bob、carol",
-  "dailyHour": "每天 09:00",
-  "monitor": "开！每天 09:00–21:00 每 2 小时查一次"
- },
+ "skillFiles": {},
  "visibleQuestions": [
   "name",
   "members",

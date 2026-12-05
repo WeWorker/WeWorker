@@ -84,9 +84,10 @@ export function reviseSkill(body) {
   return postJson('/dedicated-agents/skills/revise', body)
 }
 
-/** scope: 'private' (only dedicated agents) or 'public' (also the main chat). */
-export function createSkill(skillName, markdown, scope = 'private') {
-  return postJson('/dedicated-agents/skills', { skill_name: skillName, markdown, scope })
+/** scope: 'private' (only dedicated agents) or 'public' (also the main chat). files: 相对路径 → 文本，随 SKILL.md 一起安装。 */
+export function createSkill(skillName, markdown, scope = 'private', files = undefined) {
+  const hasFiles = files && Object.keys(files).length > 0
+  return postJson('/dedicated-agents/skills', { skill_name: skillName, markdown, scope, ...(hasFiles ? { files } : {}) })
 }
 
 export function setSkillScope(skillName, scope) {

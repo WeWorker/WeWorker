@@ -77,6 +77,23 @@ function sendError(res: express.Response, error: unknown): void {
   res.status(500).json({ detail: message })
 }
 
+const MAX_SKILL_FILES = 32
+const MAX_SKILL_FILE_BYTES = 256 * 1024
+
+/** 随 SKILL.md 一起安装的资源文件：{ 相对路径: 文本内容 }。路径合法性由 skill-library 校验。 */
+function parseSkillFiles(value: unknown): Map<string, Buffer> {
+  const files = new Map<string, Buffer>()
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return files
+  for (const [relativePath, content] of Object.entries(value as Record<string, unknown>)) {
+    if (files.size >= MAX_SKILL_FILES) throw new DedicatedAgentError(`Skill 资源文件最多 ${MAX_SKILL_FILES} 个`)
+    if (typeof content !== 'string') throw new DedicatedAgentError(`Skill 资源 ${relativePath} 的内容必须是文本`)
+    const buffer = Buffer.from(content, 'utf8')
+    if (buffer.byteLength > MAX_SKILL_FILE_BYTES) throw new DedicatedAgentError(`Skill 资源 ${relativePath} 过大`)
+    files.set(relativePath, buffer)
+  }
+  return files
+}
+
 /** Bots saved for the main channels (active or not) cannot also serve an agent. */
 function reservedBots(): ReservedBots {
   const settings = getSettings()
@@ -429,7 +446,12 @@ export function registerDedicatedAgentRoutes(app: express.Express, deps: Dedicat
       const name = normalizeSkillName(req.body?.skill_name)
       if (!name) throw new DedicatedAgentError('请填写 Skill 名称')
       const markdown = normalizeSkillMarkdown(String(req.body?.markdown ?? ''), name)
-      const created = createAgentSkill(name, markdown, parseScope(req.body?.scope, 'private'), locations())
+      const scope = parseScope(req.body?.scope, 'private')
+      const files = parseSkillFiles(req.body?.files)
+      // 安装时的安全扫描（Bot 蓝图与 Skill 资源）以后接在这里。
+      const created = files.size > 0
+        ? createAgentSkillPackage(name, markdown, files, scope, locations())
+        : createAgentSkill(name, markdown, scope, locations())
       res.json({ ...created, markdown })
     } catch (error) {
       sendError(res, error)

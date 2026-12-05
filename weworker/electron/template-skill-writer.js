@@ -3,9 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 
 const MAX_SKILL_BYTES = 200_000
+const MAX_SKILL_FILES = 32
+const MAX_SKILL_FILE_BYTES = 256 * 1024
 const TEMPLATE_SKILL_BASE_NAMES = Object.freeze({
   'invoice-self-check-helper': 'invoice-self-check-helper',
   'apikey-usage-helper': 'apikey-usage-helper',
+  'fannisi-reimburse-helper': 'fannisi-reimburse-helper',
 })
 
 export class TemplateSkillWriteError extends Error {
@@ -70,6 +73,29 @@ function conflict(name) {
   return new TemplateSkillWriteError(`Skill「${name}」已存在，请换一个名称`, 'SKILL_EXISTS')
 }
 
+/** Skill 包的资源文件：{ 相对路径: 文本 }。路径不能越界、不能占用 SKILL.md；数量和大小有上限。 */
+function templateSkillFiles(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return []
+  const entries = Object.entries(value)
+  if (entries.length > MAX_SKILL_FILES) {
+    throw new TemplateSkillWriteError(`Skill 资源文件最多 ${MAX_SKILL_FILES} 个`, 'SKILL_TOO_LARGE')
+  }
+  return entries.map(([relativePath, content]) => {
+    const parts = String(relativePath).split('/')
+    if (relativePath.startsWith('/') || relativePath.includes('\\') || relativePath === 'SKILL.md' || relativePath === 'SKILL.md.disabled'
+      || parts.some((part) => !part || part === '.' || part === '..' || part.includes(':'))) {
+      throw new TemplateSkillWriteError(`Skill 资源路径不合法：${relativePath}`, 'INVALID_TEMPLATE_SKILL')
+    }
+    if (typeof content !== 'string') {
+      throw new TemplateSkillWriteError(`Skill 资源 ${relativePath} 的内容必须是文本`, 'INVALID_TEMPLATE_SKILL')
+    }
+    if (Buffer.byteLength(content, 'utf8') > MAX_SKILL_FILE_BYTES) {
+      throw new TemplateSkillWriteError(`Skill 资源 ${relativePath} 过大`, 'SKILL_TOO_LARGE')
+    }
+    return [parts, content]
+  })
+}
+
 /**
  * Temporary local channel used only by built-in template quick-create.
  *
@@ -83,6 +109,7 @@ export function writeTemplateSkillLocally(payload, locations = defaultLocations(
   if (Buffer.byteLength(markdown, 'utf8') > MAX_SKILL_BYTES) {
     throw new TemplateSkillWriteError('Skill 内容过长', 'SKILL_TOO_LARGE')
   }
+  const files = templateSkillFiles(payload?.files)
 
   const libraryDir = path.resolve(locations.libraryDir)
   const runtimeSkillsDir = path.resolve(locations.runtimeSkillsDir)
@@ -93,6 +120,11 @@ export function writeTemplateSkillLocally(payload, locations = defaultLocations(
   const temporary = fs.mkdtempSync(path.join(libraryDir, `.${name}-`))
   try {
     fs.writeFileSync(path.join(temporary, 'SKILL.md'), markdown, { encoding: 'utf8', flag: 'wx' })
+    for (const [parts, content] of files) {
+      const destination = path.join(temporary, ...parts)
+      fs.mkdirSync(path.dirname(destination), { recursive: true })
+      fs.writeFileSync(destination, content, { encoding: 'utf8', flag: 'wx' })
+    }
     // Recheck immediately before the atomic rename so concurrent quick-create
     // attempts preserve the backend's cross-scope uniqueness rule.
     if (fs.existsSync(target) || skillExists(runtimeSkillsDir, name)) throw conflict(name)

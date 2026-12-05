@@ -14,11 +14,11 @@ description: 在 CostPlus 费控系统复查历史报销发票的销售方注册
 - 查询 CostPlus 月度补贴台账（2024-01-01 至今，含2026年），提取所有已报销发票的销售方全称与数电票核验字段（invoiceNumber、billingDate、amount）。
 - 对每个销售方：先查内部库 `http://weworker.weoa.com/cost/check`；未注册/未知的再调企查查外部接口查询登记状态、统一社会信用代码与核准日期；外部查到后把状态与这些字段一并回写内部库。
 <!-- if: hasTencent && hasAliyun -->
-- 对每张去重后的数电票（20 位 `invoiceNumber`）：已配置腾讯云 + 阿里云双通道，优先直连腾讯云 OCR `VatInvoiceVerifyNew` 核验发票状态（作废/红冲/真伪等），遇到上游省局通道超时或故障时自动改用阿里云 `VerifyVATInvoice` 兜底补查；每张发票查到明确状态即止，非 20 位传统发票直接跳过。
+- 对去重后的数电票（20 位 `invoiceNumber`）：已配置腾讯云（`VatInvoiceVerifyNew`）与阿里云（`VerifyVATInvoice`）双通道，两者无优先级之分，配合分摊/接力使用以充分利用各通道免费额度；任一通道达到上限、资源包耗尽或遇到上游省局超时/故障时，自动切换另一通道继续核验；每张发票查到明确状态即止，非 20 位传统发票直接跳过。
 <!-- elif: hasTencent -->
-- 对每张去重后的数电票（20 位 `invoiceNumber`）：直连腾讯云 OCR 发票核验接口（`VatInvoiceVerifyNew`）查询发票状态（作废/红冲/真伪等），每张发票仅查一次；非 20 位传统发票直接跳过。
+- 对去重后的数电票（20 位 `invoiceNumber`）：直连腾讯云 OCR 发票核验接口（`VatInvoiceVerifyNew`）查询发票状态（作废/红冲/真伪等），每张发票仅查一次；若主人指定了核验次数上限（如 50 次免费额度），达到上限即停；非 20 位传统发票直接跳过。
 <!-- elif: hasAliyun -->
-- 对每张去重后的数电票（20 位 `invoiceNumber`）：直连阿里云 OCR 发票核验接口（`VerifyVATInvoice`）查询发票状态（作废/红冲/真伪等），每张发票仅查一次；非 20 位传统发票直接跳过。
+- 对去重后的数电票（20 位 `invoiceNumber`）：直连阿里云 OCR 发票核验接口（`VerifyVATInvoice`）查询发票状态（作废/红冲/真伪等），每张发票仅查一次；若主人指定了核验次数上限（如 50 次免费额度），达到上限即停；非 20 位传统发票直接跳过。
 <!-- else -->
 - 发票状态核验（腾讯云 `VatInvoiceVerifyNew` / 阿里云 `VerifyVATInvoice`，仅核验 20 位数电票）：当前均未配置凭证，默认跳过、仅复查销售方注册状态；若主人明确要求核验发票状态并提供腾讯云或阿里云凭证，可按下方配方直连查验。
 <!-- endif -->
@@ -41,11 +41,11 @@ description: 在 CostPlus 费控系统复查历史报销发票的销售方注册
 - 回写接口：`POST http://weworker.weoa.com/cost/upsert`，body 为 JSON：`{"companyName":..., "registrationStatus":...}`。`registrationStatus` 传打包串 `状态|统一社会信用代码|核准日期|查询日期`（服务端原样存储、check 原样返回；取不到的段留空但不能省略竖线，如 `注销||2025-08-01|2026-11-20`）。
 - 「注册状态异常」定义：内部库或外部接口返回 未注册 / Company Not Found / 吊销 / 注销 / 除名 / 已停业等非「存续（在营、开业、在册）」状态。
 - 外部发票状态核验接口（腾讯云）：腾讯云 OCR `VatInvoiceVerifyNew`（`POST https://ocr.tencentcloudapi.com/`，`X-TC-Action: VatInvoiceVerifyNew`，`X-TC-Version: 2018-11-19`，`X-TC-Region: ap-guangzhou`，API 3.0 签名 `TC3-HMAC-SHA256`），{{tencentNote}}。仅核验 **20 位数字的数电票**，字段映射为 `invoiceNumber` → `InvoiceNo`、`billingDate` → `InvoiceDate`（**必须为 `YYYY-MM-DD`**）、`amount`（价税合计）→ `Amount`（注意：接口没有 `Additional` 参数，传了会报 `UnknownParameter`）；返回 `Response.Invoice.StateCode` 中 `0`＝正常、`1`＝未更新、`2`＝作废、`3`＝已红冲（非 `0` 或验真报错视为发票状态异常）。
-- 腾讯云错误码判别与换 Key 路径：`AuthFailure.SecretIdNotFound` / `AuthFailure.SignatureFailure`＝SecretId/SecretKey 无效或填错，立即停止批量重试，提醒主人到 https://console.cloud.tencent.com/cam/capi 核对或重新生成；`FailedOperation.UnOpenError` / `FailedOperation.ArrearsError` / `ResourceInsufficient` / `ResourcePackageRunOut`＝未开通增值税发票核验服务、欠费或资源包耗尽，立即停止批量重试并提醒主人前往 https://cloud.tencent.com/product/vtiv 开通/续费（资源包耗尽属账号侧问题，换代码或重试无效）；`FailedOperation.DownStreamError` / `RequestLimitExceeded` / `LimitExceeded`＝上游税局通道异常或限流，最多重试 1 次，仍失败时若已配置阿里云则切换阿里云补查，否则记入待处理。主人提供新 SecretId/SecretKey 后，用 `update_agent_skill` 只替换腾讯云配方中的 `secretId` / `secretKey` 值，change_summary 注明「更换腾讯云 Key」。
+- 腾讯云错误码判别：`AuthFailure.SecretIdNotFound` / `AuthFailure.SignatureFailure`＝SecretId/SecretKey 无效或填错，立即停止该通道批量重试，提醒主人到 https://console.cloud.tencent.com/cam/capi 核对或重新生成；`FailedOperation.UnOpenError` / `FailedOperation.ArrearsError` / `ResourceInsufficient` / `ResourcePackageRunOut`＝未开通增值税发票核验服务、欠费或资源包耗尽，立即停止该通道批量重试（资源包耗尽属账号侧问题，换代码或重试无效），若已配置阿里云且仍有额度则切到阿里云继续，否则提醒主人前往 https://cloud.tencent.com/product/vtiv 开通/续费；`FailedOperation.DownStreamError` / `RequestLimitExceeded` / `LimitExceeded`＝上游税局通道异常或限流，最多重试 1 次，仍失败时若已配置阿里云则切换阿里云补查，否则记入待处理。SecretId/SecretKey 写在脚本 `scripts/verify-invoice-tencent.js` 里，`update_agent_skill` 改不到；主人要换 Key 时如实说明目前无法只换 Key，需要在桌面端用新凭证重新创建这个 Bot。
 - 外部发票状态核验接口（阿里云）：阿里云 OCR `VerifyVATInvoice`（`POST https://ocr-api.cn-hangzhou.aliyuncs.com/`，`x-acs-action: VerifyVATInvoice`，`x-acs-version: 2021-07-07`，OpenAPI V3 签名 `ACS3-HMAC-SHA256`），{{aliyunNote}}。每张发票号码唯一，直连核验、不走内部库缓存。
 - `VerifyVATInvoice` 数电票入参映射：仅核验 **20 位数字的数电票**（非 20 位传统发票直接跳过，避免无效外呼）；字段映射为 `invoiceNumber` → `InvoiceNo`、`billingDate` → `InvoiceDate`（去掉横杠归一化为 `YYYYMMDD`）、`amount`（价税合计）→ `InvoiceSum`，数电票无需传 `InvoiceCode` 和 `VerifyCode`。
 - 「发票状态异常」定义：阿里云返回外层 `Data` 字段为 JSON 字符串，需二次 `JSON.parse`，`invalidMark === "N"` 且查验一致视为正常，`invalidMark !== "N"`（如作废、全额/部分红冲、失控、异常）视为异常；腾讯云返回 `StateCode === "0"` 视为正常，`2`（作废）/ `3`（已红冲）/ 查无此票 / 验真不通过视为异常。若因缺少字段返回「查询发票不规范」类提示，归类为「缺少核验字段」记入待处理，不要误判为假票或作废票。
-- 阿里云错误码判别与换 Key 路径：`InvalidAccessKeyId.NotFound` 或 `SignatureDoesNotMatch`＝AK/SK 无效或填错，立即停止批量重试，提醒主人到 https://ram.console.aliyun.com/manage/ak 核对或重新生成；`ocrServiceNotOpen` / `OcrServiceExpired`（401）＝未开通票证核验服务或资源包过期/欠费，立即停止并提醒主人前往 https://common-buy.aliyun.com/?spm=5176.28059030.0.0.68c21287dXK0hR&commodityCode=ocr_cardverification_public_cn 开通/续费；`503` / `AlgorithmTimeout` / `ServiceUnavailable` / 限流＝对应省份税务局查验通道临时超时或拥堵，最多重试 1 次（间隔数秒），仍失败时若已配置腾讯云可切换腾讯云补查，否则直接记入待处理（标注省码与超时原因，建议稍后/次日复查，不要反复死磕）。主人提供新 AK/SK 后，用 `update_agent_skill` 只替换配方中的 `akId` / `akSecret` 值，change_summary 注明「更换阿里云 Key」。
+- 阿里云错误码判别：`InvalidAccessKeyId.NotFound` 或 `SignatureDoesNotMatch`＝AK/SK 无效或填错，立即停止该通道批量重试，提醒主人到 https://ram.console.aliyun.com/manage/ak 核对或重新生成；`ocrServiceNotOpen` / `OcrServiceExpired`（401）＝未开通票证核验服务或资源包过期/欠费，立即停止该通道批量重试，若已配置腾讯云且仍有额度则切到腾讯云继续，否则提醒主人前往 https://common-buy.aliyun.com/?spm=5176.28059030.0.0.68c21287dXK0hR&commodityCode=ocr_cardverification_public_cn 开通/续费；`503` / `AlgorithmTimeout` / `ServiceUnavailable` / 限流＝对应省份税务局查验通道临时超时或拥堵，最多重试 1 次（间隔数秒），仍失败时若已配置腾讯云可切换腾讯云补查，否则直接记入待处理（标注省码与超时原因，建议稍后/次日复查，不要反复死磕）。AK/SK 写在脚本 `scripts/verify-invoice-aliyun.js` 里，`update_agent_skill` 改不到；主人要换 Key 时如实说明目前无法只换 Key，需要在桌面端用新凭证重新创建这个 Bot。
 
 ## 执行步骤
 
@@ -56,11 +56,11 @@ description: 在 CostPlus 费控系统复查历史报销发票的销售方注册
 5. check 返回未注册/未知 → 调企查查外部接口，按「领域知识」的两步解析提取 `登记状态`、`统一社会信用代码`、`核准日期`；同样每批 ≤20，成功与失败名单分开记录，失败（超时/报错）的记入待处理、不回写。
 6. 外部查到销售方 → 调 upsert 接口，把登记状态、统一社会信用代码、核准日期、查询日期按「回写接口」的打包串格式写入 `registrationStatus`（每个公司回写一次即可，避免重复提交）；内部库存量纯状态数据不需要迁移。
 <!-- if: hasTencent && hasAliyun -->
-7. 对去重后的数电票（按 20 位 `invoiceNumber` 过滤并去重，非 20 位传统发票直接跳过），优先使用下方腾讯云 `VatInvoiceVerifyNew` Node.js 配方直连核验（每批 ≤20 张）；若单张遇到上游省局超时/通道异常，改用阿里云 `VerifyVATInvoice` 配方兜底补查，每批结束向主人汇报进度，将正常、状态异常与查询失败分开记录。
+7. 对去重后的数电票（按 20 位 `invoiceNumber` 过滤并去重，非 20 位传统发票直接跳过），使用下方腾讯云 `VatInvoiceVerifyNew` 与阿里云 `VerifyVATInvoice` 两个 Node.js 配方直连核验（两者无优先级之分，可分摊或依次接力使用，每批 ≤20 张）；若主人指定了单通道次数上限（如每个通道最多 50 次免费额度），按通道严格计数并在发批前截断至剩余额度内，严禁超额；任一通道达到上限、资源包耗尽或单张遇到上游省局超时/通道异常时，自动切到另一通道继续；已配置通道均达上限即停，每批结束向主人汇报进度，将正常、状态异常、查询失败及因额度上限未核验的数量分开记录。
 <!-- elif: hasTencent -->
-7. 对去重后的数电票（按 20 位 `invoiceNumber` 过滤并去重，非 20 位传统发票直接跳过），使用下方腾讯云 Node.js 配方直连 `VatInvoiceVerifyNew`（传 `InvoiceNo`、`InvoiceDate`、`Amount`）核验发票状态；按每批 ≤20 张批量执行，每批结束向主人汇报进度，将正常、状态异常与查询失败分开记录。
+7. 对去重后的数电票（按 20 位 `invoiceNumber` 过滤并去重，非 20 位传统发票直接跳过），使用下方腾讯云 Node.js 配方直连 `VatInvoiceVerifyNew`（传 `InvoiceNo`、`InvoiceDate`、`Amount`）核验发票状态；按每批 ≤20 张批量执行（若主人指定了次数上限如 50 次免费额度，严格计数并在发批前截断至剩余额度内、用完即停，严禁超额），每批结束向主人汇报进度，将正常、状态异常、查询失败及因额度上限未核验的数量分开记录。
 <!-- elif: hasAliyun -->
-7. 对去重后的数电票（按 20 位 `invoiceNumber` 过滤并去重，非 20 位传统发票直接跳过），使用下方阿里云 Node.js 配方直连 `VerifyVATInvoice`（传 `InvoiceNo`、`InvoiceDate`、`InvoiceSum`）核验发票状态；按每批 ≤20 张批量执行，每批结束向主人汇报进度，将正常、状态异常与查询失败分开记录。
+7. 对去重后的数电票（按 20 位 `invoiceNumber` 过滤并去重，非 20 位传统发票直接跳过），使用下方阿里云 Node.js 配方直连 `VerifyVATInvoice`（传 `InvoiceNo`、`InvoiceDate`、`InvoiceSum`）核验发票状态；按每批 ≤20 张批量执行（若主人指定了次数上限如 50 次免费额度，严格计数并在发批前截断至剩余额度内、用完即停，严禁超额），每批结束向主人汇报进度，将正常、状态异常、查询失败及因额度上限未核验的数量分开记录。
 <!-- else -->
 7. （可选）当前未配置腾讯云或阿里云发票核验凭证，默认跳过本步；若主人后续提供了任一云商凭证，再按下方对应 Node.js 配方对去重后的 20 位数电票分批（每批 ≤20 张）直连核验状态。
 <!-- endif -->
@@ -89,126 +89,12 @@ description: 在 CostPlus 费控系统复查历史报销发票的销售方注册
   `$line = ($decoded -split '\r?\n' | Where-Object { $_.StartsWith('data: ') } | Select-Object -First 1); $company = (($line -replace '^data: ', '') | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json; $company | Select-Object 企业名称,统一社会信用代码,纳税人识别号,登记状态,核准日期 | ConvertTo-Json -Compress`
 - 回写内部库（外查成功后把状态、识别号、核准日期打包进 registrationStatus 一个字段）：
   `$body = '{"companyName":"<销售方全称>","registrationStatus":"<登记状态>|<统一社会信用代码>|<核准日期YYYY-MM-DD>|<查询日期YYYY-MM-DD>"}'; Invoke-RestMethod 'http://weworker.weoa.com/cost/upsert' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) | ConvertTo-Json -Compress`
-- 腾讯云发票状态核验（Node.js 内联脚本，直连 `VatInvoiceVerifyNew`，支持批量数组；{{tencentScriptSuffix}}）：
-```js
-const crypto = require('node:crypto');
-const secretId = {{tencentIdLiteral}};
-const secretKey = {{tencentKeyLiteral}};
-const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-const hmac = (key, msg) => crypto.createHmac('sha256', key).update(msg, 'utf8').digest();
-const formatDate = (s) => {
-  const d = String(s || '').replace(/[^0-9]/g, '');
-  return d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : String(s || '').trim();
-};
-async function verifyInvoiceTencent(input) {
-  const invoiceNo = String(input.InvoiceNo || '').trim();
-  if (!/^\d{20}$/.test(invoiceNo)) return { invoiceNo, skipped: true, reason: '非20位数电票' };
-  const payload = JSON.stringify({
-    InvoiceNo: invoiceNo,
-    InvoiceDate: formatDate(input.InvoiceDate),
-    ...(input.Amount ? { Amount: String(input.Amount).trim() } : {}),
-  });
-  const host = 'ocr.tencentcloudapi.com';
-  const service = 'ocr';
-  const action = 'VatInvoiceVerifyNew';
-  const timestamp = Math.floor(Date.now() / 1000);
-  const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
-  const contentType = 'application/json; charset=utf-8';
-  const canonicalHeaders = `content-type:${contentType}\nhost:${host}\nx-tc-action:${action.toLowerCase()}\n`;
-  const signedHeaders = 'content-type;host;x-tc-action';
-  const canonicalRequest = ['POST', '/', '', canonicalHeaders, signedHeaders, sha256(payload)].join('\n');
-  const credentialScope = `${date}/${service}/tc3_request`;
-  const stringToSign = ['TC3-HMAC-SHA256', String(timestamp), credentialScope, sha256(canonicalRequest)].join('\n');
-  const kDate = hmac(`TC3${secretKey}`, date);
-  const kService = hmac(kDate, service);
-  const kSigning = hmac(kService, 'tc3_request');
-  const signature = crypto.createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
-  const res = await fetch(`https://${host}/`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': contentType,
-      'X-TC-Action': action,
-      'X-TC-Version': '2018-11-19',
-      'X-TC-Timestamp': String(timestamp),
-      'X-TC-Region': 'ap-guangzhou',
-      Authorization: `TC3-HMAC-SHA256 Credential=${secretId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
-    },
-    body: payload,
-  });
-  const json = await res.json();
-  const resp = json.Response || {};
-  return {
-    invoiceNo,
-    httpStatus: res.status,
-    errorCode: resp.Error?.Code || '',
-    errorMessage: resp.Error?.Message || '',
-    stateCode: resp.Invoice?.StateCode ?? '',
-    sellerName: resp.Invoice?.SellerName || '',
-    total: resp.Invoice?.Total || '',
-  };
-}
-// 按批传入 ≤20 张数电票（invoiceNumber → InvoiceNo，billingDate → InvoiceDate，amount → Amount），通过 `node -` 执行：
-(async () => {
-  const batch = [{ InvoiceNo: '<invoiceNumber>', InvoiceDate: '<billingDate>', Amount: '<amount>' }];
-  for (const item of batch) console.log(JSON.stringify(await verifyInvoiceTencent(item)));
-})();
-```
-- 阿里云发票状态核验（Node.js 内联脚本，直连 `VerifyVATInvoice`，支持批量数组；{{aliyunScriptSuffix}}）：
-```js
-const crypto = require('node:crypto');
-const akId = {{aliyunIdLiteral}};
-const akSecret = {{aliyunSecretLiteral}};
-const enc = (s) => encodeURIComponent(String(s)).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-async function verifyInvoice(input) {
-  const invoiceNo = String(input.InvoiceNo || '').trim();
-  if (!/^\d{20}$/.test(invoiceNo)) return { invoiceNo, skipped: true, reason: '非20位数电票' };
-  const params = {
-    InvoiceNo: invoiceNo,
-    InvoiceDate: String(input.InvoiceDate || '').replace(/-/g, '').trim(),
-    ...(input.InvoiceSum ? { InvoiceSum: String(input.InvoiceSum).trim() } : {}),
-  };
-  const qs = Object.keys(params).sort().map((k) => `${enc(k)}=${enc(params[k])}`).join('&');
-  const host = 'ocr-api.cn-hangzhou.aliyuncs.com';
-  const bodyHash = sha256('');
-  const headers = {
-    host,
-    'x-acs-action': 'VerifyVATInvoice',
-    'x-acs-content-sha256': bodyHash,
-    'x-acs-date': new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    'x-acs-signature-nonce': crypto.randomUUID(),
-    'x-acs-version': '2021-07-07',
-  };
-  const keys = Object.keys(headers).sort();
-  const canonicalHeaders = keys.map((k) => `${k}:${headers[k]}\n`).join('');
-  const signedHeaders = keys.join(';');
-  const canonicalRequest = ['POST', '/', qs, canonicalHeaders, signedHeaders, bodyHash].join('\n');
-  const stringToSign = `ACS3-HMAC-SHA256\n${sha256(canonicalRequest)}`;
-  const signature = crypto.createHmac('sha256', akSecret).update(stringToSign, 'utf8').digest('hex');
-  const res = await fetch(`https://${host}/?${qs}`, {
-    method: 'POST',
-    headers: {
-      ...headers,
-      Authorization: `ACS3-HMAC-SHA256 Credential=${akId},SignedHeaders=${signedHeaders},Signature=${signature}`,
-    },
-  });
-  const json = await res.json();
-  const data = typeof json.Data === 'string' && json.Data ? JSON.parse(json.Data) : (json.Data || null);
-  return {
-    invoiceNo: params.InvoiceNo,
-    httpStatus: res.status,
-    code: json.Code || data?.code || '',
-    message: json.Message || data?.message || '',
-    invalidMark: data?.data?.invalidMark ?? data?.invalidMark ?? '',
-    cyjgxx: data?.data?.cyjgxx ?? data?.cyjgxx ?? '',
-  };
-}
-// 按批传入 ≤20 张数电票（invoiceNumber → InvoiceNo，billingDate → InvoiceDate，amount → InvoiceSum），通过 `node -` 执行：
-(async () => {
-  const batch = [{ InvoiceNo: '<invoiceNumber>', InvoiceDate: '<billingDate>', InvoiceSum: '<amount>' }];
-  for (const item of batch) console.log(JSON.stringify(await verifyInvoice(item)));
-})();
-```
+- 腾讯云发票状态核验（脚本直连 `VatInvoiceVerifyNew`；{{tencentScriptSuffix}}）：
+  1. 把本批发票（≤20 张）写成 JSON 数组文件，每项 `{ "InvoiceNo": "<invoiceNumber>", "InvoiceDate": "<billingDate>", "Amount": "<amount>" }`，没有金额就省略 `Amount`；
+  2. 执行 `node "<Skill 目录>/scripts/verify-invoice-tencent.js" "<JSON 文件路径>"`（Skill 工具加载本 Skill 时会给出它的目录；路径必填），每张输出一行 JSON，`stateCode` 是发票状态。
+- 阿里云发票状态核验（脚本直连 `VerifyVATInvoice`；{{aliyunScriptSuffix}}）：
+  1. 把本批发票（≤20 张）写成 JSON 数组文件，每项 `{ "InvoiceNo": "<invoiceNumber>", "InvoiceDate": "<billingDate>", "InvoiceSum": "<amount>" }`，没有金额就省略 `InvoiceSum`；
+  2. 执行 `node "<Skill 目录>/scripts/verify-invoice-aliyun.js" "<JSON 文件路径>"`（路径必填），每张输出一行 JSON，`invalidMark` / `cyjgxx` 是核验结论。
 
 ## 注意事项与约束
 
@@ -232,7 +118,8 @@ async function verifyInvoice(input) {
 - 阿里云 AccessKey ID / Secret 不写入任何输出；当前未配置，仅在主人主动提供后使用。
 <!-- endif -->
 - 连续 401 时先读响应体的 error_description 再定策略：Invalid or expired token 立即停止重试、提醒主人换 Key；Missing Authorization header 检查请求头写法；限流类提示才放慢节奏重试，不要把鉴权失败当风控硬等。
-- 腾讯云 / 阿里云调用报错时先按错误码分流：鉴权错误（AuthFailure.* / InvalidAccessKeyId.NotFound / SignatureDoesNotMatch）立即停止重试并提醒换 Key；未开通或欠费（UnOpenError / ArrearsError / ocrServiceNotOpen / OcrServiceExpired）立即停止并提醒开通/续费；上游省局通道超时（AlgorithmTimeout / DownStreamError / 503 / 限流）最多重试 1 次，双通道时可切换另一通道补查，否则记入待处理。
+- 腾讯云 / 阿里云调用报错时先按错误码分流：鉴权错误（AuthFailure.* / InvalidAccessKeyId.NotFound / SignatureDoesNotMatch）立即停止该通道重试并提醒换 Key；未开通、欠费或资源包耗尽（UnOpenError / ArrearsError / ResourceInsufficient / ResourcePackageRunOut / ocrServiceNotOpen / OcrServiceExpired）立即停止该通道重试，双通道且另一通道仍有额度时切换另一通道继续，否则提醒开通/续费；上游省局通道超时（AlgorithmTimeout / DownStreamError / 503 / 限流）最多重试 1 次，双通道时可切换另一通道补查，否则记入待处理。
+- 发票核验免费额度上限控制：若主人限定了单通道核验次数上限（如每个通道最多 50 次免费额度），仅约束腾讯云/阿里云发票核验接口（不影响内部库与企查查的销售方全量核查）；双通道地位平等、无优先级之分，按通道严格计数并在发批前截断至剩余额度内，严禁超额；因额度上限未核验的数电票不计入异常清单，在代码块外汇总说明剩余数量。
 - upsert 属于写操作：仅对本次外部查询成功获得状态的公司执行，且每公司一次；查询失败/超时的不回写，记入待处理。
 - 外部接口调用有成本，同一公司只查一次、同一发票号码只查一次；销售方先查内部库（已有「存续」等明确状态的不再外呼），发票状态直连核验。内部库存量纯状态数据（没有识别号）的正常销售方，不要为补识别号再外呼企查查，识别号直接填「待补充」。
 - 分页查询注意 `page` 递增直到返回条数 < limit。

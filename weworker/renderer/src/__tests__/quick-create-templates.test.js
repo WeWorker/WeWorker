@@ -21,7 +21,7 @@ import {
   normalizeQccKey,
   normalizeTencentCredential,
   parseMembers,
-  questionAnswerText,
+  renderSkillFiles,
   renderTemplateSkill,
   templateQuestions,
   validateTemplateAnswers,
@@ -33,13 +33,23 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BOTHUB_DIR = path.join(REPO_ROOT, 'bothub')
 const FIXTURES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'bothub-parity')
 
-/** 与运行时加载器（templates.js）同构：blueprint.json + skill.md + intro.md 组装成蓝图。 */
+/** 与运行时加载器（templates.js）同构：blueprint.json + intro.md + skill/（SKILL.md 与资源文件）组装成蓝图。 */
 function loadPackage(id) {
   const read = (file) => fs.readFileSync(path.join(BOTHUB_DIR, id, file), 'utf8')
   const blueprint = JSON.parse(read('blueprint.json'))
+  const files = {}
+  const walk = (current, prefix) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) walk(path.join(current, entry.name), relative)
+      else if (relative !== 'SKILL.md') files[relative] = fs.readFileSync(path.join(current, entry.name), 'utf8')
+    }
+  }
+  walk(path.join(BOTHUB_DIR, id, 'skill'), '')
   return normalizeBlueprint({
     ...blueprint,
-    skill: compileSkillMarkdown(read('skill.md')),
+    skill: compileSkillMarkdown(read('skill/SKILL.md')),
+    skillFiles: files,
     introMarkdown: fs.existsSync(path.join(BOTHUB_DIR, id, 'intro.md')) ? read('intro.md') : '',
   })
 }
@@ -58,7 +68,7 @@ test('bothub folder registers the three built-in blueprints in index order', () 
     'invoice-self-check-helper',
     'apikey-usage-helper',
   ])
-  assert.equal(template.siteId, 'aiep.weoa.com')
+  assert.deepEqual(template.sites, [{ id: 'aiep.weoa.com' }])
   assert.match(template.skillName, /^[A-Za-z0-9][A-Za-z0-9._-]*$/)
   assert.equal(template.defaultAnswers.dailyHour, 9)
   assert.equal(template.defaultAnswers.monitorEnabled, true)
@@ -157,20 +167,12 @@ test('validateTemplateQuestion checks one question at a time', () => {
   assert.match(validateTemplateQuestion(template, 'monitor', { ...answers, monitorInterval: 24 }), /间隔/)
 })
 
-test('questionAnswerText renders answer summary rows', () => {
-  assert.equal(questionAnswerText(template, 'name', baseAnswers), '团队 Key 管家')
-  assert.equal(questionAnswerText(template, 'members', baseAnswers), 'alice、bob、carol')
-  assert.equal(questionAnswerText(template, 'dailyHour', baseAnswers), '每天 09:00')
-  assert.equal(questionAnswerText(template, 'monitor', baseAnswers), '开！每天 09:00–21:00 每 2 小时查一次')
-  assert.equal(questionAnswerText(template, 'monitor', { ...baseAnswers, monitorEnabled: false }), '不用了，先不开')
-})
-
 test('the costplus template is registered with its own questions and no scheduled tasks', () => {
   const costplus = findTemplate('invoice-self-check-helper')
   assert.ok(costplus, 'costplus template is registered')
   assert.equal(costplus.name, '发票自查助手')
   assert.equal(costplus.defaultAnswers.name, '发票自查助手')
-  assert.equal(costplus.siteId, 'costplus.weoa.com')
+  assert.deepEqual(costplus.sites, [{ id: 'costplus.weoa.com' }])
   assert.match(costplus.skillName, /^[A-Za-z0-9][A-Za-z0-9._-]*$/)
   const questions = templateQuestions(costplus)
   assert.deepEqual(
@@ -222,8 +224,6 @@ test('the costplus template is registered with its own questions and no schedule
     }).map((q) => q.id),
     ['name', 'qccApiKey', 'tencentAuth', 'aliyunAuth', 'aliyunServiceEnable'],
   )
-  assert.equal(questionAnswerText(costplus, 'tencentServiceEnable', costplus.defaultAnswers), '已确认开通发票核验服务')
-  assert.equal(questionAnswerText(costplus, 'aliyunServiceEnable', costplus.defaultAnswers), '已确认开通票证核验服务')
   assert.deepEqual(buildTemplateTasks(costplus, costplus.defaultAnswers), [])
 })
 
@@ -236,13 +236,11 @@ test('costplus validation requires a name and qcc key, and validates optional al
   assert.match(validateTemplateAnswers(costplus, { ...costplus.defaultAnswers }), /API Key/)
   assert.match(validateTemplateQuestion(costplus, 'qccApiKey', { qccApiKey: '' }), /请先填写/)
   assert.match(validateTemplateQuestion(costplus, 'qccApiKey', { qccApiKey: 'x'.repeat(600) }), /过长/)
-  assert.equal(questionAnswerText(costplus, 'qccApiKey', answers), '已提供，将写入专属知识')
 
-  // 腾讯云凭证：全空允许跳过，半填报错，成对填写通过，摘要不回显原文。
+  // 腾讯云凭证：全空允许跳过，半填报错，成对填写通过。
   const tencentQuestion = templateQuestions(costplus).find((q) => q.id === 'tencentAuth')
   assert.equal(isQuestionEmpty(tencentQuestion, answers), true)
   assert.equal(validateTemplateQuestion(costplus, 'tencentAuth', answers), '')
-  assert.equal(questionAnswerText(costplus, 'tencentAuth', answers), '未配置，已跳过')
 
   const onlyTencentId = { ...answers, tencentSecretId: 'TEST_TC_ID_PLACEHOLDER' }
   assert.equal(isQuestionEmpty(tencentQuestion, onlyTencentId), false)
@@ -259,13 +257,10 @@ test('costplus validation requires a name and qcc key, and validates optional al
   }
   assert.equal(normalizeTencentCredential('  TEST_TC_ID_PLACEHOLDER  '), 'TEST_TC_ID_PLACEHOLDER')
   assert.equal(validateTemplateAnswers(costplus, withTencent), '')
-  assert.equal(questionAnswerText(costplus, 'tencentAuth', withTencent), '已提供，将写入专属知识')
-  assert.ok(!questionAnswerText(costplus, 'tencentAuth', withTencent).includes('TEST_TC_KEY_PLACEHOLDER'))
 
-  // 阿里云凭证：全空允许跳过，半填报错，成对填写通过，摘要不回显原文。
+  // 阿里云凭证：全空允许跳过，半填报错，成对填写通过。
   assert.equal(isQuestionEmpty(aliyunQuestion, answers), true)
   assert.equal(validateTemplateQuestion(costplus, 'aliyunAuth', answers), '')
-  assert.equal(questionAnswerText(costplus, 'aliyunAuth', answers), '未配置，仅复查销售方状态')
 
   const onlyId = { ...answers, aliyunAccessKeyId: 'TEST_AK_ID_PLACEHOLDER' }
   assert.equal(isQuestionEmpty(aliyunQuestion, onlyId), false)
@@ -299,8 +294,6 @@ test('costplus validation requires a name and qcc key, and validates optional al
   }
   assert.equal(normalizeAliyunCredential('  TEST_AK_ID_PLACEHOLDER  '), 'TEST_AK_ID_PLACEHOLDER')
   assert.equal(validateTemplateAnswers(costplus, withAliyun), '')
-  assert.equal(questionAnswerText(costplus, 'aliyunAuth', withAliyun), '已提供，将写入专属知识')
-  assert.ok(!questionAnswerText(costplus, 'aliyunAuth', withAliyun).includes('TEST_AK_SECRET_PLACEHOLDER'))
 })
 
 test('costplus skill renders the fixed review window, data chain and safety rules', () => {
@@ -390,102 +383,105 @@ test('costplus skill embeds the API key when provided and keeps ask-at-runtime o
   assert.ok(!prefixed.includes('Bearer Bearer'))
 })
 
-test('costplus skill embeds aliyun VerifyVATInvoice Node.js recipe and handles optional credentials', () => {
+test('costplus skill ships the Tencent and Aliyun verification scripts and handles optional credentials', () => {
   const costplus = findTemplate('invoice-self-check-helper')
-  const withoutAliyun = renderTemplateSkill(costplus, { ...costplus.defaultAnswers, qccApiKey: 'qcc-test-key-123' })
-  assert.ok(withoutAliyun.includes('VerifyVATInvoice'))
-  assert.ok(withoutAliyun.includes('ocr-api.cn-hangzhou.aliyuncs.com'))
-  assert.ok(withoutAliyun.includes('ACS3-HMAC-SHA256'))
-  assert.ok(withoutAliyun.includes('const akId = "<向主人确认>";'))
-  assert.ok(withoutAliyun.includes('const akSecret = "<向主人确认>";'))
+  const answers = { ...costplus.defaultAnswers, qccApiKey: 'qcc-test-key-123' }
+  const withoutAliyun = renderTemplateSkill(costplus, answers)
+  const withoutFiles = renderSkillFiles(costplus, answers)
+  assert.deepEqual(Object.keys(withoutFiles).sort(), ['scripts/verify-invoice-aliyun.js', 'scripts/verify-invoice-tencent.js'])
+  // SKILL.md 只留说明：脚本在 skill/scripts/ 下，按批次 JSON 文件调用。
+  assert.ok(withoutAliyun.includes('node "<Skill 目录>/scripts/verify-invoice-tencent.js" "<JSON 文件路径>"'))
+  assert.ok(withoutAliyun.includes('node "<Skill 目录>/scripts/verify-invoice-aliyun.js" "<JSON 文件路径>"'))
+  assert.ok(!withoutAliyun.includes('```js'), 'no inline scripts left in SKILL.md')
   assert.ok(withoutAliyun.includes('默认跳过'))
-  assert.ok(withoutAliyun.includes('invalidMark'))
   assert.ok(withoutAliyun.includes('InvalidAccessKeyId.NotFound'))
   assert.ok(withoutAliyun.includes('ocrServiceNotOpen'))
   assert.ok(withoutAliyun.includes('commodityCode=ocr_cardverification_public_cn'))
   assert.ok(withoutAliyun.includes('ServiceUnavailable'))
-  assert.ok(withoutAliyun.includes('更换阿里云 Key'))
+  assert.ok(withoutAliyun.includes('重新创建这个 Bot'), 'key rotation is honest: scripts cannot be edited in place')
 
-  const withAliyun = renderTemplateSkill(costplus, {
-    ...costplus.defaultAnswers,
-    qccApiKey: 'qcc-test-key-123',
+  // 未配置阿里云凭证：脚本里的凭据是占位符，agent 运行时向主人确认。
+  const aliyunWithout = withoutFiles['scripts/verify-invoice-aliyun.js']
+  assert.ok(aliyunWithout.includes('VerifyVATInvoice'))
+  assert.ok(aliyunWithout.includes('ocr-api.cn-hangzhou.aliyuncs.com'))
+  assert.ok(aliyunWithout.includes('ACS3-HMAC-SHA256'))
+  assert.ok(aliyunWithout.includes('const akId = "<向主人确认>";'))
+  assert.ok(aliyunWithout.includes('const akSecret = "<向主人确认>";'))
+  assert.ok(aliyunWithout.includes('invalidMark'))
+  assert.ok(aliyunWithout.includes('非20位数电票'), 'non-20-digit invoices are skipped before calling Aliyun')
+
+  const withAliyun = {
+    ...answers,
     aliyunAccessKeyId: '  TEST_AK_ID_PLACEHOLDER  ',
     aliyunAccessKeySecret: '  TEST_AK_SECRET_PLACEHOLDER  ',
-  })
-  assert.ok(withAliyun.includes('const akId = "TEST_AK_ID_PLACEHOLDER";'))
-  assert.ok(withAliyun.includes('const akSecret = "TEST_AK_SECRET_PLACEHOLDER";'))
-  assert.ok(withAliyun.includes('AK/SK 已内置'))
-  assert.ok(!withAliyun.includes('const akId = "<向主人确认>";'))
-  assert.ok(withAliyun.includes('"invoiceNumber"|"invoiceType"|"billingDate"'), 'Select-String keeps billingDate and invoiceNumber')
-  assert.ok(withAliyun.includes('InvoiceSum: \'<amount>\''), 'batch example passes InvoiceSum for e-invoices')
-  assert.ok(withAliyun.includes('非20位数电票'), 'non-20-digit invoices are skipped before calling Aliyun')
+  }
+  const aliyunMarkdown = renderTemplateSkill(costplus, withAliyun)
+  const aliyunWith = renderSkillFiles(costplus, withAliyun)['scripts/verify-invoice-aliyun.js']
+  assert.ok(aliyunWith.includes('const akId = "TEST_AK_ID_PLACEHOLDER";'))
+  assert.ok(aliyunWith.includes('const akSecret = "TEST_AK_SECRET_PLACEHOLDER";'))
+  assert.ok(!aliyunWith.includes('const akId = "<向主人确认>";'))
+  assert.ok(aliyunMarkdown.includes('AK/SK 已内置'))
+  assert.ok(aliyunMarkdown.includes('"invoiceNumber"|"invoiceType"|"billingDate"'), 'Select-String keeps billingDate and invoiceNumber')
+  assert.ok(aliyunMarkdown.includes('"InvoiceSum": "<amount>"'), 'batch file passes InvoiceSum for e-invoices')
 
-  // 提取全部 Node.js 内联脚本（腾讯云 + 阿里云），确认语法均合法。
-  const blocks = [...withAliyun.matchAll(/```js\n([\s\S]*?)\n```/g)]
-  assert.equal(blocks.length, 2, 'both Tencent and Aliyun Node.js code blocks are rendered')
-  for (const [, code] of blocks) {
-    assert.doesNotThrow(() => new Function(code), 'rendered Node.js recipe has valid syntax')
+  // 渲染出的两个脚本语法都合法。
+  for (const code of Object.values(renderSkillFiles(costplus, withAliyun))) {
+    assert.doesNotThrow(() => new Function(code), 'rendered script has valid syntax')
   }
 
   // 腾讯云凭证单独配置与双通道互补配置。
-  const withTencent = renderTemplateSkill(costplus, {
-    ...costplus.defaultAnswers,
-    qccApiKey: 'qcc-test-key-123',
+  const withTencent = {
+    ...answers,
     tencentSecretId: '  TEST_TC_ID_PLACEHOLDER  ',
     tencentSecretKey: '  TEST_TC_KEY_PLACEHOLDER  ',
-  })
-  assert.ok(withTencent.includes('VatInvoiceVerifyNew'))
-  assert.ok(withTencent.includes('ocr.tencentcloudapi.com'))
-  assert.ok(withTencent.includes('TC3-HMAC-SHA256'))
-  assert.ok(withTencent.includes('const secretId = "TEST_TC_ID_PLACEHOLDER";'))
-  assert.ok(withTencent.includes('const secretKey = "TEST_TC_KEY_PLACEHOLDER";'))
-  assert.ok(withTencent.includes('SecretId/SecretKey 已内置'))
-  assert.ok(withTencent.includes('StateCode'))
-  assert.ok(withTencent.includes('Amount: \'<amount>\''), 'batch example passes Amount (the real VatInvoiceVerifyNew field)')
-  assert.ok(withTencent.includes('{ Amount: String(input.Amount).trim() }'), 'payload maps amount to Amount')
-  assert.ok(!withTencent.includes('input.Additional'), 'the unknown Additional parameter is gone from the payload')
-  assert.ok(withTencent.includes('UnknownParameter'), 'the skill warns why Additional must not be sent')
-  assert.ok(withTencent.includes('ResourcePackageRunOut'), 'resource package exhaustion is a stop-and-renew error')
-  assert.ok(withTencent.includes('AlgorithmTimeout'))
-  assert.ok(withTencent.includes('更换腾讯云 Key'))
+  }
+  const tencentMarkdown = renderTemplateSkill(costplus, withTencent)
+  const tencentWith = renderSkillFiles(costplus, withTencent)['scripts/verify-invoice-tencent.js']
+  assert.ok(tencentWith.includes('VatInvoiceVerifyNew'))
+  assert.ok(tencentWith.includes('ocr.tencentcloudapi.com'))
+  assert.ok(tencentWith.includes('TC3-HMAC-SHA256'))
+  assert.ok(tencentWith.includes('const secretId = "TEST_TC_ID_PLACEHOLDER";'))
+  assert.ok(tencentWith.includes('const secretKey = "TEST_TC_KEY_PLACEHOLDER";'))
+  assert.ok(tencentWith.includes('StateCode'))
+  assert.ok(tencentWith.includes('{ Amount: String(input.Amount).trim() }'), 'payload maps amount to Amount')
+  assert.ok(!tencentWith.includes('input.Additional'), 'the unknown Additional parameter is gone from the payload')
+  assert.ok(tencentMarkdown.includes('SecretId/SecretKey 已内置'))
+  assert.ok(tencentMarkdown.includes('"Amount": "<amount>"'), 'batch file passes Amount (the real VatInvoiceVerifyNew field)')
+  assert.ok(tencentMarkdown.includes('UnknownParameter'), 'the skill warns why Additional must not be sent')
+  assert.ok(tencentMarkdown.includes('ResourcePackageRunOut'), 'resource package exhaustion is a stop-and-renew error')
+  assert.ok(tencentMarkdown.includes('AlgorithmTimeout'))
+  assert.ok(tencentMarkdown.includes('重新创建这个 Bot'))
+  assert.ok(!tencentMarkdown.includes('更换腾讯云 Key'), 'no rotation claim for credentials that live in a script')
 
-  const withBoth = renderTemplateSkill(costplus, {
-    ...costplus.defaultAnswers,
-    qccApiKey: 'qcc-test-key-123',
-    tencentSecretId: 'TEST_TC_ID_PLACEHOLDER',
-    tencentSecretKey: 'TEST_TC_KEY_PLACEHOLDER',
+  const withBoth = {
+    ...withTencent,
     aliyunAccessKeyId: 'TEST_AK_ID_PLACEHOLDER',
     aliyunAccessKeySecret: 'TEST_AK_SECRET_PLACEHOLDER',
-  })
-  assert.ok(withBoth.includes('双通道'), 'both Tencent and Aliyun enabled describes dual-channel usage')
-  assert.ok(withBoth.includes('无优先级之分'), 'dual-channel mode does not prioritize Tencent over Aliyun')
-  assert.ok(!withBoth.includes('优先直连腾讯云') && !withBoth.includes('优先使用下方腾讯云'), 'no Tencent-first wording left')
-  assert.ok(withBoth.includes('切到另一通道继续'), 'switches to the other channel when one channel hits quota or runs out')
-  assert.ok(withBoth.includes('严禁超额'), 'strictly caps per-channel calls to stay within free quota')
-  assert.ok(withBoth.includes('不影响内部库与企查查的销售方全量核查'), 'free-quota cap only applies to invoice verification channels')
+  }
+  const bothMarkdown = renderTemplateSkill(costplus, withBoth)
+  assert.ok(bothMarkdown.includes('双通道'), 'both Tencent and Aliyun enabled describes dual-channel usage')
+  assert.ok(bothMarkdown.includes('无优先级之分'), 'dual-channel mode does not prioritize Tencent over Aliyun')
+  assert.ok(!bothMarkdown.includes('优先直连腾讯云') && !bothMarkdown.includes('优先使用下方腾讯云'), 'no Tencent-first wording left')
+  assert.ok(bothMarkdown.includes('切到另一通道继续'), 'switches to the other channel when one channel hits quota or runs out')
+  assert.ok(bothMarkdown.includes('严禁超额'), 'strictly caps per-channel calls to stay within free quota')
+  assert.ok(bothMarkdown.includes('不影响内部库与企查查的销售方全量核查'), 'free-quota cap only applies to invoice verification channels')
 })
 
-test('fannisi template registers with the weoa site and toggles the 163 mailbox capability', () => {
+test('fannisi template registers with the weoa site and always binds the 163 mailbox', () => {
   const fannisi = findTemplate('fannisi-reimburse-helper')
   assert.ok(fannisi, 'fannisi template is registered')
   assert.equal(fannisi.name, '范妮思助手')
-  assert.equal(fannisi.defaultAnswers.name, '范妮思助手')
-  assert.equal(fannisi.siteId, 'weoa.webank.com')
   assert.match(fannisi.skillName, /^[A-Za-z0-9][A-Za-z0-9._-]*$/)
-  assert.deepEqual(
-    templateQuestions(fannisi).map((question) => question.id),
-    ['name', 'use163'],
-  )
-  const use163Question = templateQuestions(fannisi)[1]
-  assert.equal(use163Question.type, 'choice')
-  assert.deepEqual(use163Question.options.map((option) => option.value), [true, false])
-  assert.equal(fannisi.defaultAnswers.use163, true)
+  // 只问名字；163 邮箱用不用由对话里主人的要求决定，创建时不问。
+  assert.deepEqual(templateQuestions(fannisi).map((question) => question.id), ['name'])
+  assert.equal(validateTemplateAnswers(fannisi, { name: '小范' }), '')
+  assert.match(validateTemplateAnswers(fannisi, { name: '' }), /名字/)
+  assert.equal(fannisi.defaultAnswers.name, '范妮思助手', '名字问题的默认值写在题目里')
 
   // 介绍页：三个内置模板都带 intro.md（markdown 形态）。
   assert.ok(fannisi.introMarkdown, 'fannisi carries an intro.md')
   assert.ok(fannisi.introMarkdown.includes('# 报销发票，随手丢给它'))
   assert.ok(fannisi.introMarkdown.includes('|'))
-  assert.ok(fannisi.introCta)
   const costplus = findTemplate('invoice-self-check-helper')
   assert.ok(costplus.introMarkdown, 'costplus carries an intro.md')
   assert.ok(costplus.introMarkdown.includes('开票机构异常经营'), 'the notice focus item is listed')
@@ -497,45 +493,32 @@ test('fannisi template registers with the weoa site and toggles the 163 mailbox 
   assert.ok(apikey.introMarkdown.includes('关注人'), 'the follower prerequisite is disclosed up front')
   for (const entry of BUILT_IN_TEMPLATES) assert.ok(entry.introMarkdown, `${entry.id} has an intro.md`)
 
-  // 校验走通用 choice 分支：默认答案有效，非法值报「请选择」。
-  const answers = { ...fannisi.defaultAnswers }
-  assert.equal(validateTemplateAnswers(fannisi, answers), '')
-  assert.match(validateTemplateQuestion(fannisi, 'use163', { ...answers, use163: '也许' }), /请选择/)
-  assert.equal(questionAnswerText(fannisi, 'use163', answers), '163 邮箱，自动搜索下载')
-  assert.equal(questionAnswerText(fannisi, 'use163', { ...answers, use163: false }), '不用 163，直接提供发票文件')
+  // 两个站点固定绑定：范妮思 + 163 邮箱；其他模板保持单站点。
+  assert.deepEqual(buildTemplateSiteIds(fannisi, {}), ['weoa.webank.com', 'mail.163.com'])
+  assert.deepEqual(buildTemplateSiteIds(apikey, {}), ['aiep.weoa.com'])
+  assert.deepEqual(buildTemplateSiteIds(null, {}), [])
 
-  // 163 开关驱动站点绑定：开=范妮思+163 邮箱，关=仅范妮思；其他模板保持单站点。
-  assert.deepEqual(buildTemplateSiteIds(fannisi, answers), ['weoa.webank.com', 'mail.163.com'])
-  assert.deepEqual(buildTemplateSiteIds(fannisi, { ...answers, use163: false }), ['weoa.webank.com'])
-  assert.deepEqual(buildTemplateSiteIds(findTemplate('apikey-usage-helper'), answers), ['aiep.weoa.com'])
-  assert.deepEqual(buildTemplateSiteIds(null, answers), [])
+  // Skill 正文原文嵌入（frontmatter name 换成模板技能名），不再有条件块。
+  const skill = renderTemplateSkill(fannisi, {})
+  assert.match(skill, /^---\nname: fannisi-reimburse-helper\n/)
+  assert.ok(skill.includes('# 范妮思月度报销助手'))
+  assert.ok(skill.includes('upload-allowance-invoices'), 'skill body embedded')
+  assert.ok(skill.includes('webcli call weoa.webank.com.submit'), 'submit recipe embedded')
+  assert.ok(skill.includes('餐饮：680 元'), 'allowance amounts embedded')
+  assert.ok(skill.includes('当天开具的发票次日起才能查验'), 'same-day invoice check rule documented')
+  assert.ok(!skill.includes('<!-- if:'), 'no conditional blocks left')
+  assert.ok(!skill.includes('163 邮箱能力状态'), 'the capability-status section is gone')
+  assert.ok(skill.includes('不要主动询问、提及或建议 163 邮箱'), '163 stays opt-in at runtime')
 
-  // Skill 正文原文嵌入（frontmatter name 换成模板技能名），按答案追加能力状态。
-  const enabled = renderTemplateSkill(fannisi, answers)
-  assert.match(enabled, /^---\nname: fannisi-reimburse-helper\n/)
-  assert.ok(enabled.includes('# 范妮思月度报销助手'))
-  assert.ok(enabled.includes('upload-allowance-invoices'), 'skill body embedded')
-  assert.ok(enabled.includes('webcli call weoa.webank.com.submit'), 'submit recipe embedded')
-  assert.ok(enabled.includes('餐饮：680 元'), 'allowance amounts embedded')
-  assert.ok(enabled.includes('当天开具的发票次日起才能查验'), 'same-day invoice check rule documented')
-  assert.ok(enabled.includes('## 163 邮箱能力状态'))
-  assert.ok(enabled.includes('已启用：发票可从主人的 163 邮箱'))
-  const disabled = renderTemplateSkill(fannisi, { ...answers, use163: false })
-  assert.ok(disabled.includes('未启用：主人不使用 163 邮箱'))
-  assert.ok(disabled.includes('不要尝试从邮箱搜索或下载发票'))
-  assert.ok(!disabled.includes('已启用：'))
-  assert.ok(disabled.includes('# 范妮思月度报销助手'), 'skill body unchanged by the toggle')
-
-  // 无定时任务；描述与示例问题反映 163 开关。
-  assert.deepEqual(buildTemplateTasks(fannisi, answers), [])
+  // 无定时任务；描述与示例问题不再提 163。
+  assert.deepEqual(buildTemplateTasks(fannisi, {}), [])
   assert.equal(
-    buildTemplateDescription(fannisi, answers),
-    '处理范妮思月度补贴报销：从163邮箱自动搜索下载发票、上传卡包核验、绑定月度补贴并提交报销。',
+    buildTemplateDescription(fannisi, {}),
+    '处理范妮思月度补贴报销：接收主人提供的发票，上传卡包核验、绑定月度补贴并提交报销。',
   )
-  assert.ok(buildTemplateDescription(fannisi, { ...answers, use163: false }).includes('发票由主人直接提供'))
-  const examples = buildTemplateExamples(fannisi, answers)
-  assert.ok(examples.some((example) => example.includes('163邮箱')))
-  assert.ok(buildTemplateExamples(fannisi, { ...answers, use163: false }).every((example) => !example.includes('163邮箱')))
+  const examples = buildTemplateExamples(fannisi, {})
+  assert.equal(examples.length, 2)
+  assert.ok(examples.every((example) => !example.includes('163')))
 })
 
 test('costplus description and examples use the fixed review window', () => {
@@ -586,8 +569,7 @@ test('engine evaluates conditions, vars and conditional lines', async () => {
   const blueprint = normalizeBlueprint({
     schema_version: 1,
     id: 'dsl-check', version: '0.0.1', emoji: '🧪', name: 'DSL', tagline: 't',
-    site: { id: 'example.com', label: 'Example' }, skillName: 'dsl-check', defaultName: 'DSL',
-    defaultAnswers: { use: true, key: ' Bearer abc ' },
+    sites: [{ id: 'example.com' }], skillName: 'dsl-check', defaultName: 'DSL',
     vars: {
       cleanKey: { 'from': 'key', 'trim': true, 'stripBearer': true, 'max': 2 },
       recipe: { 'var': 'cleanKey', 'fallback': '<待确认>' },
@@ -596,14 +578,15 @@ test('engine evaluates conditions, vars and conditional lines', async () => {
     },
     skill: ['{{skillName}}|{{recipe}}|{{note}}', { 'when': { 'answer': 'use', 'is': false }, 'lines': ['hidden'] }, { 'lines': ['always'] }],
   })
-  const ctx = { template: blueprint, answers: { ...blueprint.defaultAnswers }, vars: { skillName: blueprint.skillName } }
+  const answers = { use: true, key: ' Bearer abc ' }
+  const ctx = { template: blueprint, answers, vars: { skillName: blueprint.skillName } }
   assert.ok(evalCondition({ allAnswers: ['use'] }, ctx))
   assert.ok(!evalCondition({ not: { allAnswers: ['use'] } }, ctx))
   assert.ok(evalCondition({ and: [{ answer: 'use', is: true }, { or: [{ answer: 'nope' }] }] }, { ...ctx, answers: { ...ctx.answers, nope: 1 } }))
   const lines = renderLines(blueprint.skill, ctx)
   assert.deepEqual(lines, ['dsl-check|ab|on ab', 'always'])
   // max 截断 + fallback：key 清洗后为 abc，截到 2 位 = ab；空 key 时 fallback。
-  const ctxEmpty = { template: blueprint, answers: { ...blueprint.defaultAnswers, key: '' }, vars: { skillName: blueprint.skillName } }
+  const ctxEmpty = { template: blueprint, answers: { ...answers, key: '' }, vars: { skillName: blueprint.skillName } }
   assert.deepEqual(renderLines(blueprint.skill, ctxEmpty), ['dsl-check|<待确认>|on <待确认>', 'always'])
 })
 
@@ -611,7 +594,7 @@ test('blueprint loader rejects invalid blueprints and keeps valid ones', async (
   const { loadBlueprints } = await import('../components/dedicated-agents/quick-create/blueprint-engine.js')
   const good = {
     schema_version: 1, id: 'good-bot', version: '1.0.0', emoji: '🤖', name: 'Good', tagline: 't',
-    site: { id: 'example.com' }, questions: [],
+    sites: [{ id: 'example.com' }], questions: [],
   }
   const bad = { schema_version: 1, id: 'bad bot!', version: '1.0', questions: [] }
   const { templates, errors } = loadBlueprints([good, bad])
@@ -621,6 +604,61 @@ test('blueprint loader rejects invalid blueprints and keeps valid ones', async (
   assert.equal(templates[0].defaultName, 'Good', 'defaultName derives from name')
   assert.equal(errors.length, 1)
   assert.match(errors[0], /bad bot!/)
+})
+
+test('question defaults merge into defaultAnswers and reject foreign keys', () => {
+  const base = {
+    schema_version: 1, id: 'defaults-bot', version: '1.0.0', emoji: '🤖', name: 'D', tagline: 't',
+    sites: [{ id: 'example.com' }],
+  }
+  const merged = normalizeBlueprint({
+    ...base,
+    questions: [
+      { id: 'name', type: 'text', defaults: { name: '小助手' } },
+      { id: 'auth', type: 'credentials', fields: [{ answerKey: 'id' }, { answerKey: 'key' }], defaults: { id: '', key: '' } },
+      { id: 'monitor', type: 'monitor', defaults: { monitorEnabled: true, monitorStart: 9, monitorEnd: 21, monitorInterval: 2 } },
+    ],
+  })
+  assert.deepEqual(merged.defaultAnswers, {
+    name: '小助手', id: '', key: '',
+    monitorEnabled: true, monitorStart: 9, monitorEnd: 21, monitorInterval: 2,
+  })
+  assert.throws(() => normalizeBlueprint({ ...base, questions: [{ id: 'name', type: 'text', defaults: { nmae: 'x' } }] }), /不属于它的答案 key/)
+  assert.throws(() => normalizeBlueprint({ ...base, questions: [{ id: 'name', type: 'text', defaults: 'x' }] }), /defaults 必须是对象/)
+  assert.throws(() => normalizeBlueprint({ ...base, defaultAnswers: { name: 'x' }, questions: [] }), /已移入各题的 defaults/)
+})
+
+test('sites is required and a leftover site field is rejected', () => {
+  const base = {
+    schema_version: 1, id: 'sites-bot', version: '1.0.0', emoji: '🤖', name: 'S', tagline: 't',
+  }
+  assert.throws(() => normalizeBlueprint({ ...base, questions: [] }), /缺少 sites/)
+  assert.throws(() => normalizeBlueprint({ ...base, sites: [], questions: [] }), /缺少 sites/)
+  assert.throws(() => normalizeBlueprint({ ...base, sites: [{}], questions: [] }), /绑定站点缺少 id/)
+  assert.throws(() => normalizeBlueprint({ ...base, site: { id: 'example.com' }, sites: [{ id: 'example.com' }], questions: [] }), /site 已移除/)
+  assert.deepEqual(normalizeBlueprint({ ...base, sites: [{ id: 'example.com' }], questions: [] }).sites, [{ id: 'example.com' }])
+})
+
+test('skill resources render {{var}} and reject unsafe paths', () => {
+  const base = {
+    schema_version: 1, id: 'files-bot', version: '1.0.0', emoji: '🤖', name: 'F', tagline: 't',
+    sites: [{ id: 'example.com' }],
+    vars: { nameTrim: { from: 'name', trim: true }, nameJson: { var: 'nameTrim', json: true } },
+  }
+  const template = normalizeBlueprint({
+    ...base,
+    skillFiles: { 'scripts/run.js': 'const who = {{nameJson}};', 'notes.txt': 'hello {{nameTrim}}' },
+  })
+  assert.deepEqual(renderSkillFiles(template, { name: '  小范  ' }), {
+    'scripts/run.js': 'const who = "小范";',
+    'notes.txt': 'hello 小范',
+  })
+  assert.throws(() => normalizeBlueprint({ ...base, skillFiles: { '../x.js': 'x' } }), /路径不合法/)
+  assert.throws(() => normalizeBlueprint({ ...base, skillFiles: { '/etc/x': 'x' } }), /路径不合法/)
+  assert.throws(() => normalizeBlueprint({ ...base, skillFiles: { 'a/../b.js': 'x' } }), /路径不合法/)
+  assert.throws(() => normalizeBlueprint({ ...base, skillFiles: { 'a:b.js': 'x' } }), /路径不合法/)
+  assert.throws(() => normalizeBlueprint({ ...base, skillFiles: { 'SKILL.md': 'x' } }), /路径不合法/)
+  assert.throws(() => normalizeBlueprint({ ...base, skillFiles: { 'x.js': 1 } }), /必须是字符串/)
 })
 
 test('compileSkillMarkdown turns if/elif/else directives into mutually exclusive blocks', async () => {
@@ -672,7 +710,6 @@ test('compileSkillMarkdown turns if/elif/else directives into mutually exclusive
 test('blueprint rendering matches the pre-refactor baseline for every fixture combo', () => {
   const combos = {
     'fannisi-default': ['fannisi-reimburse-helper', (tpl) => tpl.defaultAnswers],
-    'fannisi-no163': ['fannisi-reimburse-helper', (tpl) => ({ ...tpl.defaultAnswers, use163: false })],
     'costplus-default': ['invoice-self-check-helper', (tpl) => tpl.defaultAnswers],
     'costplus-qcc': ['invoice-self-check-helper', (tpl) => ({ ...tpl.defaultAnswers, qccApiKey: 'qcc-test-key-123' })],
     'costplus-qcc-tencent': ['invoice-self-check-helper', (tpl) => ({ ...tpl.defaultAnswers, qccApiKey: 'Bearer qcc-test-key-123', tencentSecretId: '  TC_ID  ', tencentSecretKey: 'TC_KEY' })],
@@ -692,7 +729,7 @@ test('blueprint rendering matches the pre-refactor baseline for every fixture co
       examples: buildTemplateExamples(template, answers),
       tasks: buildTemplateTasks(template, answers),
       siteIds: buildTemplateSiteIds(template, answers),
-      summaries: Object.fromEntries(template.questions.map((q) => [q.id, questionAnswerText(template, q.id, answers)])),
+      skillFiles: renderSkillFiles(template, answers),
       visibleQuestions: visibleTemplateQuestions(template, answers).map((q) => q.id),
     }
     for (const field of Object.keys(fixture)) {

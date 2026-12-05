@@ -1,7 +1,5 @@
-import React, { useMemo } from 'react'
+import React from 'react'
 import { useDedicatedAgentsStore } from '../../../store/dedicated-agents.js'
-import { useSitesStore } from '../../../store/sites.js'
-import SiteIcon from '../../icons/SiteIcon.jsx'
 import { BUILT_IN_TEMPLATES } from './templates.js'
 import { hintStyle, titleStyle } from '../styles.js'
 import './quick-create.css'
@@ -16,8 +14,6 @@ import './quick-create.css'
 export default function QuickCreateHome({ draftKey }) {
   const existingDraft = useDedicatedAgentsStore((s) => s.agents.find((agent) => agent.draft && (agent.draftKey || agent.id) === draftKey))
   const updateDraftAgent = useDedicatedAgentsStore((s) => s.updateDraftAgent)
-  const sites = useSitesStore((s) => s.sites)
-  const siteById = useMemo(() => new Map(sites.map((site) => [site.id, site])), [sites])
 
   const startCustom = () => updateDraftAgent({ createMode: 'custom' }, draftKey)
   const startTemplate = (template) => {
@@ -27,7 +23,6 @@ export default function QuickCreateHome({ draftKey }) {
       createMode: 'template',
       templateId: template.id,
       templateAnswers: undefined,
-      templateSkill: undefined,
       quickStep: template.introMarkdown ? 'intro' : 'questions',
       quickQuestionIndex: 0,
     }, draftKey)
@@ -46,54 +41,25 @@ export default function QuickCreateHome({ draftKey }) {
           <span className="quick-create__section-sub">答几个问题、扫个码就能上岗</span>
         </div>
         <div className="quick-create__hub">
-          {BUILT_IN_TEMPLATES.map((template) => {
-            const site = siteById.get(template.siteId)
-            const ready = Boolean(site?.enabled)
-            const cardBody = (
-              <>
-                <span className="quick-create__hub-icon" aria-hidden="true">{template.emoji}</span>
-                <span className="quick-create__hub-body">
-                  <span className="quick-create__hub-name">
-                    {template.name}
-                    {ready && (
-                      <span className="quick-create__hub-site">
-                        <SiteIcon site={site || { id: template.siteId }} size={12} />
-                        {template.siteLabel}
-                      </span>
-                    )}
-                  </span>
-                  <span className="quick-create__hub-desc">
-                    {ready ? template.tagline : `需先在「SKILLS与场景」启用 ${template.siteLabel} 网站`}
-                  </span>
-                </span>
-                <span className={`quick-create__hub-cta${ready ? '' : ' is-muted'}`} aria-hidden="true">
-                  {ready ? '创建' : '未启用'}
-                </span>
-              </>
-            )
-            return ready ? (
-              <div
-                key={template.id}
-                role="button"
-                tabIndex={0}
-                className="quick-create__hub-card is-selectable"
-                onClick={() => startTemplate(template)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); startTemplate(template) }
-                }}
-              >
-                {cardBody}
-              </div>
-            ) : (
-              <div
-                key={template.id}
-                className="quick-create__hub-card"
-                title={`先在「SKILLS与场景」启用 ${template.siteLabel}（${template.siteId}）网站，再回来创建这个 Bot。`}
-              >
-                {cardBody}
-              </div>
-            )
-          })}
+          {BUILT_IN_TEMPLATES.map((template) => (
+            <div
+              key={template.id}
+              role="button"
+              tabIndex={0}
+              className="quick-create__hub-card is-selectable"
+              onClick={() => startTemplate(template)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); startTemplate(template) }
+              }}
+            >
+              <span className="quick-create__hub-icon" aria-hidden="true">{template.emoji}</span>
+              <span className="quick-create__hub-body">
+                <span className="quick-create__hub-name">{template.name}</span>
+                <span className="quick-create__hub-desc">{template.tagline}</span>
+              </span>
+              <span className="quick-create__hub-cta" aria-hidden="true">创建</span>
+            </div>
+          ))}
         </div>
       </section>
 

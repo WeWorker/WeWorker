@@ -100,6 +100,55 @@ test('treats an unreadable existing skill as non-reusable and keeps suffixing', 
   assert.deepEqual(created, ['invoice-self-check-helper', 'invoice-self-check-helper-2'])
 })
 
+test('passes the skill package files to createSkill', async () => {
+  const files = { 'scripts/verify.js': 'const a = 1;' }
+  let received
+  const result = await createTemplateSkill({
+    baseName: 'invoice-self-check-helper',
+    markdown: MARKDOWN,
+    files,
+    createSkill: async (name, markdown, skillFiles) => { received = skillFiles; return { name } },
+    fetchSkill: async () => { throw new Error('不应读取 Skill') },
+  })
+  assert.equal(result.name, 'invoice-self-check-helper')
+  assert.deepEqual(received, files)
+})
+
+test('reuses an existing skill only when its resource files match too', async () => {
+  const files = { 'scripts/verify.js': 'const a = 1;' }
+  const created = []
+  const result = await createTemplateSkill({
+    baseName: 'invoice-self-check-helper',
+    markdown: MARKDOWN,
+    files,
+    createSkill: async (name) => {
+      created.push(name)
+      if (name === 'invoice-self-check-helper') throw new Error(`Skill「${name}」已存在，请换一个名称`)
+      return { name }
+    },
+    fetchSkill: async (name) => ({ name, markdown: storedForm(name), files: { 'scripts/verify.js': 'const a = 1;' } }),
+  })
+  assert.equal(result.name, 'invoice-self-check-helper')
+  assert.deepEqual(created, ['invoice-self-check-helper'])
+})
+
+test('falls back to a suffixed name when the body matches but a resource file differs', async () => {
+  const created = []
+  const result = await createTemplateSkill({
+    baseName: 'invoice-self-check-helper',
+    markdown: MARKDOWN,
+    files: { 'scripts/verify.js': 'const a = 2;' },
+    createSkill: async (name) => {
+      created.push(name)
+      if (name === 'invoice-self-check-helper') throw new Error(`Skill「${name}」已存在，请换一个名称`)
+      return { name }
+    },
+    fetchSkill: async (name) => ({ name, markdown: storedForm(name), files: { 'scripts/verify.js': 'const a = 1;' } }),
+  })
+  assert.equal(result.name, 'invoice-self-check-helper-2')
+  assert.deepEqual(created, ['invoice-self-check-helper', 'invoice-self-check-helper-2'])
+})
+
 test('keeps searching well past -9 when many same-prefixed skills exist with different content', async () => {
   // 模拟反复测试积累：-1 … -12 全被占用且内容不同，-13 空闲。
   const taken = new Set(['invoice-self-check-helper'])
