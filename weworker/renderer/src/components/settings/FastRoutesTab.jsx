@@ -49,6 +49,8 @@ function normalizeRoute(route) {
     id: route.source === 'local' && typeof route.localRouteId === 'string' ? route.localRouteId : route.id,
     question,
     command,
+    // Already-escaped command with `<name>` placeholders, produced by the backend.
+    commandTemplate: typeof route.commandTemplate === 'string' && route.commandTemplate.trim() ? route.commandTemplate : '',
     tool: typeof route.tool === 'string' ? route.tool : '',
     siteName: typeof route.siteName === 'string' && route.siteName ? route.siteName : '未标注站点',
     slots: Array.isArray(route.slots)
@@ -128,8 +130,9 @@ function markdownOf(rows) {
   for (const [site, items] of groups) {
     lines.push(`## ${items[0]?.siteLabel ? `${items[0].siteLabel}（${site}）` : site}`, '')
     for (const row of items) {
-      const command = row.argsTemplate ? `webcli call ${row.tool} '${row.argsTemplate}'` : row.command
-      lines.push(`- ${row.question} → \`${command}\``)
+      // The backend already escaped the whole command; never re-wrap its payload here,
+      // or a value containing a single quote breaks the pasted command.
+      lines.push(`- ${row.question} → \`${row.commandTemplate || row.command}\``)
     }
     lines.push('')
   }

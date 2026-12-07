@@ -40,7 +40,21 @@ export type LocalRouteInput = { workspaceId: string; scope?: 'machine'; question
 export type LocalRouteBase = Omit<LocalRouteInput, 'display'>
 export type LocalRoutePreview = { token: string; markdown: string; fields: readonly { key: string; type: RouterRenderColumn['type'] }[]; revision?: number }
 export type LocalRouteContext = { catalog?: ToolCatalog; isReserved?: (question: string) => boolean }
-export type LocalRoutePreviewOptions = LocalRouteContext & { workId: string; dispatch?: RouteDispatchFn; timeoutMs?: number }
+export type LocalRoutePreviewOptions = LocalRouteContext & {
+  workId: string
+  dispatch?: RouteDispatchFn
+  timeoutMs?: number
+  /** 候选 ID：预览票据必须绑定它，批准时同一张票据不能换到另一个候选上。 */
+  candidateId?: string
+}
+/** 审批绑定：候选 ID + 工作区 + 预览时的问法与固定参数，一致才允许保存和移除。 */
+export type LocalRouteBinding = {
+  candidateId: string
+  workspaceId: string
+  question: string
+  tool: string
+  args: Record<string, unknown>
+}
 
 export class LocalRouteError extends Error {
   constructor(public readonly reason: 'invalid' | 'stale' | 'unavailable' | 'unsafe' | 'conflict' | 'preview_required' | 'dispatch_failed') {
@@ -219,6 +233,8 @@ export function createLocalApprovedRouteService(filePath = LOCAL_APPROVED_ROUTES
     inputHash: string; contractHash: string; revision: number; workspaceId: string; expires: number
     /** 预览用的完整输入（含发现出来的展示字段），批准时原样复用，避免类型/顺序漂移。 */
     input?: LocalRouteInput
+    /** 这张票据是给哪个候选发的；批准时必须与 URL 里的候选一致。 */
+    candidateId?: string
   }>()
   function readStore(): Store {
     try {
@@ -303,6 +319,9 @@ export function createLocalApprovedRouteService(filePath = LOCAL_APPROVED_ROUTES
    */
   async function previewFields(base: LocalRouteBase, fields: readonly string[], options: LocalRoutePreviewOptions): Promise<LocalRoutePreview> {
     if (!validBase(base)) throw new LocalRouteError('unsafe')
+    // A ticket without a candidate cannot be approved at all; refuse it at issue time
+    // instead of handing out an unusable token.
+    if (!validText(options.candidateId, 100)) throw new LocalRouteError('unsafe')
     if (fields.length > MAX_COLUMNS || new Set(fields).size !== fields.length
       || fields.some(key => typeof key !== 'string' || !safeField(key))) throw new LocalRouteError('unsafe')
     if (options.isReserved?.(base.question)) throw new LocalRouteError('conflict')
@@ -327,13 +346,30 @@ export function createLocalApprovedRouteService(filePath = LOCAL_APPROVED_ROUTES
     const markdown = renderLocalRouteResult(raw, display)
     const token = randomUUID()
     previews.set(token, { inputHash: hash(input), contractHash: contract(tool), revision: state.revision,
-      workspaceId: base.workspaceId, expires: Date.now() + 5 * 60_000, input: structuredClone(input) })
+      workspaceId: base.workspaceId, expires: Date.now() + 5 * 60_000, input: structuredClone(input),
+      candidateId: options.candidateId })
     return { token, markdown, fields: columns.map(column => ({ key: column.key, type: column.type })), revision: state.revision }
   }
-  /** 批准一个通过 previewFields 拿到的 token：字段必须与预览时一致，输入原样复用。 */
-  function approveStored(token: string, expectedRevision: number, fields: readonly string[], context: LocalRouteContext = {}): LocalApprovedRoute {
+  /**
+   * 批准一个通过 previewFields 拿到的 token：字段必须与预览时一致，输入原样复用。
+   *
+   * 票据绑定候选 ID、工作区和预览时的工具/固定参数：接口先查「URL 里的候选存在」再按
+   * 票据建路由，如果两者能错配，两个候选就能互相借票——保存 A、移除 B。
+   */
+  function approveStored(
+    token: string,
+    expectedRevision: number,
+    fields: readonly string[],
+    context: LocalRouteContext,
+    binding: LocalRouteBinding,
+  ): LocalApprovedRoute {
     const ticket = previews.get(token)
-    if (!ticket?.input) throw new LocalRouteError('preview_required')
+    if (!ticket?.input || !ticket.candidateId) throw new LocalRouteError('preview_required')
+    if (ticket.candidateId !== binding.candidateId
+      || ticket.workspaceId !== binding.workspaceId
+      || ticket.input.question !== binding.question
+      || ticket.input.tool !== binding.tool
+      || stable(ticket.input.args) !== stable(binding.args)) throw new LocalRouteError('preview_required')
     const keys = ticket.input.display.columns.map(column => column.key)
     if (fields.length !== keys.length || fields.some(key => !keys.includes(key))) throw new LocalRouteError('preview_required')
     return approve(ticket.input, token, expectedRevision, context)

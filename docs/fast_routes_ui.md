@@ -32,7 +32,8 @@ type FastRouteRow = {
   args?: Record<string, unknown>
   argKind: 'none' | 'fixed' | 'slot'
   slots?: { name: string; sample: string }[]
-  argsTemplate?: string      // 导出用：槽位保持 <name>
+  argsTemplate?: string     // 原始 JSON 模板：槽位保持 <name>
+  commandTemplate?: string  // 导出用：已按 shell 规则整条转义好的命令
   readOnly: true
   status?: 'ready' | 'suspended'   // 本地路由
   reason?: string
@@ -56,10 +57,13 @@ type FastRouteRow = {
 
 ## 3. 参数
 
-- **固定参数**：配置里写死的 `args`，命令可直接复制执行。
-- **可替换参数**：模板/场景里的槽位。左列问法与右列 JSON 里同一个值用同色高亮；值来自**最近一次真实执行**
-  （work 中落库的 `timing.routeArgs`），没有真实值就显示 `<name>`，不拿配置示例冒充。
-- 导出 Markdown 时槽位写成 `<name>`，不把示例值当默认值。
+- **固定参数**：配置里写死的 `args`，命令可直接复制执行。同一工具的多条路由各用各的固定参数
+  ——一条固定查 `open`、一条固定查 `closed`，不会因为「最近一次查的是 `closed`」就都变成 `closed`。
+- **可替换参数**：模板/场景里的槽位，只有**路由自己声明**的槽位才取最近一次真实执行值；没有真实值
+  就显示 `<name>`。左列问法与右列 JSON 里同一个值用同色高亮。
+- 命令里的参数整体做 POSIX 单引号转义（`'` → `'\''`），`O'Brien` 这种普通姓名复制到 bash/zsh 后
+  参数不会错位；单行复制与 Markdown 导出用的是同一段后端生成的文本，前端不再自己拼引号。
+- 导出 Markdown 时槽位写成 `<name>`，固定参数照原样保留，不拿示例值冒充默认值。
 
 ## 4. 候选审核
 
@@ -75,7 +79,13 @@ type FastRouteRow = {
 - `POST /candidates/:id/test`：服务端用私有固定参数真跑一次只读查询，首次空 `displayFields`
   时用 `discoverLocalRouteFields` 给出安全字段，返回预览与一次性 token；
 - `POST /candidates/:id/approve`：字段集合必须与预览一致，token + revision 校验通过才落盘；
+- **token 绑定候选**：票据里记着发牌时的候选 ID、工作区和预览输入（问法 + 工具 + 固定参数），
+  批准时与 URL 里的候选逐项比对，不一致直接拒绝。两个候选的展示列和版本一样时也不能互相借票
+  ——否则会出现「保存 A、移除 B」；
 - 改任一展示字段立即回到未测试状态，必须重测。
+
+候选的作用域是**工作区**，不是对话：列表按 `workspaceId` 返回整个工作区的候选，测试/启用也按
+`workspaceId` 放行，所以同一工作区里切换对话后，列表里点得到的候选都能直接测试和启用。
 
 ## 5. 空状态
 
@@ -85,5 +95,6 @@ type FastRouteRow = {
 
 ## 6. 验证
 
-- `backend-ts`：`npm run typecheck`、`npm run test:ci`（新增 `fast-route-rows.test.ts`，扩展 `local-approved-routes.test.ts`）。
+- `backend-ts`：`npm run typecheck`、`npm run test:ci`（`fast-route-rows.test.ts` 覆盖固定参数保留与
+  单引号转义，`fast-route-flow.test.ts` 覆盖交叉借票、跨对话候选，扩展 `local-approved-routes.test.ts`）。
 - `renderer`：`node --test renderer/src/__tests__/fast-routes-*.test.js`、`npm run build:renderer`。

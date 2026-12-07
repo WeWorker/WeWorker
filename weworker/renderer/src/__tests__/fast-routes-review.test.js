@@ -25,3 +25,9 @@ test('local delete uses route revision and refreshes lists', () => {
   assert.match(tab, /deleteLocalFastRoute\(route\.id, route\.revision\)/)
   assert.match(tab, /'本地快捷路由已删除', true/)
 })
+
+test('markdown export reuses the backend-escaped command instead of re-quoting args', () => {
+  assert.match(tab, /row\.commandTemplate \|\| row\.command/)
+  assert.doesNotMatch(tab, /webcli call \$\{row\.tool\} '\$\{row\.argsTemplate\}'/)
+  assert.doesNotMatch(tab, /'\$\{row\.argsTemplate\}'/)
+})

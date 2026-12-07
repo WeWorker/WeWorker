@@ -139,8 +139,8 @@ import { createLocalApprovedRouteService, LocalRouteError } from './api-query-ro
 import { DesktopRouteCandidateStore, isStandaloneDesktopRouteQuestion } from './desktop-route-candidates.js'
 import { READ_QUERY_TOOL_NAME } from './read-query-receipts.js'
 import { getCatalog, isReadOnlyTool } from './api-query-router/tool-catalog.js'
-import type { LocalRouteBase } from './api-query-router/local-approved-routes.js'
 import { buildFastRouteRows } from './api-query-router/fast-route-rows.js'
+import { approvalBase, approvalBinding } from './api-query-router/fast-route-candidates.js'
 import { parseShellWebcliCall, shellQuerySucceeded } from './api-query-router/shell-webcli-call.js'
 import { getRouteEngine, planRouteDecision } from './api-query-router/index.js'
 import { loadScenarioRoutes } from './api-query-router/scenario-routes.js'
@@ -1801,12 +1801,6 @@ function fastRouteScope(req: express.Request): { workId: string; workspaceId: st
   const work = workId ? store.getWork(workId) : null
   return work ? { workId, workspaceId: work.workspace_directory } : null
 }
-function candidateBase(scope: { workId: string; workspaceId: string }, candidateId: string): LocalRouteBase | null {
-  const verified = pendingFastRoutes.getRunnable(scope.workspaceId, candidateId)
-  if (!verified || verified.candidate.workId !== scope.workId) return null
-  return { workspaceId: scope.workspaceId, scope: 'machine', question: verified.candidate.question,
-    tool: `${verified.candidate.tool.adapterId}.${verified.candidate.tool.toolId}`, args: { ...verified.args } }
-}
 function candidateKeys(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > 8) return null
   if (value.some(key => typeof key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key))) return null
@@ -1879,14 +1873,16 @@ app.get('/router/fast-routes', (req, res) => {
 app.post('/router/fast-routes/candidates/:id/test', async (req, res) => {
   const scope = fastRouteScope(req)
   if (!scope) { res.status(400).json({ detail: '请先打开一个对话工作区' }); return }
-  const base = candidateBase(scope, req.params.id)
+  const base = approvalBase(pendingFastRoutes, scope.workspaceId, req.params.id)
   // Shell tool-use events have no trustworthy fixed-argument execution receipt.
   // Never guess an executable command from their text or replay unverified data.
   if (!base) { res.status(404).json({ detail: '候选不存在，或缺少可信的只读查询回执' }); return }
   const keys = candidateKeys(req.body?.displayFields)
   if (!keys) { res.status(400).json({ detail: '展示字段格式无效' }); return }
   try {
-    const preview = await localFastRoutes.previewFields(base, keys, { workId: scope.workId, isReserved: fastRouteReserved })
+    const preview = await localFastRoutes.previewFields(base, keys, {
+      workId: scope.workId, isReserved: fastRouteReserved, candidateId: req.params.id,
+    })
     const revision = preview.revision ?? localFastRoutes.snapshot().revision
     res.json({ ok: true, previewMarkdown: preview.markdown, previewToken: preview.token, revision,
       displayFields: preview.fields.map(field => ({ key: field.key, label: field.key })) })
@@ -1898,7 +1894,8 @@ app.post('/router/fast-routes/candidates/:id/test', async (req, res) => {
 app.post('/router/fast-routes/candidates/:id/approve', (req, res) => {
   const scope = fastRouteScope(req)
   if (!scope) { res.status(400).json({ detail: '请先打开一个对话工作区' }); return }
-  if (!candidateBase(scope, req.params.id)) {
+  const base = approvalBase(pendingFastRoutes, scope.workspaceId, req.params.id)
+  if (!base) {
     res.status(404).json({ detail: '候选不存在，或缺少可信的只读查询回执' }); return
   }
   const keys = candidateKeys(req.body?.displayFields)
@@ -1906,7 +1903,9 @@ app.post('/router/fast-routes/candidates/:id/approve', (req, res) => {
   const revision = Number.isSafeInteger(req.body?.expectedRevision) ? req.body.expectedRevision as number : -1
   if (!keys || !token || revision < 0) { res.status(400).json({ detail: '请先完成只读测试再启用' }); return }
   try {
-    const route = localFastRoutes.approveStored(token, revision, keys, { isReserved: fastRouteReserved })
+    // 令牌绑定这个候选：换了候选的票一律不认，因此下面移除的也正是刚保存的那一个。
+    const route = localFastRoutes.approveStored(token, revision, keys, { isReserved: fastRouteReserved },
+      approvalBinding(base, req.params.id))
     pendingFastRoutes.consumeRunnable(scope.workspaceId, req.params.id)
     res.json({ ok: true, route: { id: route.id, revision: localFastRoutes.snapshot().revision } })
   } catch (error) {

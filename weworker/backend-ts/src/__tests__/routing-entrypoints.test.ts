@@ -63,9 +63,13 @@ describe('智能路由接线', () => {
     expect(sources.server).toContain('runnableArgs: runnable ? {} : null')
     // Test and approve both resolve the candidate server-side first, then go through the
     // guarded preview/approve service; there is no path from client keys straight to disk.
-    expect(sources.server).toContain('const base = candidateBase(scope, req.params.id)')
-    expect(sources.server).toContain('localFastRoutes.previewFields(base, keys, { workId: scope.workId, isReserved: fastRouteReserved })')
-    expect(sources.server).toContain('localFastRoutes.approveStored(token, revision, keys, { isReserved: fastRouteReserved })')
+    // The preview ticket is bound to the candidate in the URL, so one candidate's ticket can
+    // never save a route and remove another candidate.
+    expect(sources.server).toContain('const base = approvalBase(pendingFastRoutes, scope.workspaceId, req.params.id)')
+    expect(sources.server).toContain('localFastRoutes.previewFields(base, keys, {')
+    expect(sources.server).toContain('candidateId: req.params.id')
+    expect(sources.server).toContain('localFastRoutes.approveStored(token, revision, keys, { isReserved: fastRouteReserved },')
+    expect(sources.server).toContain('approvalBinding(base, req.params.id)')
     expect(sources.server).toContain("res.status(404).json({ detail: '候选不存在，或缺少可信的只读查询回执' })")
   })
 

@@ -41,8 +41,10 @@ export type FastRouteRow = {
   args?: Record<string, unknown>
   argKind: FastRouteArgKind
   slots?: FastRouteSlot[]
-  /** 导出用：槽位永远保持 `<name>`，不写示例值 */
+  /** 原始 JSON 模板：槽位永远保持 `<name>`，不写示例值 */
   argsTemplate?: string
+  /** 导出用：已按 shell 规则整条转义好的命令，前端不再自己拼引号 */
+  commandTemplate?: string
   readOnly: true
   status?: 'ready' | 'suspended'
   reason?: string
@@ -118,9 +120,43 @@ function templateArgs(args: Record<string, unknown>, slots: readonly string[]): 
   return out
 }
 
+/**
+ * 同一工具的多条路由只在**各自声明的可替换参数**上取最近一次执行值。
+ * 路由自己写死的 `args` 永远优先：否则一条固定查 `open`、一条固定查 `closed` 的
+ * 两条快捷路由，会因为「最近一次查的是 closed」而双双变成 `closed`。
+ */
+function routeArgs(
+  fixed: Record<string, unknown>,
+  slots: readonly string[],
+  real: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...fixed }
+  for (const name of slots) {
+    const value = real?.[name]
+    if (value !== undefined) out[name] = value
+  }
+  return out
+}
+
+/** 命令文本：没有最近值的槽位保留 `<name>`，不让命令悄悄带上别的问法的参数。 */
+function commandArgs(args: Record<string, unknown>, slots: readonly string[]): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = { ...args }
+  for (const name of slots) if (!(name in out)) out[name] = `<${name}>`
+  return Object.keys(out).length ? out : undefined
+}
+
+/**
+ * POSIX shell 单引号字面量：`'` 必须收尾、转义、再开。
+ * 直接把 `'${json}'` 拼出来的命令遇到 `O'Brien` 这种普通姓名就会引号不配对，
+ * 复制到 bash/zsh 后参数整体错位。
+ */
+export function shellQuote(text: string): string {
+  return `'${String(text).replace(/'/g, `'\\''`)}'`
+}
+
 function commandOf(tool: string, args: Record<string, unknown> | undefined): string {
   const keys = args ? Object.keys(args) : []
-  const payload = keys.length ? ` '${JSON.stringify(args)}'` : ''
+  const payload = keys.length ? ` ${shellQuote(JSON.stringify(args))}` : ''
   return `webcli call ${tool}${payload}`
 }
 
@@ -215,10 +251,12 @@ function shortcutRows(input: FastRouteBuildInput, usage: ReadonlyMap<string, Rec
     if (!input.routableTools.has(entry.tool)) continue
     const names = (entry.extract ?? []).map((rule) => rule?.arg).filter((arg): arg is string => typeof arg === 'string' && !!arg)
     const real = usageArgs(usage, entry.tool)
-    const args = real ?? { ...scalars(entry.args) }
+    // Only the extracted slots may take a value from the last execution; configured fixed
+    // args stay exactly as written, so two shortcuts on one tool keep their own meaning.
+    const args = routeArgs(scalars(entry.args), names, real)
     const question = entry.examples?.find((item) => typeof item === 'string' && item.trim()) || entry.id
     const slots: FastRouteSlot[] = names.map((name) => ({ name, sample: valueText(args[name]) }))
-    const template = names.length ? Object.fromEntries(slots.map((slot) => [slot.name, `<${slot.name}>`])) : undefined
+    const template = names.length ? templateArgs(args, names) : undefined
     rows.push({
       id: `shortcut:${entry.id}`,
       title: question,
@@ -226,12 +264,12 @@ function shortcutRows(input: FastRouteBuildInput, usage: ReadonlyMap<string, Rec
       source: 'system',
       trigger: 'shortcut',
       question,
-      command: commandOf(entry.tool, hasValues(args) ? args : template),
+      command: commandOf(entry.tool, commandArgs(args, names)),
       tool: entry.tool,
       ...(hasValues(args) ? { args } : {}),
       argKind: names.length ? 'slot' : hasValues(args) ? 'fixed' : 'none',
       ...(slots.length ? { slots } : {}),
-      ...(template ? { argsTemplate: JSON.stringify(templateArgs(args, names)) } : {}),
+      ...(template ? { argsTemplate: JSON.stringify(template), commandTemplate: commandOf(entry.tool, template) } : {}),
       readOnly: true,
     })
   }
@@ -257,16 +295,15 @@ function patternRows(input: FastRouteBuildInput, usage: ReadonlyMap<string, Reco
     ]))
     const real = usageArgs(usage, tool)
     const defaults = scalars(entry.default_args)
-    const args = real ?? defaults
+    const args = routeArgs(defaults, names, real)
     const example = (entry.patterns ?? [])
       .flatMap((rule) => (Array.isArray(rule?.examples) ? rule.examples : []))
       .find((item) => typeof item === 'string' && item.trim())
     const question = templates.length
-      ? renderTemplate(templates[0], real)
+      ? renderTemplate(templates[0], args)
       : example || tool
     const slots: FastRouteSlot[] = names.map((name) => ({ name, sample: valueText(args[name]) }))
     const template = names.length ? templateArgs(args, names) : undefined
-    const values = hasValues(args) ? args : template
     rows.push({
       id: `pattern:${tool}`,
       title: question,
@@ -274,12 +311,12 @@ function patternRows(input: FastRouteBuildInput, usage: ReadonlyMap<string, Reco
       source: 'system',
       trigger: 'pattern',
       question,
-      command: commandOf(tool, values),
+      command: commandOf(tool, commandArgs(args, names)),
       tool,
       ...(hasValues(args) ? { args } : {}),
       argKind: names.length ? 'slot' : hasValues(args) ? 'fixed' : 'none',
       ...(slots.length ? { slots } : {}),
-      ...(template ? { argsTemplate: JSON.stringify(template) } : {}),
+      ...(template ? { argsTemplate: JSON.stringify(template), commandTemplate: commandOf(tool, template) } : {}),
       readOnly: true,
     })
   }
@@ -300,25 +337,30 @@ function scenarioRows(input: FastRouteBuildInput, usage: ReadonlyMap<string, Rec
     const specs = route.args && typeof route.args === 'object' ? route.args : {}
     const real = usageArgs(usage, tool)
     const staticArgs: Record<string, unknown> = {}
+    const slotKeys: { key: string; name: string }[] = []
     const slotValues: Record<string, unknown> = {}
-    const slots: FastRouteSlot[] = []
     const template: Record<string, unknown> = {}
     for (const [key, spec] of Object.entries(specs)) {
       if (!spec || typeof spec !== 'object') continue
       const slot = typeof spec.slot === 'string' && spec.slot ? spec.slot : null
       if (slot) {
         template[key] = `<${slot}>`
+        slotKeys.push({ key, name: slot })
         if (real?.[key] !== undefined) slotValues[slot] = real[key]
-        slots.push({ name: slot, sample: valueText(real?.[key]) })
       } else if (spec.const !== undefined) {
         staticArgs[key] = spec.const
         template[key] = spec.const
       }
     }
-    const args = real ?? (hasValues(staticArgs) ? staticArgs : undefined)
+    // Static consts stay as configured; only declared slots take the last execution value.
+    const args: Record<string, unknown> = { ...staticArgs }
+    for (const { key } of slotKeys) if (real?.[key] !== undefined) args[key] = real[key]
+    const commandValues = { ...args }
+    for (const { key } of slotKeys) if (!(key in commandValues)) commandValues[key] = template[key]
     const templates = Array.isArray(route.promptTemplates) ? route.promptTemplates.filter((item) => typeof item === 'string' && item.trim()) : []
-    const question = templates.length ? renderAnyTemplate(templates[0], real ? { ...staticArgs, ...slotValues } : slotValues) : route.scenarioId
+    const question = templates.length ? renderAnyTemplate(templates[0], { ...staticArgs, ...slotValues }) : route.scenarioId
     const templateArgsValue = Object.keys(template).length ? template : undefined
+    const slots: FastRouteSlot[] = slotKeys.map(({ key, name }) => ({ name, sample: valueText(args[key]) }))
     rows.push({
       id: `scenario:${route.adapter}:${route.scenarioId}`,
       title: question,
@@ -326,12 +368,15 @@ function scenarioRows(input: FastRouteBuildInput, usage: ReadonlyMap<string, Rec
       source: 'system',
       trigger: 'scenario',
       question,
-      command: commandOf(tool, args ?? templateArgsValue),
+      command: commandOf(tool, hasValues(commandValues) ? commandValues : undefined),
       tool,
       ...(hasValues(args) ? { args } : {}),
       argKind: slots.length ? 'slot' : hasValues(args) ? 'fixed' : 'none',
       ...(slots.length ? { slots } : {}),
-      ...(templateArgsValue ? { argsTemplate: JSON.stringify(templateArgsValue) } : {}),
+      ...(templateArgsValue ? {
+        argsTemplate: JSON.stringify(templateArgsValue),
+        commandTemplate: commandOf(tool, templateArgsValue),
+      } : {}),
       readOnly: true,
     })
   }
