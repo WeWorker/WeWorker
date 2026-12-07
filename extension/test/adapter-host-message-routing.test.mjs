@@ -55,15 +55,19 @@ test('real Service Worker dispatcher resolves host catalog and bundle responses'
   assert.equal(context.pendingWriteRequests.size, 0);
 });
 test('qualified commands and local aliases stay with their owner and cannot be claimed after disable', async () => {
-  const owner = { name: 'demo', commands: [{ id: 'list', aliases: ['list_items'] }] };
-  const peer = { name: 'peer', commands: [{ id: 'peer-list', legacyNames: ['demo.list', 'demo.list_items', 'legacy.peer.list'] }] };
+  const owner = { name: 'demo', commands: [{ id: 'list', aliases: ['List_Items'] }] };
+  const peer = { name: 'peer', commands: [{ id: 'peer-list', legacyNames: ['demo.list', 'demo.list_items', 'demo.old-list', 'legacy.peer.list'] }] };
   const result = { managedNames: ['peer', 'demo'], adapters: [peer, owner] };
   const client = createHostAdapterClient(async () => ({ ok: true, result }));
-  for (const name of ['demo.list', 'demo.list_items']) {
+  for (const name of ['demo.list', 'demo.List_Items']) {
     assert.deepEqual(await client.tool(name), { managed: true, manifest: owner, command: owner.commands[0] });
   }
+  assert.equal((await client.tool('DEMO.OLD-LIST')).manifest, peer);
+  for (const name of ['DEMO.list', 'demo.LIST', 'demo.list_items', 'DEMO.List_Items']) {
+    await assert.rejects(client.tool(name), /unavailable/);
+  }
   result.adapters = [peer];
-  for (const name of ['demo.list', 'demo.list_items', 'DEMO.list']) await assert.rejects(client.tool(name), /unavailable/);
+  for (const name of ['demo.list', 'demo.List_Items', 'DEMO.list', 'DEMO.OLD-LIST']) await assert.rejects(client.tool(name), /unavailable/);
   assert.equal((await client.tool('legacy.peer.list')).manifest, peer);
 });
 test('ambiguous legacy names never dispatch to the first or third claimant', async () => {

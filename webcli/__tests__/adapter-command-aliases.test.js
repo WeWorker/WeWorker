@@ -80,19 +80,39 @@ describe('same-package command aliases', () => {
   });
 
   it('prefers qualified commands over peer legacy names and blocks fallback after disable', () => {
-    const peer = install({ ...manifest([command('peer-list', [], ['demo.list-items', 'demo.list_items', 'legacy.peer.list'])]), name: 'peer' });
-    const owner = install();
-    for (const name of ['demo.list-items', 'demo.list_items']) {
+    const peer = install({ ...manifest([command('peer-list', [], ['demo.list-items', 'demo.list_items', 'demo.old-list', 'legacy.peer.list'])]), name: 'peer' });
+    const owner = install(manifest([command('list-items', ['List_Items'])]));
+    for (const name of ['demo.list-items', 'demo.List_Items']) {
       expect(resolveAdapterCall(name)).toMatchObject({ command: { id: 'list-items' }, snapshot: { name: 'demo', digest: owner.digest } });
       expect(resolveV2Tool(name)).toMatchObject({ adapter: { name: 'demo' }, command: { id: 'list-items' } });
     }
+    expect(resolveAdapterCall('DEMO.OLD-LIST').snapshot.digest).toBe(peer.digest);
+    for (const name of ['DEMO.list-items', 'demo.LIST-ITEMS', 'demo.list_items', 'DEMO.List_Items']) {
+      expect(() => resolveAdapterCall(name)).toThrow(/unavailable/);
+      expect(resolveV2Tool(name)).toBeNull();
+    }
     selectAdapter('demo', 'disabled');
-    for (const name of ['demo.list-items', 'demo.list_items', 'DEMO.list-items']) {
+    for (const name of ['demo.list-items', 'demo.List_Items', 'DEMO.list-items', 'DEMO.OLD-LIST']) {
       expect(() => resolveAdapterCall(name)).toThrow(/unavailable/);
       expect(resolveV2Tool(name)).toBeNull();
     }
     expect(resolveAdapterCall('legacy.peer.list').snapshot.digest).toBe(peer.digest);
     expect(resolveV2Tool('legacy.peer.list').adapter.name).toBe('peer');
+  });
+
+  it('does not let a numeric command id break unrelated legacy lookup in either resolver', async () => {
+    install(manifest([command(123, [])]));
+    install({ ...manifest([command('list', [], ['demo.old-list', 'demo.123'])]), name: 'peer' });
+    for (const name of ['demo.123', 'DEMO.123']) {
+      expect(() => resolveAdapterCall(name)).toThrow(/unavailable/);
+      expect(resolveV2Tool(name)).toBeNull();
+      const extension = createHostAdapterClient(async () => ({ ok: true, result: describeAdapterCatalog() }));
+      await expect(extension.tool(name)).rejects.toThrow(/unavailable/);
+    }
+    expect(resolveAdapterCall('demo.old-list').adapter.name).toBe('peer');
+    expect(resolveV2Tool('demo.old-list').adapter.name).toBe('peer');
+    const client = createHostAdapterClient(async () => ({ ok: true, result: describeAdapterCatalog() }));
+    expect((await client.tool('demo.old-list')).manifest.name).toBe('peer');
   });
 
   it('keeps a conflicting legacy name unavailable to every claimant, including the third', () => {
