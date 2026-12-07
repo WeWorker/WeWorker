@@ -8,13 +8,19 @@ const overlaps = (left, right) => {
   return a === b || a.endsWith('.' + b) || b.endsWith('.' + a);
 };
 
+export function hasBlockingAdapterDiagnostic(catalog, siteKey) {
+  // An ambiguous legacy command blocks that spelling, not package selection.
+  return catalog.diagnostics.some(item => item.name === siteKey
+    || (!item.name && item.code !== 'ADAPTER_LEGACY_NAME_CONFLICT'));
+}
+
 /** Resolve ownership before planning, without changing any catalog selection. */
 export function prepareGenerationRun(run, { paths } = {}) {
   const memory = run.snapshot.input?.memory;
   if (!memory?.siteKey || memory.generationBaseline) return memory;
   const catalog = buildAdapterCatalog(paths ? { paths } : {});
   const host = memory.siteHost || memory.siteKey;
-  if (catalog.diagnostics.some(item => !item.name || item.name === memory.siteKey)) {
+  if (hasBlockingAdapterDiagnostic(catalog, memory.siteKey)) {
     throw adapterError('ADAPTER_CATALOG_REVIEW_REQUIRED', '请先解决工具包目录中的冲突，再生成增量工具。');
   }
   const exact = catalog.effective.find(entry => entry.name === memory.siteKey);

@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { writeAdapterPackageFromSiteMemory } from '../adapter-scaffold.js';
 import { buildAdapterCatalog } from '../adapter-catalog.js';
+import { repairTarget } from '../exploration-repair.js';
+import { resolveAdapterPaths } from '../paths.js';
 import { readPackageDirectory } from '../adapter-package-files.js';
 import { createAdapterPublisher } from '../generation-harness/adapter-publisher.js';
 import { validateAdapterDraft } from '../generation-harness/static-validator.js';
@@ -20,11 +22,15 @@ afterEach(() => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
-function setup(mixed = false) {
+function setupRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'existing-site-generation-'));
   roots.push(root);
   for (const [key, value] of Object.entries({ WEWORKER_USER_ADAPTERS_DIR: 'user', WEBCLI_ADAPTERS_DIR: 'user', WEWORKER_ADAPTER_DATA_DIR: 'data', WEWORKER_BUILTIN_ADAPTERS_DIR: 'builtin' })) vi.stubEnv(key, path.join(root, value));
   vi.stubEnv('WEWORKER_BUILD_PROFILE', 'public');
+  return root;
+}
+function setup(mixed = false) {
+  const root = setupRoot();
   const base = writeAdapterPackageFromSiteMemory({ siteKey: 'example.com', siteHost: 'example.com', listApiCandidates: [{ url: 'https://example.com/api/list', method: 'GET' }] }, { outputRoot: path.join(root, 'builtin'), plan: { tools: [{ name: 'search_items', risk: 'read', sourceApiIndexes: [0] }] } });
   // A pre-existing mutation must be retained, and must never be exercised by this read-only exploration.
   const manifest = JSON.parse(fs.readFileSync(base.files.manifest, 'utf8'));
@@ -136,9 +142,50 @@ it('binds generation to the exact Adapter id and refuses to guess among covering
     name: memory.siteKey, digest: readPackageDirectory(peer.adapterDir).digest,
   });
   const ambiguous = makeRun('unrelated-adapter');
-  expect(() => prepareGenerationRun(ambiguous)).toThrow();
+  expect(() => prepareGenerationRun(ambiguous)).toThrow(expect.objectContaining({ code: 'ADAPTER_DOMAIN_CONFLICT' }));
   expect(ambiguous.snapshot.siteKey).toBe('unrelated-adapter');
   expect(ambiguous.setArtifact).not.toHaveBeenCalled();
+});
+
+function setupLegacyCollision() {
+  const builtin = path.join(setupRoot(), 'builtin');
+  const siteKey = 'target.example.org';
+  for (const name of [siteKey, 'first.example.com', 'second.example.com']) {
+    const pkg = writeAdapterPackageFromSiteMemory({ siteKey: name, siteHost: name, listApiCandidates: [{ url: `https://${name}/api/list`, method: 'GET' }] }, {
+      outputRoot: builtin, plan: { tools: [{ name: 'list_items', risk: 'read', sourceApiIndexes: [0] }] },
+    });
+    if (name === siteKey) continue;
+    const manifest = JSON.parse(fs.readFileSync(pkg.files.manifest, 'utf8'));
+    manifest.commands[0].legacyNames = ['legacy.list'];
+    fs.writeFileSync(pkg.files.manifest, JSON.stringify(manifest));
+  }
+  const run = { snapshot: { siteKey, input: { memory: { siteKey } } }, setArtifact: vi.fn() };
+  return { builtin, siteKey, run };
+}
+
+it.each(['generation', 'repair'])('%s can select an unrelated exact Adapter ID despite a legacy command collision', mode => {
+  const { builtin, siteKey, run } = setupLegacyCollision();
+  const catalog = buildAdapterCatalog();
+  expect(catalog.diagnostics).toEqual([{ code: 'ADAPTER_LEGACY_NAME_CONFLICT', names: ['legacy.list', 'legacy.list'] }]);
+  expect(catalog.legacyTools.get('legacy.list')).toBeNull();
+  const digest = readPackageDirectory(path.join(builtin, siteKey)).digest;
+  const selected = mode === 'generation' ? prepareGenerationRun(run).generationBaseline : repairTarget(siteKey).target;
+  expect(selected).toMatchObject({ name: siteKey, digest });
+});
+
+it.each(['invalid catalog', 'corrupt target'])('blocks both generation and repair: %s', problem => {
+  const { builtin, siteKey, run } = setupLegacyCollision();
+  if (problem === 'invalid catalog') {
+    const { stateDir } = resolveAdapterPaths();
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'registry.json'), '{');
+  } else {
+    fs.writeFileSync(path.join(builtin, siteKey, 'manifest.json'), '{');
+  }
+  const review = expect.objectContaining({ code: 'ADAPTER_CATALOG_REVIEW_REQUIRED' });
+  expect(() => prepareGenerationRun(run)).toThrow(review);
+  expect(run.setArtifact).not.toHaveBeenCalled();
+  expect(() => repairTarget(siteKey)).toThrow(review);
 });
 
 it('persists the canonical target through the real workflow and protects capabilities across successive additions', async () => {
