@@ -278,8 +278,6 @@ export function createAdapterUpdates({
 export function adapterUpdateErrorMessage(error: unknown) {
   if (error instanceof AdapterUpdateError) return error.message
   switch ((error as { code?: string } | null)?.code) {
-    case 'ADAPTER_DOMAIN_CONFLICT':
-      return '站点匹配规则与已启用的 Adapter 冲突。请在「已安装 Adapter」中停用冲突项后重试。'
     case 'ADAPTER_PERMISSION_CHANGE':
       return '更新涉及新增权限，请在可信来源中审核该版本。'
     case 'ADAPTER_ORIGIN_CHANGED':

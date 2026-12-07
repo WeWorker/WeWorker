@@ -17,8 +17,9 @@ export function prepareGenerationRun(run, { paths } = {}) {
   if (catalog.diagnostics.some(item => !item.name || item.name === memory.siteKey)) {
     throw adapterError('ADAPTER_CATALOG_REVIEW_REQUIRED', '请先解决工具包目录中的冲突，再生成增量工具。');
   }
-  const owners = catalog.effective.filter(entry => entry.name === memory.siteKey || entry.manifest.match?.some(match => overlaps(match, host)));
-  if (owners.length > 1) throw adapterError('ADAPTER_DOMAIN_CONFLICT', '多个工具包覆盖目标站点，请先检查域名归属。');
+  const exact = catalog.effective.find(entry => entry.name === memory.siteKey);
+  const owners = exact ? [exact] : catalog.effective.filter(entry => [...(entry.manifest.match || []), ...(entry.manifest.domains || [])].some(match => overlaps(match, host)));
+  if (owners.length > 1) throw adapterError('ADAPTER_DOMAIN_CONFLICT', '多个 Adapter 匹配目标站点，请明确要修改的 Adapter。');
   const base = owners[0];
   if (!base) return memory;
   if (base.commands.some(command => !['extension', 'http', 'wewright'].includes(command.runtime))) throw adapterError('GENERATION_EXISTING_RUNTIME_UNSUPPORTED', '现有工具包包含其他运行时，请单独检查后再扩展。');

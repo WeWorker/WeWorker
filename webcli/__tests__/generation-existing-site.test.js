@@ -3,10 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { writeAdapterPackageFromSiteMemory } from '../adapter-scaffold.js';
-import { resolveAdapterPaths } from '../paths.js';
 import { buildAdapterCatalog } from '../adapter-catalog.js';
 import { readPackageDirectory } from '../adapter-package-files.js';
-import { readAdapterState } from '../adapter-state.js';
 import { createAdapterPublisher } from '../generation-harness/adapter-publisher.js';
 import { validateAdapterDraft } from '../generation-harness/static-validator.js';
 import { createPreviewRuntimeValidator } from '../generation-harness/runtime-validator.js';
@@ -115,15 +113,32 @@ it.each(['file', 'command', 'drop', 'baseline'])('rejects a modified inherited %
   expect((await verifyGeneratedWriteTools({ adapterDir: draft.adapterDir })).passed).toBe(false);
 });
 
-it('retains the domain conflict guard and installed state when a conflicting package is published', async () => {
-  const { memory, root } = setup();
-  // An unprepared standalone draft is still rejected by the normal installer.
-  const draft = writeAdapterPackageFromSiteMemory(memory, { outputRoot: path.join(root, 'unprepared'), plan: { tools: [{ name: 'query_items', risk: 'read', sourceApiIndexes: [0] }] } });
+it('publishes a differently named standalone draft without replacing the overlapping built-in', async () => {
+  const { memory, root, base } = setup();
+  const original = readPackageDirectory(base.adapterDir);
+  const draft = writeAdapterPackageFromSiteMemory(memory, { outputRoot: path.join(root, 'standalone'), plan: { tools: [{ name: 'query_items', risk: 'read', sourceApiIndexes: [0] }] } });
   const run = { snapshot: { siteKey: memory.siteKey, artifacts: { draft, staticValidation: validateAdapterDraft({ adapterDir: draft.adapterDir }) } }, setArtifact() {} };
-  const before = readAdapterState(resolveAdapterPaths());
-  await expect(createAdapterPublisher()({ run })).rejects.toMatchObject({ code: 'ADAPTER_DOMAIN_CONFLICT' });
-  expect(readAdapterState(resolveAdapterPaths())).toEqual(before);
-  expect(buildAdapterCatalog().effective[0].source).toBe('builtin');
+  const published = await createAdapterPublisher()({ run });
+  expect(published).toMatchObject({ siteKey: memory.siteKey, published: true });
+  const catalog = buildAdapterCatalog();
+  expect(catalog.diagnostics).toEqual([]);
+  expect(catalog.effective).toMatchObject([
+    { name: 'example.com', source: 'builtin', digest: original.digest },
+    { name: 'search.example.com', source: 'user', digest: published.digest },
+  ]);
+});
+
+it('binds generation to the exact Adapter id and refuses to guess among covering packages', () => {
+  const { root, memory } = setup();
+  const peer = writeAdapterPackageFromSiteMemory(memory, { outputRoot: path.join(root, 'builtin'), plan: { tools: [{ name: 'query_items', risk: 'read', sourceApiIndexes: [0] }] } });
+  const makeRun = siteKey => ({ snapshot: { siteKey, input: { memory: { ...memory, siteKey } } }, setArtifact: vi.fn() });
+  expect(prepareGenerationRun(makeRun(memory.siteKey)).generationBaseline).toMatchObject({
+    name: memory.siteKey, digest: readPackageDirectory(peer.adapterDir).digest,
+  });
+  const ambiguous = makeRun('unrelated-adapter');
+  expect(() => prepareGenerationRun(ambiguous)).toThrow();
+  expect(ambiguous.snapshot.siteKey).toBe('unrelated-adapter');
+  expect(ambiguous.setArtifact).not.toHaveBeenCalled();
 });
 
 it('persists the canonical target through the real workflow and protects capabilities across successive additions', async () => {

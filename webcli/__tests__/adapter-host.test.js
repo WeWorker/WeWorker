@@ -11,8 +11,8 @@ import { runToolkitTool } from '../toolkit-runner.js';
 vi.mock('../toolkit-runner.js', () => ({ runToolkitTool: vi.fn(async (_match, parameters) => ({ result: parameters, exitCode: 0 })) }));
 
 let root;
-const files = (version = '1.0.0', source = 'first') => new Map([
-  ['manifest.json', JSON.stringify({ schema_version: 2, name: 'demo', version,
+const files = (version = '1.0.0', source = 'first', name = 'demo') => new Map([
+  ['manifest.json', JSON.stringify({ schema_version: 2, name, version,
     description: 'Fixture Adapter', match: ['example.com'], commands: [{ id: 'list', runtime: 'extension',
       module: 'extension/commands/list.js', description: 'Read fixture', schema: { type: 'object', properties: {} } }] })],
   ['extension/commands/list.js', source],
@@ -47,6 +47,33 @@ describe('host catalog and execution snapshots', () => {
     expect(bundle.files['extension/commands/list.js']).toBe('first');
     expect(JSON.stringify(bundle)).not.toContain(root);
     expect(JSON.stringify(describeAdapterCatalog())).not.toContain(root);
+  });
+
+  it('dispatches the same command id by qualified Adapter name, never by shared host', async () => {
+    const first = install();
+    const second = installAdapter({ files: files('1.0.0', 'second', 'demo.peer'), origin: { kind: 'local' } });
+    const client = createHostAdapterClient(async message => rpc(message));
+    const request = vi.fn(async ({ toolName, adapterSnapshot }) => {
+      const { manifest, command } = await client.tool(toolName);
+      expect(manifest.name).toBe(adapterSnapshot.name);
+      expect(manifest._hostSnapshot.digest).toBe(adapterSnapshot.digest);
+      return (await client.bundle(manifest)).files[command.module];
+    });
+    const bridge = { _request: request, _emitTraceEvent: vi.fn(), _extensionCapabilities: ['adapter_catalog_v1'] };
+    const call = (name, snapshot) => WebSocketBridge.prototype._callToolInner.call(bridge, name, {}, null, snapshot);
+
+    await expect(call('demo.list')).resolves.toBe('first');
+    await expect(call('demo.peer.list')).resolves.toBe('second');
+    expect(request.mock.calls.map(([message]) => message)).toMatchObject([
+      { toolName: 'demo.list', adapterSnapshot: { name: 'demo', digest: first.digest } },
+      { toolName: 'demo.peer.list', adapterSnapshot: { name: 'demo.peer', digest: second.digest } },
+    ]);
+    const peerSnapshot = request.mock.calls[1][0].adapterSnapshot;
+    await expect(call('demo.list', peerSnapshot)).rejects.toThrow(/changed since/);
+    selectAdapter('demo.peer', 'disabled');
+    await expect(call('demo.peer.list')).rejects.toThrow(/unavailable/);
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect(call('demo.list')).resolves.toBe('first');
   });
 
   it('refuses a changed selection instead of mixing old metadata with new scripts', async () => {

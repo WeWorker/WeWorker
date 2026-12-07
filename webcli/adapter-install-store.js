@@ -145,7 +145,7 @@ function ensureSelectable(paths, state, name, source) {
   const catalog = buildAdapterCatalog({ paths, state });
   if (!catalog.effective.some((entry) => entry.name === name && entry.source === source)) {
     const diagnostic = catalog.diagnostics.find((entry) => entry.name === name || entry.names?.includes(name));
-    throw adapterError(diagnostic?.code || 'ADAPTER_NOT_SELECTABLE', 'Adapter cannot be enabled; resolve package or domain conflicts first.');
+    throw adapterError(diagnostic?.code || 'ADAPTER_NOT_SELECTABLE', 'Adapter cannot be enabled; check the package and its source selection.');
   }
 }
 
@@ -263,10 +263,6 @@ export function removeInstalledAdapter(name, options = {}) {
     const hasBuiltin = buildAdapterCatalog({ paths, state }).candidates.some(entry => entry.name === name && entry.source === 'builtin');
     next.selections[name] = { source: hasBuiltin ? 'builtin' : 'disabled' };
     next.revision++;
-    const after = buildAdapterCatalog({ paths, state: next });
-    if (after.diagnostics.some((item) => item.code === 'ADAPTER_DOMAIN_CONFLICT' && item.names?.includes(name))) {
-      throw adapterError('ADAPTER_DOMAIN_CONFLICT', 'Restoring the built-in Adapter would create a domain conflict.');
-    }
     const journal = { id: randomUUID(), operation: 'remove', name, revision: state.revision, hadTarget: existsSync(target) };
     const tx = transactionPaths(paths, journal);
     writeManagedJson(paths.stateDir, 'pending.json', journal);

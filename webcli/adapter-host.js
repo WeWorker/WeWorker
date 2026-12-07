@@ -1,4 +1,4 @@
-import { buildAdapterCatalog, assertAdapterIdentity } from './adapter-catalog.js';
+import { buildAdapterCatalog, assertAdapterIdentity, managedAdapterNames, matchCatalogCommand } from './adapter-catalog.js';
 import { readPackageDirectory, adapterError } from './adapter-package-files.js';
 
 export function resolveAdapterCall(toolName, options = {}) {
@@ -6,35 +6,15 @@ export function resolveAdapterCall(toolName, options = {}) {
   if (catalog.diagnostics.some((entry) => !entry.name && !entry.names)) {
     throw adapterError('ADAPTER_CATALOG_UNAVAILABLE', 'Adapter catalog requires inspection before execution.');
   }
-  const names = [...new Set([
-    ...Object.entries(catalog.selections || {}).filter(([, selection]) => selection?.source === 'disabled').map(([name]) => name),
-    ...catalog.candidates.filter((entry) => entry.source !== 'unmanaged').map((entry) => entry.name),
-    ...catalog.diagnostics.filter((entry) => entry.source !== 'unmanaged').flatMap((entry) => entry.name ? [entry.name] : entry.names || []),
-  ])].sort((a, b) => b.length - a.length);
-  const legacy = catalog.legacyTools?.get(String(toolName).toLowerCase());
-  if (legacy) return { adapter: legacy.adapter, command: legacy.command, toolName,
-    snapshot: { name: legacy.adapter.name, digest: legacy.adapter.digest, profile: catalog.profile } };
-  const name = names.find((entry) => toolName.startsWith(entry + '.'));
-  if (!name) return null;
-  const adapter = catalog.effective.find((entry) => entry.name === name);
-  const callId = toolName.slice(name.length + 1);
-  const command = adapter?.commands.find((entry) => entry.id === callId || entry.aliases?.includes(callId));
-  if (!command) throw adapterError('ADAPTER_COMMAND_UNAVAILABLE', 'Selected Adapter command is unavailable; refresh the catalog.');
-  return { adapter, command, snapshot: { name, digest: adapter.digest, profile: catalog.profile } };
+  const match = matchCatalogCommand(toolName, catalog, true);
+  return match && { ...match, snapshot: { name: match.adapter.name, digest: match.adapter.digest, profile: catalog.profile } };
 }
 
 /** Host messages expose package metadata, never local filesystem locations. */
 export function describeAdapterCatalog(options = {}) {
   // Hosts may pass a catalog they already built for the same read (resolveCatalogTool does the same).
   const catalog = options.catalog || buildAdapterCatalog(options);
-  const managedNames = new Set(catalog.candidates.filter((entry) => entry.source !== 'unmanaged').map((entry) => entry.name));
-  for (const [name, selection] of Object.entries(catalog.selections || {})) {
-    if (selection?.source === 'disabled') managedNames.add(name);
-  }
-  for (const diagnostic of catalog.diagnostics) {
-    if (diagnostic.name && diagnostic.source !== 'unmanaged') managedNames.add(diagnostic.name);
-    for (const name of diagnostic.names || []) managedNames.add(name);
-  }
+  const managedNames = managedAdapterNames(catalog);
   return {
     profile: catalog.profile, revision: catalog.revision, managedNames: [...managedNames].sort(),
     available: !catalog.diagnostics.some((entry) => !entry.name && !entry.names),

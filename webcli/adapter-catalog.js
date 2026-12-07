@@ -3,7 +3,6 @@ import { join, resolve } from 'node:path';
 import { resolveAdapterPaths } from './paths.js';
 import { readAdapterState } from './adapter-state.js';
 import { adapterError, assertManagedDirectory, assertManagedFile, assertPackagePath, readPackageDirectory } from './adapter-package-files.js';
-import { adapterPagePatterns } from './host-scope.js';
 import { ADAPTER_ICON_FILES, validateAdapterIcon } from './adapter-package-validation.js';
 
 export function assertAdapterIdentity(name) {
@@ -41,12 +40,6 @@ export function adapterPermissions(manifest) {
     ...manifest.commands.filter((command) => command.execution?.runtime === 'background').map(() => 'execution:background'),
     ...manifest.commands.filter((command) => command.safety === 'write').map((command) => 'write:' + command.id),
   ])].sort();
-}
-
-function domainsOverlap(left, right) {
-  const clean = (value) => String(value).toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
-  const a = clean(left), b = clean(right);
-  return a === b || a.endsWith('.' + b) || b.endsWith('.' + a);
 }
 
 function readBuiltinCatalogMetadata(root) {
@@ -197,9 +190,10 @@ export function buildAdapterCatalog(options = {}) {
       for (const legacyName of command.legacyNames || []) {
         const key = String(legacyName).toLowerCase();
         const previous = legacyTools.get(key);
+        if (previous === null) continue; // Already ambiguous, including for any subsequent claimant.
         if (previous && (previous.adapter !== candidate || previous.command !== command)) {
           diagnostics.push({ code: 'ADAPTER_LEGACY_NAME_CONFLICT', names: [previous.toolName, legacyName] });
-          legacyTools.delete(key);
+          legacyTools.set(key, null);
           continue;
         }
         if (!previous) legacyTools.set(key, { adapter: candidate, command, toolName: legacyName });
@@ -207,19 +201,11 @@ export function buildAdapterCatalog(options = {}) {
     }
   }
 
-  const conflicts = new Set();
-  for (let i = 0; i < selected.length; i++) {
-    for (let j = i + 1; j < selected.length; j++) {
-      const left = adapterPagePatterns(selected[i].manifest), right = adapterPagePatterns(selected[j].manifest);
-      if (left.some((host) => right.some((other) => domainsOverlap(host, other)))) {
-        conflicts.add(selected[i].name); conflicts.add(selected[j].name);
-        diagnostics.push({ code: 'ADAPTER_DOMAIN_CONFLICT', names: [selected[i].name, selected[j].name] });
-      }
-    }
-  }
+  // Page domains describe each Adapter's scope, not its identity. Commands
+  // and package selections are namespaced by Adapter name.
   return {
     profile: paths.profile, revision: state.revision, candidates, selections: state.selections,
-    effective: selected.filter((item) => !conflicts.has(item.name)).sort((a, b) => a.name.localeCompare(b.name)),
+    effective: selected.sort((a, b) => a.name.localeCompare(b.name)),
     legacyTools, diagnostics,
   };
 }
@@ -237,15 +223,37 @@ export function publicAdapterCatalog(catalog) {
   };
 }
 
-export function resolveCatalogTool(toolName, options = {}) {
-  const catalog = options.catalog || buildAdapterCatalog(options);
-  const legacy = catalog.legacyTools?.get(String(toolName).toLowerCase());
-  if (legacy) return { adapter: legacy.adapter, command: legacy.command, toolName };
-  for (const adapter of [...catalog.effective].sort((a, b) => b.name.length - a.name.length)) {
-    if (!toolName.startsWith(adapter.name + '.')) continue;
-    const callId = toolName.slice(adapter.name.length + 1);
-    const command = adapter.commands.find((item) => item.id === callId || item.aliases?.includes(callId));
-    return command ? { adapter, command, toolName } : null;
+export function managedAdapterNames(catalog) {
+  return new Set([
+    ...catalog.effective.map(entry => entry.name),
+    ...Object.entries(catalog.selections || {}).filter(([, selection]) => selection?.source === 'disabled').map(([name]) => name),
+    ...(catalog.candidates || []).filter(entry => entry.source !== 'unmanaged').map(entry => entry.name),
+    ...(catalog.diagnostics || []).filter(entry => entry.source !== 'unmanaged' && entry.code !== 'ADAPTER_LEGACY_NAME_CONFLICT')
+      .flatMap(entry => entry.name ? [entry.name] : entry.names || []),
+  ]);
+}
+
+export function matchCatalogCommand(toolName, catalog, forExecution = false) {
+  // Legacy keys are case-insensitive, so a case variant cannot bypass a disabled owner.
+  const key = toolName.toLowerCase();
+  const name = [...managedAdapterNames(catalog)].sort((a, b) => b.length - a.length).find(item => key.startsWith(item.toLowerCase() + '.'));
+  const adapter = name && catalog.effective.find(entry => entry.name === name);
+  if (adapter && toolName.startsWith(name + '.')) {
+    const callId = toolName.slice(name.length + 1);
+    const command = adapter.commands.find(item => item.id === callId || item.aliases?.includes(callId));
+    if (command) return { adapter, command };
   }
+  // A disabled or otherwise unavailable owner cannot delegate calls to a peer.
+  if (!name || adapter) {
+    const legacy = catalog.legacyTools?.get(key);
+    if (legacy) return { adapter: legacy.adapter, command: legacy.command, toolName };
+    if (legacy === null && forExecution) throw adapterError('ADAPTER_LEGACY_NAME_CONFLICT', 'Ambiguous legacy Adapter command; use a qualified command name.');
+  }
+  if (name && forExecution) throw adapterError('ADAPTER_COMMAND_UNAVAILABLE', 'Selected Adapter command is unavailable; refresh the catalog.');
   return null;
+}
+
+export function resolveCatalogTool(toolName, options = {}) {
+  const match = matchCatalogCommand(toolName, options.catalog || buildAdapterCatalog(options));
+  return match && { ...match, toolName };
 }
