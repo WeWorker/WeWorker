@@ -131,7 +131,7 @@ const SETTINGS_DESCRIPTIONS = {
   logs: '查看运行记录，帮助排查问题。',
   'webcli-route': '默认关闭。开启后，在直接路由未命中时为 Agent 提供命令推荐。',
   'model-discovery': '管理启动时的本地模型配置识别。',
-  'fast-routes': '审核待启用的快捷路由并查看已配置路由。',
+  'fast-routes': '按站点查看可以直接命中的问法与只读命令。',
   about: '查看版本信息与更新选项。',
 }
 

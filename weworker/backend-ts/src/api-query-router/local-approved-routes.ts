@@ -36,9 +36,25 @@ export type LocalApprovedRoute = {
 type Store = { schemaVersion: 1; revision: number; routes: LocalApprovedRoute[]; checksum: string }
 export type LocalRouteSnapshot = { revision: number; routes: readonly LocalApprovedRoute[]; status: 'ok' | 'invalid' }
 export type LocalRouteInput = { workspaceId: string; scope?: 'machine'; question: string; tool: string; args: Record<string, unknown>; display: LocalDisplay }
-export type LocalRoutePreview = { token: string; markdown: string; fields: readonly { key: string; type: RouterRenderColumn['type'] }[] }
+/** 展示字段要等第一次真实执行后才知道，因此预览入口先接收「无 display」的输入。 */
+export type LocalRouteBase = Omit<LocalRouteInput, 'display'>
+export type LocalRoutePreview = { token: string; markdown: string; fields: readonly { key: string; type: RouterRenderColumn['type'] }[]; revision?: number }
 export type LocalRouteContext = { catalog?: ToolCatalog; isReserved?: (question: string) => boolean }
-export type LocalRoutePreviewOptions = LocalRouteContext & { workId: string; dispatch?: RouteDispatchFn; timeoutMs?: number }
+export type LocalRoutePreviewOptions = LocalRouteContext & {
+  workId: string
+  dispatch?: RouteDispatchFn
+  timeoutMs?: number
+  /** 候选 ID：预览票据必须绑定它，批准时同一张票据不能换到另一个候选上。 */
+  candidateId?: string
+}
+/** 审批绑定：候选 ID + 工作区 + 预览时的问法与固定参数，一致才允许保存和移除。 */
+export type LocalRouteBinding = {
+  candidateId: string
+  workspaceId: string
+  question: string
+  tool: string
+  args: Record<string, unknown>
+}
 
 export class LocalRouteError extends Error {
   constructor(public readonly reason: 'invalid' | 'stale' | 'unavailable' | 'unsafe' | 'conflict' | 'preview_required' | 'dispatch_failed') {
@@ -84,15 +100,18 @@ function validateArgs(args: unknown, schema: unknown): boolean {
   }
   return true
 }
-function currentTool(input: LocalRouteInput, catalog: ToolCatalog): CatalogTool | null {
+function currentTool(input: Pick<LocalRouteInput, 'tool' | 'args'>, catalog: ToolCatalog): CatalogTool | null {
   const tool = catalog.byName.get(input.tool)
   if (!tool || !catalog.adapterIds.has(tool.adapterId) || !tool.direct || tool.navigateBefore
     || !isReadOnlyTool(tool) || !validateArgs(input.args, tool.parameters)) return null
   return tool
 }
 function contract(tool: CatalogTool): string { return hash({ name: tool.name, adapterId: tool.adapterId, safety: tool.safety, direct: tool.direct, requiresConfirmation: tool.requiresConfirmation, parameters: tool.parameters, navigateBefore: tool.navigateBefore ?? null }) }
+function validBase(input: LocalRouteBase): boolean {
+  return (input.scope === undefined || input.scope === 'machine') && validText(input.workspaceId, 256) && validText(input.question, 500) && !!normalizeRouteText(input.question) && validText(input.tool, 160) && object(input.args)
+}
 function validInput(input: LocalRouteInput): boolean {
-  return (input.scope === undefined || input.scope === 'machine') && validText(input.workspaceId, 256) && validText(input.question, 500) && !!normalizeRouteText(input.question) && validText(input.tool, 160) && object(input.args) && displayIsValid(input.display)
+  return validBase(input) && displayIsValid(input.display)
 }
 function validRecord(value: unknown): value is LocalApprovedRoute {
   if (!object(value)) return false
@@ -109,12 +128,14 @@ function overlaps(a: LocalRouteInput, b: LocalRouteInput): boolean {
 }
 function checksum(revision: number, routes: readonly LocalApprovedRoute[]): string { return hash({ schemaVersion: VERSION, revision, routes }) }
 
-// Fail closed on ambiguous arrays and on unknown business-status conventions. Only an
-// explicit success marker is evidence; a successful HTTP/CLI invocation is not enough.
+// Fail closed on ambiguous arrays and on error envelopes. An explicit ok/code marker is
+// honoured when present, but many read APIs answer with a bare `{ count, rows: [...] }`:
+// the dispatch boundary already proved the call succeeded (non-JSON, `error`, `ok:false`
+// and process failures never reach here), so a single unambiguous object array is enough.
+const ROW_KEYS = ['items', 'tickets', 'data', 'rows']
 export function approvedRows(payload: unknown): Record<string, unknown>[] {
   if (!object(payload)) throw new LocalRouteError('unsafe')
   let record = payload
-  let confirmed = false
   for (let depth = 0; depth < 3; depth++) {
     if ('error' in record && record.error != null && record.error !== false
       || record.ok === false || record.success === false
@@ -122,8 +143,6 @@ export function approvedRows(payload: unknown): Record<string, unknown>[] {
       || 'status' in record && record.status !== 200 && record.status !== '200'
       || 'msg' in record && record.msg !== '' && record.msg !== 'success'
       || 'message' in record && record.message !== '' && record.message !== 'success') throw new LocalRouteError('unsafe')
-    if (record.ok === true || record.success === true || record.code === 200 || record.code === '200'
-      || record.status === 200 || record.status === '200') confirmed = true
     const arrays = Object.entries(record).filter(([, value]) => Array.isArray(value))
     const nested = ['result', 'data'].filter(key => object(record[key]))
     if (arrays.length + nested.length !== 1) throw new LocalRouteError('unsafe')
@@ -132,7 +151,7 @@ export function approvedRows(payload: unknown): Record<string, unknown>[] {
       continue
     }
     const [key, rows] = arrays[0]
-    if (!confirmed || !['items', 'tickets', 'data'].includes(key) || !Array.isArray(rows) || rows.length < 1 || rows.length > 1000
+    if (!ROW_KEYS.includes(key) || !Array.isArray(rows) || rows.length < 1 || rows.length > 1000
       || !rows.every(object)) throw new LocalRouteError('unsafe')
     return rows as Record<string, unknown>[]
   }
@@ -210,7 +229,13 @@ function parseStore(text: string): Store {
 
 /** Service instances hold only short-lived preview tickets; disk is reread for each new turn. */
 export function createLocalApprovedRouteService(filePath = LOCAL_APPROVED_ROUTES_FILE) {
-  const previews = new Map<string, { inputHash: string; contractHash: string; revision: number; workspaceId: string; expires: number }>()
+  const previews = new Map<string, {
+    inputHash: string; contractHash: string; revision: number; workspaceId: string; expires: number
+    /** 预览用的完整输入（含发现出来的展示字段），批准时原样复用，避免类型/顺序漂移。 */
+    input?: LocalRouteInput
+    /** 这张票据是给哪个候选发的；批准时必须与 URL 里的候选一致。 */
+    candidateId?: string
+  }>()
   function readStore(): Store {
     try {
       const stat = fs.lstatSync(filePath)
@@ -285,8 +310,69 @@ export function createLocalApprovedRouteService(filePath = LOCAL_APPROVED_ROUTES
     catch { throw new LocalRouteError('dispatch_failed') }
     const markdown = renderLocalRouteResult(raw, input.display)
     const token = randomUUID()
-    previews.set(token, { inputHash: hash(input), contractHash: contract(tool), revision: state.revision, workspaceId: input.workspaceId, expires: Date.now() + 5 * 60_000 })
-    return { token, markdown, fields: input.display.columns.map(col => ({ key: col.key, type: col.type })) }
+    previews.set(token, { inputHash: hash(input), contractHash: contract(tool), revision: state.revision, workspaceId: input.workspaceId, expires: Date.now() + 5 * 60_000, input: structuredClone(input) })
+    return { token, markdown, fields: input.display.columns.map(col => ({ key: col.key, type: col.type })), revision: state.revision }
+  }
+  /**
+   * 用户第一次测试时还不知道哪些字段能展示：先真派发一次、只留下安全字段，再用选中字段渲染预览。
+   * 选中的字段必须是后端发现过的安全字段，不做静默补全。
+   */
+  async function previewFields(base: LocalRouteBase, fields: readonly string[], options: LocalRoutePreviewOptions): Promise<LocalRoutePreview> {
+    if (!validBase(base)) throw new LocalRouteError('unsafe')
+    // A ticket without a candidate cannot be approved at all; refuse it at issue time
+    // instead of handing out an unusable token.
+    if (!validText(options.candidateId, 100)) throw new LocalRouteError('unsafe')
+    if (fields.length > MAX_COLUMNS || new Set(fields).size !== fields.length
+      || fields.some(key => typeof key !== 'string' || !safeField(key))) throw new LocalRouteError('unsafe')
+    if (options.isReserved?.(base.question)) throw new LocalRouteError('conflict')
+    const tool = currentTool(base, options.catalog ?? getCatalog())
+    if (!tool) throw new LocalRouteError('unavailable')
+    const state = snapshot()
+    if (state.status !== 'ok') throw new LocalRouteError('invalid')
+    if (!validText(options.workId, 256)) throw new LocalRouteError('unsafe')
+    const dispatch: RouteDispatchFn = options.dispatch ?? ((name, argsJson, workId) => runWebcliCall(name, argsJson, workId, { timeoutMs: options.timeoutMs ?? resolveDispatchTimeoutMs() }))
+    let raw: string
+    try { raw = await createGuardedDispatch({ dispatch, workId: options.workId, timeoutMs: options.timeoutMs ?? resolveDispatchTimeoutMs() })(base.tool, JSON.stringify(base.args)) }
+    catch { throw new LocalRouteError('dispatch_failed') }
+    const discovered = discoverLocalRouteFields(raw)
+    const columns = fields.length
+      ? discovered.filter(column => fields.includes(column.key))
+      : discovered.slice(0, MAX_COLUMNS)
+    // A selected key that isn't a discovered safe field is a client error, not something to patch over.
+    if (!columns.length) throw new LocalRouteError('unsafe')
+    if (fields.length && columns.length !== fields.length) throw new LocalRouteError('unsafe')
+    const display: LocalDisplay = { columns, maxRows: 10 }
+    const input: LocalRouteInput = { ...base, display }
+    const markdown = renderLocalRouteResult(raw, display)
+    const token = randomUUID()
+    previews.set(token, { inputHash: hash(input), contractHash: contract(tool), revision: state.revision,
+      workspaceId: base.workspaceId, expires: Date.now() + 5 * 60_000, input: structuredClone(input),
+      candidateId: options.candidateId })
+    return { token, markdown, fields: columns.map(column => ({ key: column.key, type: column.type })), revision: state.revision }
+  }
+  /**
+   * 批准一个通过 previewFields 拿到的 token：字段必须与预览时一致，输入原样复用。
+   *
+   * 票据绑定候选 ID、工作区和预览时的工具/固定参数：接口先查「URL 里的候选存在」再按
+   * 票据建路由，如果两者能错配，两个候选就能互相借票——保存 A、移除 B。
+   */
+  function approveStored(
+    token: string,
+    expectedRevision: number,
+    fields: readonly string[],
+    context: LocalRouteContext,
+    binding: LocalRouteBinding,
+  ): LocalApprovedRoute {
+    const ticket = previews.get(token)
+    if (!ticket?.input || !ticket.candidateId) throw new LocalRouteError('preview_required')
+    if (ticket.candidateId !== binding.candidateId
+      || ticket.workspaceId !== binding.workspaceId
+      || ticket.input.question !== binding.question
+      || ticket.input.tool !== binding.tool
+      || stable(ticket.input.args) !== stable(binding.args)) throw new LocalRouteError('preview_required')
+    const keys = ticket.input.display.columns.map(column => column.key)
+    if (fields.length !== keys.length || fields.some(key => !keys.includes(key))) throw new LocalRouteError('preview_required')
+    return approve(ticket.input, token, expectedRevision, context)
   }
   function approve(input: LocalRouteInput, token: string, expectedRevision: number, context: LocalRouteContext = {}): LocalApprovedRoute {
     const previous = readStore()
@@ -320,5 +406,5 @@ export function createLocalApprovedRouteService(filePath = LOCAL_APPROVED_ROUTES
     if (!validText(workspaceId, 256) || !previous.routes.some(route => route.id === id && visibleTo(route, workspaceId))) throw new LocalRouteError('unavailable')
     writeStore(previous, previous.routes.filter(route => !(route.id === id && visibleTo(route, workspaceId))))
   }
-  return { snapshot, list, lookup, preview, approve, execute, remove }
+  return { snapshot, list, lookup, preview, previewFields, approve, approveStored, execute, remove }
 }

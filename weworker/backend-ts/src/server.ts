@@ -138,8 +138,10 @@ import { listAliasTexts } from './api-query-router/aliases.js'
 import { createLocalApprovedRouteService, LocalRouteError } from './api-query-router/local-approved-routes.js'
 import { DesktopRouteCandidateStore, isStandaloneDesktopRouteQuestion } from './desktop-route-candidates.js'
 import { READ_QUERY_TOOL_NAME } from './read-query-receipts.js'
-import { getCatalog } from './api-query-router/tool-catalog.js'
-import type { LocalRouteInput } from './api-query-router/local-approved-routes.js'
+import { getCatalog, isReadOnlyTool } from './api-query-router/tool-catalog.js'
+import { buildFastRouteRows } from './api-query-router/fast-route-rows.js'
+import { approvalBase, approvalBinding } from './api-query-router/fast-route-candidates.js'
+import { parseShellWebcliCall, shellQuerySucceeded } from './api-query-router/shell-webcli-call.js'
 import { getRouteEngine, planRouteDecision } from './api-query-router/index.js'
 import { loadScenarioRoutes } from './api-query-router/scenario-routes.js'
 import { isFollowUpMessage } from './api-query-router/gates.js'
@@ -1792,20 +1794,17 @@ app.get('/router/aliases', (_req, res) => {
 // A work ID is resolved on the server; the client cannot nominate another workspace.
 const pendingFastRoutes = new DesktopRouteCandidateStore()
 const localFastRoutes = createLocalApprovedRouteService()
+/** Native command tools plus the WeWorker Shell fallback. */
+const SHELL_TOOL_NAMES = new Set(['bash', 'powershell', 'weworker_powershell'])
 function fastRouteScope(req: express.Request): { workId: string; workspaceId: string } | null {
   const workId = typeof req.query.workId === 'string' ? req.query.workId : ''
   const work = workId ? store.getWork(workId) : null
   return work ? { workId, workspaceId: work.workspace_directory } : null
 }
-function candidateInput(scope: { workId: string; workspaceId: string }, candidateId: string, keys: unknown): LocalRouteInput | null {
-  const verified = pendingFastRoutes.getVerified(scope.workspaceId, candidateId)
-  if (!verified || verified.candidate.workId !== scope.workId || !Array.isArray(keys)
-    || keys.length < 1 || keys.length > 8 || keys.some(key => typeof key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key))
-    || new Set(keys).size !== keys.length) return null
-  const toolName = `${verified.candidate.tool.adapterId}.${verified.candidate.tool.toolId}`
-  return { workspaceId: scope.workspaceId, scope: 'machine', question: verified.candidate.question,
-    tool: toolName, args: { ...verified.args },
-    display: { columns: keys.map(key => ({ key, type: 'text' as const })), maxRows: 10 } }
+function candidateKeys(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 8) return null
+  if (value.some(key => typeof key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key))) return null
+  return new Set(value).size === value.length ? value as string[] : null
 }
 function fastRouteReserved(question: string): boolean {
   if (!isStandaloneDesktopRouteQuestion(question)) return true
@@ -1814,46 +1813,107 @@ function fastRouteReserved(question: string): boolean {
     return !!plan.blocked || plan.steps.length > 0
   } catch { return true }
 }
+/** 最近一次真实执行参数：只用来展示「上次你实际用的值」，不参与派发决策。 */
+function recentUsageFor(workId: string): Map<string, Record<string, unknown>> {
+  const usage = new Map<string, Record<string, unknown>>()
+  for (const item of store.listRecentRouteTimings(workId)) {
+    if (usage.has(item.tool)) continue
+    try {
+      const parsed: unknown = JSON.parse(item.args)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) usage.set(item.tool, parsed as Record<string, unknown>)
+    } catch { /* malformed timing is ignored, never guessed */ }
+  }
+  return usage
+}
+const FAST_ROUTE_TEST_ERRORS: Partial<Record<LocalRouteError['reason'], string>> = {
+  unsafe: '测试结果里有不能展示的字段，已拒绝写入',
+  unavailable: '这条工具当前不可用（未启用、非只读或需要确认）',
+  dispatch_failed: '只读查询失败或超时，请稍后重试',
+  conflict: '这句话已经被系统路由占用，不能再加本地路由',
+  invalid: '本地路由存储状态异常，请检查后重试',
+}
 app.get('/router/fast-routes', (req, res) => {
   const scope = fastRouteScope(req)
   if (!scope) { res.status(400).json({ detail: '请先打开一个对话工作区' }); return }
   const local = localFastRoutes.list(scope.workspaceId, { isReserved: fastRouteReserved })
-  const candidates = pendingFastRoutes.list(scope.workspaceId).map(candidate => ({
-    id: candidate.id, title: candidate.question, siteName: candidate.tool.adapterId,
-    description: candidate.verification === 'verified'
-      ? '已取得可信查询回执；测试与确认入口尚未开放，不会自动启用'
-      : '尚无可信的固定参数执行回执，不能测试或启用',
-    // The UI must not advertise an executable candidate until the guarded
-    // preview/approve endpoints exist; verified fixed args stay server-private.
-    verification: candidate.verification, runnableArgs: null, displayFields: [],
-  }))
+  const candidates = pendingFastRoutes.list(scope.workspaceId).map(candidate => {
+    const tool = `${candidate.tool.adapterId}.${candidate.tool.toolId}`
+    const runnable = candidate.verification !== 'identity_only_unverified'
+    return {
+      id: candidate.id, title: candidate.question, siteName: candidate.tool.adapterId, tool,
+      description: candidate.verification === 'verified'
+        ? '来自一次结构化只读查询；先测试确认展示字段，再启用'
+        : candidate.verification === 'observed_shell'
+          ? '来自一次成功的 webcli 命令；先测试确认参数与字段，再启用'
+          : '只发现了路由身份，没有可信的固定参数，不能测试或启用',
+      verification: candidate.verification,
+      // The guarded preview/approve endpoints exist now; fixed args stay server-private and
+      // are only reachable through those two endpoints.
+      runnableArgs: runnable ? {} : null,
+      displayFields: [],
+    }
+  })
   const system = loadScenarioRoutes()
   const engine = getRouteEngine()
-  const configured = engine.bundle.routes?.routes ?? []
-  const aliases = engine.bundle.aliases?.aliases ?? []
+  // A broken adapter directory must not 500 this read-only page; the domain still shows.
+  let siteLabels: Map<string, string> | undefined
+  try { siteLabels = new Map([...parseAllAdapters().values()].map(adapter => [adapter.id, adapter.name])) } catch { siteLabels = undefined }
+  const rows = buildFastRouteRows({
+    bundle: engine.bundle,
+    scenarioRoutes: system,
+    local: local.routes,
+    localRevision: local.revision,
+    routableTools: engine.routableTools,
+    usage: recentUsageFor(scope.workId),
+    siteLabels,
+  })
   res.setHeader('Cache-Control', 'no-store')
-  res.json({ candidates, routes: [
-    ...configured.filter(route => route.enabled !== false).map(route => ({
-      id: route.id, title: route.title || route.id, siteName: route.tool.split('.').slice(0, -1).join('.'), source: 'system' as const,
-    })),
-    ...aliases.filter(route => route.enabled !== false).map(route => ({
-      id: route.id, title: route.alias || `!${route.id}`, siteName: route.tool.split('.').slice(0, -1).join('.'), source: 'system' as const,
-    })),
-    ...system.filter(route => route.enabled !== false && !route.optout).map(route => ({
-      id: `${route.adapter}:${route.scenarioId}`, title: route.scenarioId,
-      siteName: route.adapter, source: 'system' as const,
-    })),
-    ...local.routes.map(({ route, status }) => ({ id: route.id, title: route.question,
-      siteName: route.tool.split('.').slice(0, -1).join('.'), source: 'local' as const, status })),
-  ], status: local.status })
+  res.json({ candidates, routes: rows, status: local.status })
 })
-app.post('/router/fast-routes/candidates/:id/test', (req, res) => {
+app.post('/router/fast-routes/candidates/:id/test', async (req, res) => {
+  const scope = fastRouteScope(req)
+  if (!scope) { res.status(400).json({ detail: '请先打开一个对话工作区' }); return }
+  const base = approvalBase(pendingFastRoutes, scope.workspaceId, req.params.id)
   // Shell tool-use events have no trustworthy fixed-argument execution receipt.
   // Never guess an executable command from their text or replay unverified data.
-  res.status(409).json({ detail: '候选缺少可信固定参数，无法安全测试；不会自动启用' })
+  if (!base) { res.status(404).json({ detail: '候选不存在，或缺少可信的只读查询回执' }); return }
+  const keys = candidateKeys(req.body?.displayFields)
+  if (!keys) { res.status(400).json({ detail: '展示字段格式无效' }); return }
+  try {
+    const preview = await localFastRoutes.previewFields(base, keys, {
+      workId: scope.workId, isReserved: fastRouteReserved, candidateId: req.params.id,
+    })
+    const revision = preview.revision ?? localFastRoutes.snapshot().revision
+    res.json({ ok: true, previewMarkdown: preview.markdown, previewToken: preview.token, revision,
+      displayFields: preview.fields.map(field => ({ key: field.key, label: field.key })) })
+  } catch (error) {
+    const reason = error instanceof LocalRouteError ? error.reason : 'dispatch_failed'
+    res.status(409).json({ detail: FAST_ROUTE_TEST_ERRORS[reason] ?? '只读测试失败，未做任何改动' })
+  }
 })
-app.post('/router/fast-routes/candidates/:id/approve', (_req, res) => {
-  res.status(409).json({ detail: '候选缺少可信固定参数和只读测试，无法启用' })
+app.post('/router/fast-routes/candidates/:id/approve', (req, res) => {
+  const scope = fastRouteScope(req)
+  if (!scope) { res.status(400).json({ detail: '请先打开一个对话工作区' }); return }
+  const base = approvalBase(pendingFastRoutes, scope.workspaceId, req.params.id)
+  if (!base) {
+    res.status(404).json({ detail: '候选不存在，或缺少可信的只读查询回执' }); return
+  }
+  const keys = candidateKeys(req.body?.displayFields)
+  const token = typeof req.body?.previewToken === 'string' ? req.body.previewToken : ''
+  const revision = Number.isSafeInteger(req.body?.expectedRevision) ? req.body.expectedRevision as number : -1
+  if (!keys || !token || revision < 0) { res.status(400).json({ detail: '请先完成只读测试再启用' }); return }
+  try {
+    // 令牌绑定这个候选：换了候选的票一律不认，因此下面移除的也正是刚保存的那一个。
+    const route = localFastRoutes.approveStored(token, revision, keys, { isReserved: fastRouteReserved },
+      approvalBinding(base, req.params.id))
+    pendingFastRoutes.consumeRunnable(scope.workspaceId, req.params.id)
+    res.json({ ok: true, route: { id: route.id, revision: localFastRoutes.snapshot().revision } })
+  } catch (error) {
+    const reason = error instanceof LocalRouteError ? error.reason : 'preview_required'
+    res.status(409).json({ detail: FAST_ROUTE_TEST_ERRORS[reason]
+      ?? (reason === 'stale' ? '列表已变化，请刷新后重新测试' : '预览已失效，请重新测试')
+    })
+  }
 })
 app.post('/router/fast-routes/candidates/:id/ignore', (req, res) => {
   const scope = fastRouteScope(req)
@@ -1864,7 +1924,9 @@ app.delete('/router/fast-routes/local/:id', (req, res) => {
   const scope = fastRouteScope(req)
   if (!scope) { res.status(400).json({ detail: '请先打开一个对话工作区' }); return }
   try {
-    localFastRoutes.remove(req.params.id, scope.workspaceId, localFastRoutes.snapshot().revision)
+    const expected = Number(req.body?.expectedRevision)
+    localFastRoutes.remove(req.params.id, scope.workspaceId,
+      Number.isSafeInteger(expected) ? expected : localFastRoutes.snapshot().revision)
     res.json({ ok: true })
   } catch (error) {
     res.status(error instanceof LocalRouteError && error.reason === 'unavailable' ? 404 : 409).json({ detail: '本地路由不存在或状态已变化' })
@@ -4223,8 +4285,8 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
     }
   }
 
-  // Only a privately redeemed read-query receipt correlated with this SDK tool-use ID
-  // can produce a verified candidate; Shell exit status and output are never proof.
+  // 1) A privately redeemed read-query receipt correlated with this SDK tool-use ID is
+  //    authoritative and yields a verified candidate.
   observation?.finish({ completed: turnSucceeded,
     finalAnswerVisible: assistantContent.some(block => block.type === 'text' && !!block.text.trim()),
     cancelled: abortController.signal.aborted })
@@ -4237,6 +4299,32 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   }
 
   // No automatic memory processing or protocol status for opted-out runs.
+  // 2) Shell candidate pass (desktop only), placed before the opt-out early return below:
+  //    the turn's **last** executed tool was a shell `webcli call <tool>` with an obviously
+  //    successful JSON result. The args are a proposal, not a receipt — enabling still
+  //    requires the guarded read-only test and explicit user approval of the previewed fields.
+  if (learningEligible && turnSucceeded && !abortController.signal.aborted) {
+    const lastTool = [...assistantContent].reverse().find(block => block.type === 'tool_use')
+    if (lastTool?.type === 'tool_use' && lastTool.status === 'done'
+      && SHELL_TOOL_NAMES.has(String(lastTool.name || '').toLowerCase())) {
+      const command = lastTool.args && typeof lastTool.args === 'object'
+        ? (lastTool.args as Record<string, unknown>).command
+        : undefined
+      const parsed = parseShellWebcliCall(command)
+      const catalog = getCatalog()
+      const target = parsed ? catalog.byName.get(parsed.tool) : undefined
+      const dot = parsed ? parsed.tool.lastIndexOf('.') : -1
+      if (parsed && dot > 0 && target && target.direct && isReadOnlyTool(target)
+        && !target.requiresConfirmation && !target.navigateBefore
+        && catalog.adapterIds.has(target.adapterId) && shellQuerySucceeded(lastTool.result)) {
+        pendingFastRoutes.recordShellCall({
+          workspaceKey: workWithMessages.workspace_directory, workId, turnId,
+          question: message ?? '', toolUseId: lastTool.id,
+          adapterId: parsed.tool.slice(0, dot), toolId: parsed.tool.slice(dot + 1), args: parsed.args,
+        })
+      }
+    }
+  }
   if (dedicatedAgent || !automaticMemoryEnabled()) {
     store.markExternalWrite()
     broadcastSSE({ type: 'works_changed', workId })

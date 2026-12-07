@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createLocalApprovedRouteService, LocalRouteError, renderLocalRouteResult, type LocalRouteInput } from '../api-query-router/local-approved-routes.js'
+import { approvalBinding } from '../api-query-router/fast-route-candidates.js'
 import type { ToolCatalog, CatalogTool } from '../api-query-router/tool-catalog.js'
 
 const dirs: string[] = []
@@ -115,10 +116,9 @@ describe('local approved exact route', () => {
     expect(service.snapshot().revision).toBe(0)
   })
 
-  it('rejects ambiguous arrays, missing or contradictory success, and unsafe hidden rows', () => {
+  it('rejects ambiguous arrays, error envelopes, unknown list keys and unsafe hidden rows', () => {
     const { input } = fixture()
     const rejects = [
-      { items: [{ name: 'One' }] },
       { ok: false, items: [{ name: 'One' }] },
       { ok: true, code: 401, items: [{ name: 'One' }] },
       { ok: true, status: 'failed', items: [{ name: 'One' }] },
@@ -132,6 +132,20 @@ describe('local approved exact route', () => {
       { ok: true, items: [{ name: 'One' }, { name: 'Two' }, { name: 42 }] },
     ]
     for (const payload of rejects) expect(() => renderLocalRouteResult(JSON.stringify(payload), input.display)).toThrowError(LocalRouteError)
+  })
+
+  it('accepts a bare list envelope and projects only the declared safe columns', () => {
+    const display: LocalRouteInput['display'] = { maxRows: 10, columns: [
+      { key: 'label', type: 'text' }, { key: 'remaining', type: 'number' },
+    ] }
+    const payload = { count: 2, note: 'aggregate only', rows: [
+      { label: 'First', remaining: 453_495_163, hidden: 'never rendered' },
+      { label: 'Second', remaining: 598_331_618, hidden: 'never rendered' },
+    ] }
+    const markdown = renderLocalRouteResult(JSON.stringify(payload), display)
+    expect(markdown).toContain('First')
+    expect(markdown).toContain('453495163')
+    expect(markdown).not.toContain('never rendered')
   })
 
   it('checks column types and escapes markdown instead of interpreting values', () => {
@@ -179,5 +193,63 @@ describe('local approved exact route', () => {
     expect(() => service.remove(route.id, 'workspace-B', 1)).toThrowError(LocalRouteError)
     service.remove(route.id, input.workspaceId, 1)
     expect(service.snapshot()).toMatchObject({ revision: 2, routes: [] })
+  })
+
+  it('discovers safe display fields on the first test and only approves the previewed field set', async () => {
+    const { service, input, catalog } = fixture()
+    const base = { workspaceId: input.workspaceId, scope: 'machine' as const, question: 'Show example rows?', tool: input.tool, args: input.args }
+    const binding = approvalBinding(base, 'candidate-a')
+    let calls = 0
+    const preview = await service.previewFields(base, [], {
+      workId: 'turn', catalog, dispatch: async () => { calls++; return response }, candidateId: 'candidate-a',
+    })
+    expect(calls).toBe(1)
+    expect(preview.fields.map((field) => field.key)).toEqual(['name'])
+    expect(preview.revision).toBe(0)
+    expect(preview.markdown).toContain('One')
+    expect(preview.markdown).not.toContain('hidden')
+    // A different field set must not consume the ticket.
+    expect(() => service.approveStored(preview.token, 0, ['secret'], { catalog }, binding)).toThrowError(LocalRouteError)
+    expect(() => service.approveStored(preview.token, 0, ['name', 'other'], { catalog }, binding)).toThrowError(LocalRouteError)
+    const route = service.approveStored(preview.token, 0, ['name'], { catalog }, binding)
+    expect(route.display.columns.map((column) => column.key)).toEqual(['name'])
+    expect(service.snapshot().revision).toBe(1)
+  })
+
+  it('rejects a preview ticket when the candidate binding does not match', async () => {
+    const { service, input, catalog } = fixture()
+    const base = { workspaceId: input.workspaceId, scope: 'machine' as const, question: 'Show example rows?', tool: input.tool, args: input.args }
+    const preview = await service.previewFields(base, [], {
+      workId: 'turn', catalog, dispatch: async () => response, candidateId: 'candidate-a',
+    })
+    const own = approvalBinding(base, 'candidate-a')
+    const stolen = { ...own, candidateId: 'candidate-b' }
+    expect(() => service.approveStored(preview.token, 0, ['name'], { catalog }, stolen)).toThrowError(LocalRouteError)
+    expect(() => service.approveStored(preview.token, 0, ['name'], { catalog }, { ...own, workspaceId: 'workspace-other' })).toThrowError(LocalRouteError)
+    expect(() => service.approveStored(preview.token, 0, ['name'], { catalog }, { ...own, question: 'Another question?' })).toThrowError(LocalRouteError)
+    expect(() => service.approveStored(preview.token, 0, ['name'], { catalog }, { ...own, args: { ...base.args, limit: 9 } })).toThrowError(LocalRouteError)
+    // The failed attempts must not consume the ticket or touch the store.
+    expect(service.snapshot().revision).toBe(0)
+    expect(service.snapshot().routes).toEqual([])
+    const route = service.approveStored(preview.token, 0, ['name'], { catalog }, own)
+    expect(route.question).toBe(base.question)
+  })
+
+  it('refuses to issue a preview ticket without a candidate binding', async () => {
+    const { service, input, catalog } = fixture()
+    const base = { workspaceId: input.workspaceId, scope: 'machine' as const, question: 'Show example rows?', tool: input.tool, args: input.args }
+    await expect(service.previewFields(base, [], { workId: 'turn', catalog, dispatch: async () => response }))
+      .rejects.toMatchObject({ reason: 'unsafe' })
+  })
+
+  it('rejects a field the backend never offered instead of silently dropping it', async () => {
+    const { service, input, catalog } = fixture()
+    const base = { workspaceId: input.workspaceId, scope: 'machine' as const, question: 'Show example rows?', tool: input.tool, args: input.args }
+    await expect(service.previewFields(base, ['missing'], {
+      workId: 'turn', catalog, dispatch: async () => response, candidateId: 'candidate-a',
+    })).rejects.toMatchObject({ reason: 'unsafe' })
+    await expect(service.previewFields(base, ['secret'], {
+      workId: 'turn', catalog, dispatch: async () => response, candidateId: 'candidate-a',
+    })).rejects.toMatchObject({ reason: 'unsafe' })
   })
 })

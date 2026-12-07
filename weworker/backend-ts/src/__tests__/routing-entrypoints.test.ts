@@ -46,15 +46,31 @@ describe('智能路由接线', () => {
     expect(sources.server).toContain("desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()")
   })
 
-  it('desktop learns only from a redeemed private read-query receipt; approval remains disabled', () => {
+  it('desktop learns from a redeemed receipt or a successful last shell query; enabling needs a guarded preview', () => {
     expect(sources.server).toContain("const learningEligible = plainDesktopQuestion && directRoute.status === 'miss'")
     expect(sources.server).toContain("ev.name === READ_QUERY_TOOL_NAME ? 'weworker_read_query' : ev.name")
     expect(sources.server).toContain('observation.verifiedExecution({')
     expect(sources.server).toContain('observation?.finish({ completed: turnSucceeded')
     expect(sources.server).toContain("assistantContent.some(block => block.type === 'text' && !!block.text.trim())")
     expect(sources.server).not.toContain('observation?.structuredIdentity(')
-    expect(sources.server).toContain('verification: candidate.verification, runnableArgs: null')
-    expect(sources.server).toContain("res.status(409).json({ detail: '候选缺少可信固定参数")
+    // The shell path is deliberately narrow: last executed tool, parseable call, obvious success.
+    expect(sources.server).toContain("const lastTool = [...assistantContent].reverse().find(block => block.type === 'tool_use')")
+    expect(sources.server).toContain('parseShellWebcliCall(command)')
+    expect(sources.server).toContain('shellQuerySucceeded(lastTool.result)')
+    expect(sources.server).toContain('pendingFastRoutes.recordShellCall({')
+    // Both receipt- and shell-observed candidates are runnable; identity-only is not.
+    expect(sources.server).toContain("const runnable = candidate.verification !== 'identity_only_unverified'")
+    expect(sources.server).toContain('runnableArgs: runnable ? {} : null')
+    // Test and approve both resolve the candidate server-side first, then go through the
+    // guarded preview/approve service; there is no path from client keys straight to disk.
+    // The preview ticket is bound to the candidate in the URL, so one candidate's ticket can
+    // never save a route and remove another candidate.
+    expect(sources.server).toContain('const base = approvalBase(pendingFastRoutes, scope.workspaceId, req.params.id)')
+    expect(sources.server).toContain('localFastRoutes.previewFields(base, keys, {')
+    expect(sources.server).toContain('candidateId: req.params.id')
+    expect(sources.server).toContain('localFastRoutes.approveStored(token, revision, keys, { isReserved: fastRouteReserved },')
+    expect(sources.server).toContain('approvalBinding(base, req.params.id)')
+    expect(sources.server).toContain("res.status(404).json({ detail: '候选不存在，或缺少可信的只读查询回执' })")
   })
 
   it('approved exact routes are scoped, revalidated and fall back before visible output', () => {
