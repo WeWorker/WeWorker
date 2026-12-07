@@ -77,7 +77,7 @@ function renderMarkdown(md) {
       const tds = row.split('|').filter(Boolean).map(c => `<td>${inlineFormat(c.trim())}</td>`).join('')
       return `<tr>${tds}</tr>`
     }).join('')
-    html.push(`<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`)
+    html.push(`<div class="table-scroll"><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`)
     tableRows = []
     inTable = false
   }
@@ -437,9 +437,9 @@ export default function Docs() {
   const next = idx < allItems.length - 1 ? allItems[idx + 1] : null
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-24 pb-20">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-[4.5rem] sm:pt-20 pb-20">
       <ImageLightbox />
-      <div className="flex gap-10">
+      <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
         <DocsSidebar />
 
         <article ref={articleRef} className="flex-1 min-w-0">

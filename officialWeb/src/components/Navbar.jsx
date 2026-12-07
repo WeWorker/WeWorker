@@ -7,19 +7,19 @@ export default function Navbar({ theme, onToggleTheme }) {
 
   return (
     <header className="nav-bar fixed top-0 left-0 right-0 z-[60]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
         <Link
           to="/"
-          className="flex items-center gap-2 font-semibold tracking-tight text-sm text-[rgb(var(--color-text))] hover:text-accent transition-colors"
+          className="flex shrink-0 items-center gap-2 font-semibold tracking-tight text-sm text-[rgb(var(--color-text))] hover:text-accent transition-colors"
         >
           <img src="/logo.png" alt="" className="w-6 h-6 rounded" />
-          WeWorker
+          <span className="hidden min-[380px]:inline">WeWorker</span>
         </Link>
 
-        <nav className="flex items-center gap-1.5">
+        <nav className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <Link
             to="/docs/quick-start"
-            className={`px-3 py-1.5 rounded-md text-sm transition-colors ${
+            className={`px-2.5 sm:px-3 py-1.5 rounded-md text-sm transition-colors ${
               pathname.startsWith('/docs')
                 ? 'text-[rgb(var(--color-text))] bg-surface'
                 : 'text-muted hover:text-[rgb(var(--color-text))] hover:bg-surface/70'
@@ -29,7 +29,7 @@ export default function Navbar({ theme, onToggleTheme }) {
           </Link>
           <Link
             to="/download"
-            className={`px-3 py-1.5 rounded-md text-sm transition-colors ${
+            className={`px-2.5 sm:px-3 py-1.5 rounded-md text-sm transition-colors ${
               pathname === '/download'
                 ? 'text-[rgb(var(--color-text))] bg-surface'
                 : 'text-muted hover:text-[rgb(var(--color-text))] hover:bg-surface/70'
@@ -39,7 +39,7 @@ export default function Navbar({ theme, onToggleTheme }) {
           </Link>
           <Link
             to="/stats"
-            className={`px-3 py-1.5 rounded-md text-sm transition-colors ${
+            className={`hidden sm:block px-2.5 sm:px-3 py-1.5 rounded-md text-sm transition-colors ${
               pathname === '/stats'
                 ? 'text-[rgb(var(--color-text))] bg-surface'
                 : 'text-muted hover:text-[rgb(var(--color-text))] hover:bg-surface/70'
@@ -51,7 +51,7 @@ export default function Navbar({ theme, onToggleTheme }) {
             href={GITHUB_ISSUES}
             target="_blank"
             rel="noreferrer"
-            className="px-3 py-1.5 rounded-md text-sm text-muted hover:text-[rgb(var(--color-text))] hover:bg-surface/70 transition-colors"
+            className="hidden sm:block px-3 py-1.5 rounded-md text-sm text-muted hover:text-[rgb(var(--color-text))] hover:bg-surface/70 transition-colors"
           >
             反馈问题
           </a>
@@ -59,7 +59,7 @@ export default function Navbar({ theme, onToggleTheme }) {
             href={GITHUB_REPO}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-2.5 text-muted hover:text-[rgb(var(--color-text))] hover:bg-surface/70 transition-colors"
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-2 sm:px-2.5 text-muted hover:text-[rgb(var(--color-text))] hover:bg-surface/70 transition-colors"
             aria-label="打开 GitHub 仓库"
             title="在 GitHub 查看并 Star"
           >
@@ -71,7 +71,7 @@ export default function Navbar({ theme, onToggleTheme }) {
           <button
             type="button"
             onClick={onToggleTheme}
-            className="ml-1 inline-flex h-9 items-center rounded-full border border-border bg-surface px-1.5 hover:border-accent/30 transition-colors"
+            className="ml-0.5 sm:ml-1 inline-flex h-9 items-center rounded-full border border-border bg-surface px-1 sm:px-1.5 hover:border-accent/30 transition-colors"
             aria-label={isDark ? '切换到浅色模式' : '切换到深色模式'}
           >
             <span
