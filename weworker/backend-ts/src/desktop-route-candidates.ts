@@ -2,15 +2,18 @@ import { randomUUID } from 'node:crypto'
 import type { DirectRouteOutcome } from './webcli-route.js'
 
 /**
- * Desktop-only observation boundary. This module never dispatches a tool, persists a
- * route or interprets shell text. Verified fixed arguments remain private and are
- * returned only by workspace-scoped server-side get/consume methods. The caller must pass
- * the actual desktop turn's workspace key, question and direct-route outcome; do not
- * construct these from previous log entries or renderer-provided workspace IDs.
+ * Desktop-only observation boundary. This module never dispatches a tool or persists a
+ * route. Fixed arguments remain private and are returned only by workspace-scoped
+ * server-side get/consume methods. The caller must pass the actual desktop turn's
+ * workspace key, question and direct-route outcome; do not construct these from previous
+ * log entries or renderer-provided workspace IDs.
  *
- * The only way to identify a webcli call is a structured identity supplied by trusted
- * backend execution instrumentation, linked to the Agent tool-use ID. Ordinary SDK
- * Shell events do not provide that identity. They MUST NOT be command-parsed here.
+ * Two ways a candidate appears:
+ *   1. a structured `weworker_read_query` receipt (verified, args are proof);
+ *   2. a turn whose **last** executed command was a successful `webcli call <tool>`
+ *      (observed_shell). That command is parsed by a strict, separate module and its args
+ *      are treated as a proposal only — enabling still requires a server-side read-only
+ *      test and explicit user approval.
  */
 export interface DesktopCandidateTurn {
   source: 'desktop'
@@ -57,11 +60,28 @@ export interface PendingDesktopCandidate {
   turnId: string
   toolUseId: string
   status: 'needs_safe_test'
-  evidence: 'identity_only_unverified' | 'verified_read_query'
-  verification: 'identity_only_unverified' | 'verified'
+  evidence: 'identity_only_unverified' | 'verified_read_query' | 'shell_read_query'
+  /**
+   * - verified：后端签发的只读回执，参数可信；
+   * - observed_shell：Turn 结束时从一条成功执行的 `webcli call` 里认出来的，参数**不是凭证**，
+   *   只用于发起候选，必须再跑一次服务端只读测试并由用户确认才能启用；
+   * - identity_only_unverified：只认识工具身份，没有参数，不能测试。
+   */
+  verification: 'identity_only_unverified' | 'verified' | 'observed_shell'
   /** Public listing never includes the fixed server-side arguments. */
   runnableArgs: null | Record<string, never>
   createdAt: number
+}
+
+export interface ShellCallObservation {
+  workspaceKey: string
+  workId: string
+  turnId: string
+  question: string
+  toolUseId: string
+  adapterId: string
+  toolId: string
+  args: Record<string, unknown>
 }
 
 export interface PrivateVerifiedCandidate {
@@ -133,7 +153,7 @@ function eligible(input: DesktopCandidateTurn): boolean {
 
 function copyPublic(candidate: PendingDesktopCandidate): PendingDesktopCandidate {
   return { ...candidate, tool: { ...candidate.tool },
-    runnableArgs: candidate.verification === 'verified' ? {} : null }
+    runnableArgs: candidate.verification === 'identity_only_unverified' ? null : {} }
 }
 
 function copyFixedArgs(args: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
@@ -156,15 +176,27 @@ export class DesktopRouteCandidateStore {
     return (this.pending.get(workspaceKey) ?? []).map(entry => copyPublic(entry.public))
   }
 
-  /** Server-side only. An unverified identity is never runnable. */
-  getVerified(workspaceKey: string, candidateId: string): PrivateVerifiedCandidate | null {
+  /** Server-side only: identity-only candidates have no args, so they are never runnable. */
+  getRunnable(workspaceKey: string, candidateId: string): PrivateVerifiedCandidate | null {
     if (!workspaceKey.trim() || !candidateId) return null
     const entry = this.pending.get(workspaceKey)?.find(item => item.public.id === candidateId)
-    if (!entry || !entry.fixedArgs || entry.public.verification !== 'verified') return null
+    if (!entry || !entry.fixedArgs || entry.public.verification === 'identity_only_unverified') return null
     return { candidate: copyPublic(entry.public), args: copyFixedArgs(entry.fixedArgs) }
   }
 
+  /** A receipt-backed candidate only. Shell-observed candidates must use {@link getRunnable}. */
+  getVerified(workspaceKey: string, candidateId: string): PrivateVerifiedCandidate | null {
+    const result = this.getRunnable(workspaceKey, candidateId)
+    return result?.candidate.verification === 'verified' ? result : null
+  }
+
   /** Use only after approval succeeded; wrong workspace and repeated consumption fail closed. */
+  consumeRunnable(workspaceKey: string, candidateId: string): PrivateVerifiedCandidate | null {
+    const result = this.getRunnable(workspaceKey, candidateId)
+    if (!result || !this.ignore(workspaceKey, candidateId)) return null
+    return result
+  }
+
   consumeVerified(workspaceKey: string, candidateId: string): PrivateVerifiedCandidate | null {
     const result = this.getVerified(workspaceKey, candidateId)
     if (!result || !this.ignore(workspaceKey, candidateId)) return null
@@ -190,7 +222,7 @@ export class DesktopRouteCandidateStore {
     })
   }
 
-  /** Internal commit only; there is deliberately no approve/enable/dispatch API. */
+  /** Internal commit only; approvals always go through the guarded preview service. */
   record(state: TurnState): PendingDesktopCandidate | null {
     if (state.closed || state.invalid || state.calls.size !== 1) return null
     state.closed = true
@@ -201,14 +233,6 @@ export class DesktopRouteCandidateStore {
     const verified = call.verified !== undefined
     if (verified && (call.name !== VERIFIED_TOOL || call.verified?.businessSuccess !== true
       || state.recommendationSeen)) return null
-    const key = state.input.workspaceKey
-    const current = this.pending.get(key) ?? []
-    const normalized = normalizeObservedQuestion(state.input.question)
-    // A differing tool identity for the same exact question is an ambiguity, not
-    // evidence to overwrite the previous candidate.
-    const existing = current.find(entry => normalizeObservedQuestion(entry.public.question) === normalized)
-    if (existing) return null
-    if (!this.pending.has(key) && this.pending.size >= MAX_WORKSPACES) return null
     const candidate: PendingDesktopCandidate = {
       id: randomUUID(), question: state.input.question,
       tool: { adapterId: identity.adapterId, toolId: identity.toolId },
@@ -217,9 +241,41 @@ export class DesktopRouteCandidateStore {
       verification: verified ? 'verified' : 'identity_only_unverified', runnableArgs: verified ? {} : null,
       createdAt: Date.now(),
     }
-    const fixedArgs = verified ? copyFixedArgs(call.verified!.args) : undefined
+    return this.insert(state.input.workspaceKey, candidate, verified ? copyFixedArgs(call.verified!.args) : undefined)
+  }
+
+  /**
+   * 记录一条「Turn 最后一条命令是一次成功的 webcli 查询」的候选。
+   *
+   * 参数来自命令本身，**不是执行凭证**：这里只负责让它出现在待审核里；启用前必须由
+   * `/candidates/:id/test` 用同一组参数真跑一次只读查询并通过用户确认。
+   */
+  recordShellCall(input: ShellCallObservation): PendingDesktopCandidate | null {
+    if (!input.workspaceKey.trim() || !input.workId.trim() || !input.turnId.trim() || !input.toolUseId) return null
+    if (typeof input.question !== 'string' || !input.question.trim()
+      || input.question.length > MAX_QUESTION_LENGTH || !isStandaloneDesktopRouteQuestion(input.question)) return null
+    if (!ADAPTER_ID.test(input.adapterId) || !WEBCLI_ID.test(input.toolId)) return null
+    if (!input.args || typeof input.args !== 'object' || Array.isArray(input.args)) return null
+    const candidate: PendingDesktopCandidate = {
+      id: randomUUID(), question: input.question,
+      tool: { adapterId: input.adapterId, toolId: input.toolId },
+      workId: input.workId, turnId: input.turnId, toolUseId: input.toolUseId,
+      status: 'needs_safe_test', evidence: 'shell_read_query', verification: 'observed_shell',
+      runnableArgs: {}, createdAt: Date.now(),
+    }
+    return this.insert(input.workspaceKey, candidate, copyFixedArgs(input.args))
+  }
+
+  /** One candidate per normalized question per workspace; fixed args are frozen before storing. */
+  private insert(workspaceKey: string, candidate: PendingDesktopCandidate, fixedArgs?: Readonly<Record<string, unknown>>): PendingDesktopCandidate | null {
+    const current = this.pending.get(workspaceKey) ?? []
+    const normalized = normalizeObservedQuestion(candidate.question)
+    // A differing tool identity for the same exact question is an ambiguity, not
+    // evidence to overwrite the previous candidate.
+    if (current.some(entry => normalizeObservedQuestion(entry.public.question) === normalized)) return null
+    if (!this.pending.has(workspaceKey) && this.pending.size >= MAX_WORKSPACES) return null
     if (fixedArgs) freezeFixedArgs(fixedArgs)
-    this.pending.set(key, [...current.slice(-(MAX_CANDIDATES_PER_WORKSPACE - 1)), { public: candidate, fixedArgs }])
+    this.pending.set(workspaceKey, [...current.slice(-(MAX_CANDIDATES_PER_WORKSPACE - 1)), { public: candidate, fixedArgs }])
     return copyPublic(candidate)
   }
 }

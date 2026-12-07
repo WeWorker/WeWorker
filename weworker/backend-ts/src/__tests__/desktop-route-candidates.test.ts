@@ -182,7 +182,32 @@ describe('desktop-only volatile candidate observation', () => {
     expect(store.list('workspace-a')).toEqual([])
   })
 
-  it('refuses to promote shell identity or false, mismatched and competing receipt claims', () => {
+  it('records a shell-observed query as runnable but never receipt-verified', () => {
+    const store = new DesktopRouteCandidateStore()
+    const observation = {
+      workspaceKey: 'workspace-a', workId: 'work-a', turnId: 'turn-a',
+      question: 'How many tokens are left?', toolUseId: 'call-shell',
+      adapterId: 'example.com', toolId: 'quota', args: { scope: 'mine' },
+    }
+    const candidate = store.recordShellCall(observation)!
+    expect(candidate).toMatchObject({
+      verification: 'observed_shell', evidence: 'shell_read_query', status: 'needs_safe_test',
+      runnableArgs: {}, tool: { adapterId: 'example.com', toolId: 'quota' },
+    })
+    expect(store.list('workspace-a')).toHaveLength(1)
+    expect(JSON.stringify(store.list('workspace-a'))).not.toContain('mine')
+    // Runnable (so the guarded test can run) but never treated as a trusted receipt.
+    expect(store.getVerified('workspace-a', candidate.id)).toBeNull()
+    expect(store.getRunnable('workspace-a', candidate.id)?.args).toEqual({ scope: 'mine' })
+    expect(store.getRunnable('workspace-b', candidate.id)).toBeNull()
+    expect(store.recordShellCall({ ...observation, toolUseId: 'call-shell-2' })).toBeNull()
+    expect(store.recordShellCall({ ...observation, question: 'Other question?', adapterId: 'bad id' })).toBeNull()
+    expect(store.recordShellCall({ ...observation, question: 'Another question?', args: [] as unknown as Record<string, unknown> })).toBeNull()
+    expect(store.consumeRunnable('workspace-a', candidate.id)?.args).toEqual({ scope: 'mine' })
+    expect(store.list('workspace-a')).toEqual([])
+  })
+
+  it('refuses to promote identity-only shell observations or false, mismatched and competing receipt claims', () => {
     const store = new DesktopRouteCandidateStore()
     const legacy = observe(store).finish(finish)!
     expect(legacy.verification).toBe('identity_only_unverified')

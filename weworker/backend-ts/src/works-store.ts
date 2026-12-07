@@ -515,6 +515,40 @@ export function hasWorkMessages(id: string): boolean {
   return Boolean(db().prepare('SELECT 1 FROM messages WHERE work_id = ? LIMIT 1').get(id))
 }
 
+/**
+ * 最近的「确定性路由直答」参数：只读定时块里的 `routeTool` / `routeArgs`，按时间倒序。
+ *
+ * 用途：快捷路由页展示「上次真实用过的参数」。这里不读正文、不做推断——没有记录就返回空，
+ * 调用方显示占位符，而不是编一个默认值。
+ */
+export function routeTimingsFromContents(contents: readonly string[]): Array<{ tool: string; args: string }> {
+  const out: Array<{ tool: string; args: string }> = []
+  for (const content of contents) {
+    let parsed: unknown
+    try { parsed = JSON.parse(content) } catch { continue }
+    if (!Array.isArray(parsed)) continue
+    for (const block of parsed) {
+      if (!block || typeof block !== 'object') continue
+      const value = block as Record<string, unknown>
+      if (value.type !== 'timing') continue
+      if (typeof value.routeTool === 'string' && value.routeTool
+        && typeof value.routeArgs === 'string' && value.routeArgs) {
+        out.push({ tool: value.routeTool, args: value.routeArgs })
+      }
+    }
+  }
+  return out
+}
+
+export function listRecentRouteTimings(workId: string, limit = 300): Array<{ tool: string; args: string }> {
+  if (!workId) return []
+  const take = Math.max(1, Math.min(1000, Math.trunc(limit)))
+  const rows = db().prepare(
+    "SELECT content FROM messages WHERE work_id = ? AND role = 'assistant' ORDER BY created_at DESC, rowid DESC LIMIT ?",
+  ).all(workId, take) as Array<{ content: string }>
+  return routeTimingsFromContents(rows.map((row) => row.content))
+}
+
 export function getWorkWithMessages(id: string): WorkWithMessages | null {
   const work = getWork(id)
   if (!work) return null
