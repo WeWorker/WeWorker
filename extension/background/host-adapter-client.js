@@ -48,6 +48,11 @@ export function createHostAdapterClient(request) {
         const callId = toolName.slice(name.length + 1);
         const command = manifest.commands.find((entry) => entry.id === callId || entry.aliases?.includes(callId));
         if (command && toolName.startsWith(name + '.')) return { managed: true, manifest, command };
+        // A case variant of a qualified name is not a legacy entry point.
+        const foldedId = key.slice(name.toLowerCase().length + 1);
+        if (manifest.commands.some(item => String(item.id).toLowerCase() === foldedId || item.aliases?.some(alias => alias.toLowerCase() === foldedId))) {
+          throw new Error('Selected Adapter command is unavailable; refresh the catalog.');
+        }
       }
       let legacy;
       for (const manifest of result?.adapters || []) {

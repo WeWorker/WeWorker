@@ -6,7 +6,7 @@ import { assertManagedDirectory, assertManagedFile, readPackageDirectory, writeP
 import { explorationError as fail, textArg } from './exploration-commands.js';
 import { generationEvidenceDir } from './generation-harness/package-draft.js';
 import { buildApiSourceEvidence } from './generation-harness/source-evidence.js';
-import { verifyRepairRetention } from './generation-harness/existing-site.js';
+import { hasBlockingAdapterDiagnostic, verifyRepairRetention } from './generation-harness/existing-site.js';
 import { pageSourceEvidence } from './exploration-page.js';
 import { isHttpStrategy, httpToolContract } from './exploration-http.js';
 import { buildExtensionWriteTool } from './exploration-extension-write.js';
@@ -16,7 +16,7 @@ import { isBackgroundCommand } from './exploration-background.js';
 export function repairTarget(site, paths) {
   textArg(site, 'site', 128);
   const catalog = buildAdapterCatalog({ paths });
-  if (catalog.diagnostics.some(item => !item.name || item.name === site)) throw fail('ADAPTER_CATALOG_REVIEW_REQUIRED', 'Resolve Adapter catalog conflicts before repair.');
+  if (hasBlockingAdapterDiagnostic(catalog, site)) throw fail('ADAPTER_CATALOG_REVIEW_REQUIRED', 'Resolve Adapter catalog conflicts before repair.');
   const target = catalog.effective.find(item => item.name === site);
   if (!target) throw fail('ADAPTER_NOT_FOUND', 'Select an active installed Adapter.');
   if (target.commands.some(item => !['extension', 'http'].includes(item.runtime))) throw fail('REPAIR_RUNTIME_UNSUPPORTED', 'This repair workflow supports Extension and HTTP packages.');

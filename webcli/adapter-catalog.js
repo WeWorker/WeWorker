@@ -238,13 +238,18 @@ export function matchCatalogCommand(toolName, catalog, forExecution = false) {
   const key = toolName.toLowerCase();
   const name = [...managedAdapterNames(catalog)].sort((a, b) => b.length - a.length).find(item => key.startsWith(item.toLowerCase() + '.'));
   const adapter = name && catalog.effective.find(entry => entry.name === name);
-  if (adapter && toolName.startsWith(name + '.')) {
-    const callId = toolName.slice(name.length + 1);
-    const command = adapter.commands.find(item => item.id === callId || item.aliases?.includes(callId));
-    if (command) return { adapter, command };
+  let allowLegacy = !name; // An unavailable owner cannot delegate calls to a peer.
+  if (adapter) {
+    if (toolName.startsWith(name + '.')) {
+      const callId = toolName.slice(name.length + 1);
+      const command = adapter.commands.find(item => item.id === callId || item.aliases?.includes(callId));
+      if (command) return { adapter, command };
+    }
+    // A case variant of a qualified name is not a legacy entry point.
+    const foldedId = key.slice(name.toLowerCase().length + 1);
+    allowLegacy = !adapter.commands.some(item => String(item.id).toLowerCase() === foldedId || item.aliases?.some(alias => alias.toLowerCase() === foldedId));
   }
-  // A disabled or otherwise unavailable owner cannot delegate calls to a peer.
-  if (!name || adapter) {
+  if (allowLegacy) {
     const legacy = catalog.legacyTools?.get(key);
     if (legacy) return { adapter: legacy.adapter, command: legacy.command, toolName };
     if (legacy === null && forExecution) throw adapterError('ADAPTER_LEGACY_NAME_CONFLICT', 'Ambiguous legacy Adapter command; use a qualified command name.');
