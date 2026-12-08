@@ -108,4 +108,24 @@ describe('shell webcli call detection', () => {
     expect(shellQuerySucceeded({ content: [{ type: 'text', text: '{"rows":[]}' }] })).toBe(true)
     expect(shellQuerySucceeded({ content: [{ type: 'text', text: '{"error":"x"}' }] })).toBe(false)
   })
+
+  it('ignores webcli stderr notices the desktop shell merges in front of the JSON', () => {
+    // Real turn: the CLI prints an Adapter update notice on stderr, the desktop Shell tool
+    // merges stderr into the result string, so the candidate pass saw `[webcli] …` + JSON.
+    const merged = [
+      '[webcli] adapter docs.weoa.com 1.0.14 → 1.0.15——运行 webcli adapterhub install docs.weoa.com',
+      '{',
+      '  "current": 1,',
+      '  "data": [{ "id": 23941670, "title": "传阅通知" }],',
+      '  "ok": true',
+      '}',
+    ].join('\r\n')
+    expect(shellQuerySucceeded(merged)).toBe(true)
+    expect(shellQuerySucceeded({ output: merged, exitCode: 0 })).toBe(true)
+    expect(shellQuerySucceeded('[WebCLI] 提示\n\n{"rows":[]}')).toBe(true)
+    // Notices are only tolerated when the rest is still one JSON document.
+    expect(shellQuerySucceeded('warning: something odd\n{"rows":[]}')).toBe(false)
+    expect(shellQuerySucceeded('[webcli] adapter a 1 → 2\nnot json')).toBe(false)
+    expect(shellQuerySucceeded('[webcli] adapter a 1 → 2\nerror: unauthorized')).toBe(false)
+  })
 })

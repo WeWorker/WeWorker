@@ -165,6 +165,28 @@ export function conformShellArgs(args: Record<string, unknown>, parameters: unkn
 }
 
 /**
+ * webcli 把「Adapter 有更新」这类提示写到 **stderr**，而桌面 Shell 会把 stderr 合进结果字符串，
+ * 于是业务 JSON 前面多了几行 `[webcli] adapter …`。只剥掉这种 CLI 自己的提示行（`[名字] …`），
+ * 其余噪声一律不认——宁可少认，也不要把半截输出当查询成功。
+ */
+const CLI_NOTICE = /^\[[A-Za-z][A-Za-z0-9_-]*\][^\n]*$/u
+
+function payloadOf(text: string): unknown | null {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try { return JSON.parse(trimmed) } catch { /* 提示行在前，继续往下剥 */ }
+  }
+  const lines = trimmed.split(/\r?\n/)
+  let index = 0
+  while (index < lines.length && (lines[index]!.trim() === '' || CLI_NOTICE.test(lines[index]!.trim()))) index += 1
+  if (index === 0 || index >= lines.length) return null
+  const rest = lines.slice(index).join('\n').trim()
+  if (!rest.startsWith('{') && !rest.startsWith('[')) return null
+  try { return JSON.parse(rest) } catch { return null }
+}
+
+/**
  * 仅排除「明显失败」：非 JSON 文本、`error` 非空、`ok/success === false`、`code` 不是 200。
  * 兼容 WeWorker Shell 的 `{output, exitCode}` 信封与 MCP 的 `{content:[{text}]}` 形态。
  * 不判断业务含义，也不替调用方推断结果结构。
@@ -173,9 +195,9 @@ export function shellQuerySucceeded(result: unknown, depth = 0): boolean {
   if (depth > 3) return false
   let value = result
   if (typeof value === 'string') {
-    const text = value.trim()
-    if (!text || (!text.startsWith('{') && !text.startsWith('['))) return false
-    try { value = JSON.parse(text) } catch { return false }
+    const parsed = payloadOf(value)
+    if (parsed === null) return false
+    value = parsed
   }
   if (Array.isArray(value)) return value.length > 0
   if (!value || typeof value !== 'object') return false
