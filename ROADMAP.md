@@ -1,5 +1,7 @@
 # WeWorker Roadmap
 
+- 2026-12-08：桌面安装包、浏览器扩展及官网下载配置的版本号同步为 1.2.2。
+
 - 2026-12-03：AdapterHub 部署包支持使用系统 tar 在独立目录生成归档；macOS 已验证从 web 目录构建、导入 33 个公开 Adapter、解包启动及健康检查。
 
 - 2026-12-03：公开 CI 安装前将历史 lockfile 中 fflate 的 HTTP tarball 地址替换为 HTTPS 公网镜像，并保留 npm 完整性校验。
