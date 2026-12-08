@@ -58,6 +58,9 @@ describe('智能路由接线', () => {
     expect(sources.server).toContain('parseShellWebcliCall(command)')
     expect(sources.server).toContain('shellQuerySucceeded(lastTool.result)')
     expect(sources.server).toContain('pendingFastRoutes.recordShellCall({')
+    // `--pageSize=100` arrives as a string; the candidate args are conformed to the tool
+    // schema before they are stored, otherwise the guarded test rejects them as unavailable.
+    expect(sources.server).toContain('conformShellArgs(parsed.args, target.parameters)')
     // Both receipt- and shell-observed candidates are runnable; identity-only is not.
     expect(sources.server).toContain("const runnable = candidate.verification !== 'identity_only_unverified'")
     expect(sources.server).toContain('runnableArgs: runnable ? {} : null')

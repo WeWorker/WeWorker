@@ -141,7 +141,7 @@ import { READ_QUERY_TOOL_NAME } from './read-query-receipts.js'
 import { getCatalog, isReadOnlyTool } from './api-query-router/tool-catalog.js'
 import { buildFastRouteRows } from './api-query-router/fast-route-rows.js'
 import { approvalBase, approvalBinding } from './api-query-router/fast-route-candidates.js'
-import { parseShellWebcliCall, shellQuerySucceeded } from './api-query-router/shell-webcli-call.js'
+import { parseShellWebcliCall, conformShellArgs, shellQuerySucceeded } from './api-query-router/shell-webcli-call.js'
 import { getRouteEngine, planRouteDecision } from './api-query-router/index.js'
 import { loadScenarioRoutes } from './api-query-router/scenario-routes.js'
 import { isFollowUpMessage } from './api-query-router/gates.js'
@@ -4320,7 +4320,9 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
         pendingFastRoutes.recordShellCall({
           workspaceKey: workWithMessages.workspace_directory, workId, turnId,
           question: message ?? '', toolUseId: lastTool.id,
-          adapterId: parsed.tool.slice(0, dot), toolId: parsed.tool.slice(dot + 1), args: parsed.args,
+          adapterId: parsed.tool.slice(0, dot), toolId: parsed.tool.slice(dot + 1),
+          // `--pageSize=100` 到这里是字符串；按工具 schema 的类型补齐，否则服务端校验会判不可用。
+          args: conformShellArgs(parsed.args, target.parameters),
         })
       }
     }
