@@ -84,9 +84,11 @@ function SlotText({ text, slots }) {
 function CommandText({ command, slots }) {
   const prefix = 'webcli call '
   const body = command.startsWith(prefix) ? command.slice(prefix.length) : command
-  // Keep the tool and the JSON payload as separate units: breaking inside either
-  // produces nonsense like 「free- / rooms」 or 「研发中 / 心」.
-  const split = body.indexOf(" '")
+  // Keep the tool and its parameters as separate units: commands are
+  // `webcli call <tool> --key=value …` (older rows may still carry a quoted JSON word),
+  // and breaking inside either produces nonsense like 「free- / rooms」 or 「研发中 / 心」.
+  const splits = [body.indexOf(' --'), body.indexOf(" '")].filter((index) => index > 0)
+  const split = splits.length ? Math.min(...splits) : -1
   const tool = split > 0 ? body.slice(0, split) : body
   const args = split > 0 ? body.slice(split) : ''
   return (

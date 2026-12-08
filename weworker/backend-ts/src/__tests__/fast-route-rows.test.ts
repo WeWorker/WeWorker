@@ -8,28 +8,38 @@ function bundle(overrides: Partial<RouterConfigBundle>): RouterConfigBundle {
 
 const routeIds = (rows: readonly { id: string }[]) => rows.map((row) => row.id)
 
-/** Minimal POSIX single-quote reader: what a shell actually hands to `webcli call`. */
-function shellArg(command: string): string {
-  const start = command.indexOf(" '")
-  if (start < 0) return ''
-  const text = command.slice(start + 1)
-  let out = ''
+/** Minimal flag reader for `webcli call <tool> --k=v …` with POSIX single-quote semantics. */
+function commandArgs(command: string): Record<string, string> {
+  const rest = command.replace(/^webcli call \S+\s*/u, '')
+  const tokens: string[] = []
+  let current = ''
   let inside = false
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]
-    if (char !== "'") {
-      if (inside) out += char
+  for (let index = 0; index < rest.length; index += 1) {
+    const char = rest[index]
+    if (char === "'") {
+      // `'\''` closes the literal, escapes one quote and reopens it.
+      if (inside && rest.startsWith("'\\''", index)) {
+        current += "'"
+        index += 3
+        continue
+      }
+      inside = !inside
       continue
     }
-    // `'\''` closes the literal, escapes one quote and reopens it.
-    if (inside && text.startsWith("'\\''", index)) {
-      out += "'"
-      index += 3
+    if (!inside && /\s/u.test(char)) {
+      if (current) { tokens.push(current); current = '' }
       continue
     }
-    inside = !inside
+    current += char
   }
-  return out
+  if (current) tokens.push(current)
+  const args: Record<string, string> = {}
+  for (const token of tokens) {
+    const equals = token.indexOf('=')
+    if (!token.startsWith('--') || equals < 0) continue
+    args[token.slice(2, equals)] = token.slice(equals + 1)
+  }
+  return args
 }
 
 describe('fast route rows', () => {
@@ -44,7 +54,7 @@ describe('fast route rows', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({
       question: '看示例列表',
-      command: "webcli call example.com.list '{\"limit\":2}'",
+      command: 'webcli call example.com.list --limit=2',
       argKind: 'fixed',
       siteName: 'example.com',
       siteLabel: '示例站',
@@ -62,7 +72,7 @@ describe('fast route rows', () => {
       routableTools: new Set(['example.com.list']),
     })
     expect(routeIds(rows)).toEqual(['question:example-list', 'alias:ex'])
-    expect(rows[1]).toMatchObject({ question: '!ex', command: "webcli call example.com.list '{\"limit\":2}'", trigger: 'alias' })
+    expect(rows[1]).toMatchObject({ question: '!ex', command: 'webcli call example.com.list --limit=2', trigger: 'alias' })
   })
 
   it('drops entries whose tool is not routable right now', () => {
@@ -92,7 +102,7 @@ describe('fast route rows', () => {
     expect(rows[0]).toMatchObject({
       trigger: 'pattern',
       question: '示例 搜一下 上次查的词',
-      command: "webcli call example.com.search '{\"query\":\"上次查的词\"}'",
+      command: 'webcli call example.com.search --query=上次查的词',
       argKind: 'slot',
       slots: [{ name: 'query', sample: '上次查的词' }],
       argsTemplate: '{"query":"<query>"}',
@@ -112,7 +122,7 @@ describe('fast route rows', () => {
     })
     expect(rows[0]).toMatchObject({
       question: '示例 搜一下 <query>',
-      command: "webcli call example.com.search '{\"query\":\"<query>\"}'",
+      command: "webcli call example.com.search --query='<query>'",
       argKind: 'slot',
       slots: [{ name: 'query', sample: '' }],
       argsTemplate: '{"query":"<query>"}',
@@ -137,7 +147,7 @@ describe('fast route rows', () => {
     expect(rows[0]).toMatchObject({
       trigger: 'shortcut',
       question: '示例查 123',
-      command: "webcli call example.com.lookup '{\"id\":42}'",
+      command: 'webcli call example.com.lookup --id=42',
       argKind: 'slot',
       slots: [{ name: 'id', sample: '42' }],
     })
@@ -196,7 +206,7 @@ describe('fast route rows', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({
       trigger: 'scenario', question: '查看 本月 的额度',
-      command: "webcli call example.com.quota '{\"month\":\"本月\"}'",
+      command: 'webcli call example.com.quota --month=本月',
       argKind: 'slot', slots: [{ name: 'month', sample: '本月' }],
       argsTemplate: '{"month":"<month>"}',
     })
@@ -213,7 +223,7 @@ describe('fast route rows', () => {
     })
     expect(rows[0]).toMatchObject({
       question: '查看 <month> 的额度',
-      command: "webcli call example.com.quota '{\"month\":\"<month>\"}'",
+      command: "webcli call example.com.quota --month='<month>'",
       argKind: 'slot', slots: [{ name: 'month', sample: '' }],
     })
   })
@@ -232,8 +242,8 @@ describe('fast route rows', () => {
       usage: new Map([['example.com.tickets', { status: 'closed' }]]),
     })
     expect(rows.map((row) => row.command)).toEqual([
-      "webcli call example.com.tickets '{\"status\":\"open\"}'",
-      "webcli call example.com.tickets '{\"status\":\"closed\"}'",
+      'webcli call example.com.tickets --status=open',
+      'webcli call example.com.tickets --status=closed',
     ])
   })
 
@@ -252,11 +262,11 @@ describe('fast route rows', () => {
       usage: new Map([['example.com.tickets', { id: 42, status: 'closed', other: 'ignored' }]]),
     })
     expect(rows[0]).toMatchObject({
-      command: "webcli call example.com.tickets '{\"status\":\"open\",\"id\":42}'",
+      command: 'webcli call example.com.tickets --status=open --id=42',
       argKind: 'slot',
       slots: [{ name: 'id', sample: '42' }],
       argsTemplate: '{"status":"open","id":"<id>"}',
-      commandTemplate: "webcli call example.com.tickets '{\"status\":\"open\",\"id\":\"<id>\"}'",
+      commandTemplate: "webcli call example.com.tickets --status=open --id='<id>'",
     })
   })
 
@@ -274,7 +284,7 @@ describe('fast route rows', () => {
       routableTools: new Set(['example.com.tickets']),
       usage: new Map([['example.com.tickets', { status: 'closed' }]]),
     })
-    expect(rows[0].command).toBe("webcli call example.com.tickets '{\"status\":\"open\",\"id\":\"<id>\"}'")
+    expect(rows[0].command).toBe("webcli call example.com.tickets --status=open --id='<id>'")
     expect(rows[0].slots).toEqual([{ name: 'id', sample: '' }])
   })
 
@@ -286,9 +296,8 @@ describe('fast route rows', () => {
       routableTools: new Set(['example.com.search']),
     })
     const command = rows[0].command
-    expect(command).toBe("webcli call example.com.search '{\"owner\":\"O'\\''Brien\"}'")
-    expect(shellArg(command)).toBe('{"owner":"O\'Brien"}')
-    expect(JSON.parse(shellArg(command))).toEqual({ owner: "O'Brien" })
+    expect(command).toBe("webcli call example.com.search --owner='O'\\''Brien'")
+    expect(commandArgs(command)).toEqual({ owner: "O'Brien" })
   })
 
   it('escapes the exported template command the same way', () => {
@@ -306,7 +315,26 @@ describe('fast route rows', () => {
       usage: new Map([['example.com.search', { id: 7 }]]),
     })
     expect(rows[0].commandTemplate).toContain(`'\\''`)
-    expect(JSON.parse(shellArg(rows[0].commandTemplate!))).toEqual({ owner: "O'Brien", id: '<id>' })
+    expect(commandArgs(rows[0].commandTemplate!)).toEqual({ owner: "O'Brien", id: '<id>' })
     expect(shellQuote("a'b")).toBe(`'a'\\''b'`)
+  })
+
+  it('renders flags the CLI accepts instead of a JSON positional argument', () => {
+    // `webcli call <tool> '{…}'` is rejected by the CLI (Unexpected positional argument);
+    // the catalog must show the `--key=value` form the agent is told to use.
+    const rows = buildFastRouteRows({
+      bundle: bundle({
+        routes: { routes: [{
+          id: 'ticket-list', tool: 'itsm.weoa.com.list-tickets', examples: ['我的问题单'],
+          args: { mode: 'event', keywords: 'a b', includeClosed: true, limit: 20 },
+        }] },
+      }),
+      routableTools: new Set(['itsm.weoa.com.list-tickets']),
+    })
+    const command = rows[0].command
+    expect(command).toBe("webcli call itsm.weoa.com.list-tickets --mode=event --keywords='a b' --includeClosed=true --limit=20")
+    expect(commandArgs(command)).toEqual({
+      mode: 'event', keywords: 'a b', includeClosed: 'true', limit: '20',
+    })
   })
 })

@@ -35,7 +35,7 @@ export type FastRouteRow = {
   trigger: FastRouteTrigger
   /** 左列：可以照着说的原文；槽位未取值时写成 `<name>` */
   question: string
-  /** 右列：命中后执行的命令；槽位未取值时参数里是 `<name>` */
+  /** 右列：命中后执行的命令，`webcli call <tool> --key=value …`；槽位未取值时值是 `<name>` */
   command: string
   tool: string
   args?: Record<string, unknown>
@@ -43,7 +43,7 @@ export type FastRouteRow = {
   slots?: FastRouteSlot[]
   /** 原始 JSON 模板：槽位永远保持 `<name>`，不写示例值 */
   argsTemplate?: string
-  /** 导出用：已按 shell 规则整条转义好的命令，前端不再自己拼引号 */
+  /** 导出用：已按 shell 规则整条转义好的 `--key=value` 命令，前端不再自己拼引号 */
   commandTemplate?: string
   readOnly: true
   status?: 'ready' | 'suspended'
@@ -154,10 +154,36 @@ export function shellQuote(text: string): string {
   return `'${String(text).replace(/'/g, `'\\''`)}'`
 }
 
+/**
+ * 命令里的一个参数值：能裸写就裸写，否则整段单引号包裹。
+ * `--keywords=abc` / `--month='<month>'` / `--query='a b'`；`'` 仍然走 `'\''`，
+ * 所以带撇号的值复制到 bash/zsh 也不会断。
+ */
+function shellValue(text: string): string {
+  return BARE_VALUE.test(text) ? text : shellQuote(text)
+}
+
+/** 裸写安全的值：没有空白、没有 shell 元字符（含 PowerShell 的 `$`）。 */
+const BARE_VALUE = /^[\p{L}\p{N}_@%+=:,./-]+$/u
+
+function flagOf(key: string, value: unknown): string | null {
+  if (typeof value === 'string') return `--${key}=${shellValue(value)}`
+  if (typeof value === 'number' && Number.isFinite(value)) return `--${key}=${value}`
+  if (typeof value === 'boolean') return `--${key}=${value}`
+  if (value === null || value === undefined) return null
+  // 对象/数组：CLI 对 `{`/`[` 开头的值会做 JSON 解析。
+  return `--${key}=${shellQuote(JSON.stringify(value))}`
+}
+
+/**
+ * 复制用的命令必须是 `webcli call <tool> --key=value …`：CLI 只认 flag 形态与 `--args`，
+ * 把参数当成裸 JSON 位置参数会被 `Unexpected positional argument` 直接拒掉。
+ */
 function commandOf(tool: string, args: Record<string, unknown> | undefined): string {
-  const keys = args ? Object.keys(args) : []
-  const payload = keys.length ? ` ${shellQuote(JSON.stringify(args))}` : ''
-  return `webcli call ${tool}${payload}`
+  const flags = args
+    ? Object.entries(args).map(([key, value]) => flagOf(key, value)).filter((flag): flag is string => !!flag)
+    : []
+  return flags.length ? `webcli call ${tool} ${flags.join(' ')}` : `webcli call ${tool}`
 }
 
 function hasValues(args: Record<string, unknown> | undefined): boolean {
