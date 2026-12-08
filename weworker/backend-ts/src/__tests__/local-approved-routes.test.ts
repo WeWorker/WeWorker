@@ -252,4 +252,40 @@ describe('local approved exact route', () => {
       workId: 'turn', catalog, dispatch: async () => response, candidateId: 'candidate-a',
     })).rejects.toMatchObject({ reason: 'unsafe' })
   })
+
+  it('accepts an adapter manifest that omits additionalProperties and carries default/undefined metadata', async () => {
+    // Shape copied from a real Adapter v2 manifest: no `additionalProperties`, params carry
+    // `default`, and the parser leaves `x-webcli-*` placeholders as undefined keys.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-routes-test-')); dirs.push(dir)
+    const parameters: Record<string, unknown> = {
+      type: 'object',
+      properties: {
+        pageSize: { type: 'integer', description: '每页数量', minimum: 1, maximum: 100, default: 30 },
+        pageIndex: { type: 'integer', description: '页码', minimum: 1, default: 1 },
+      },
+      required: [],
+      'x-webcli-requires-confirmation': undefined,
+      'x-webcli-confirmation-message': undefined,
+    }
+    const tool: CatalogTool = {
+      name: 'example.todos', adapterId: 'example', description: '', parameters,
+      safety: 'read', direct: true, requiresConfirmation: false, aliases: [],
+    }
+    const catalog: ToolCatalog = {
+      tools: [tool], directTools: [tool], adapterIds: new Set(['example']), byName: new Map([[tool.name, tool]]),
+    }
+    const service = createLocalApprovedRouteService(path.join(dir, 'approved.json'))
+    const base = {
+      workspaceId: 'workspace-a', scope: 'machine' as const, question: '我的待办有哪些',
+      tool: tool.name, args: { pageSize: 100, pageIndex: 1 },
+    }
+    const preview = await service.previewFields(base, [], {
+      workId: 'work-a', catalog, candidateId: 'candidate-a',
+      dispatch: async () => JSON.stringify({ rows: [{ name: 'First' }] }),
+    })
+    const route = service.approveStored(preview.token, preview.revision!,
+      preview.fields.map((field) => field.key), { catalog }, approvalBinding(base, 'candidate-a'))
+    expect(route.args).toEqual({ pageSize: 100, pageIndex: 1 })
+    expect(route.question).toBe('我的待办有哪些')
+  })
 })

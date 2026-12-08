@@ -76,16 +76,31 @@ function displayIsValid(value: unknown): value is LocalDisplay {
   }
   return true
 }
+/**
+ * 只校验「真的声明了」的键：manifest 里常见 `x-webcli-requires-confirmation: undefined`
+ * 这类占位，值是 undefined 时不算声明，否则整份 schema 会被误判为不安全。
+ */
+function onlyDeclaredKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.entries(value).every(([key, item]) => item === undefined || allowed.includes(key))
+}
+const SCHEMA_KEYWORDS = ['type', 'properties', 'additionalProperties', 'required', 'description']
+/** `default` 只是展示用元数据，不影响「参数必须是 schema 声明过的标量」这条准入。 */
+const PARAM_KEYWORDS = ['type', 'enum', 'minimum', 'maximum', 'minLength', 'maxLength', 'pattern', 'description', 'default']
+
 function validateArgs(args: unknown, schema: unknown): boolean {
-  if (!object(args) || !object(schema) || schema.type !== 'object' || !object(schema.properties) || schema.additionalProperties !== false || !Array.isArray(schema.required) || Object.keys(schema).some(key => !['type', 'properties', 'additionalProperties', 'required', 'description'].includes(key))) return false
+  // 内部 manifest 常省略 `additionalProperties`（JSON Schema 里它只是可选的收紧项），
+  // 只有显式 `true`（允许任意额外参数）才拒绝；下面仍逐个校验 key 必须在 properties 里。
+  if (!object(args) || !object(schema) || schema.type !== 'object' || !object(schema.properties)
+    || (schema.additionalProperties !== undefined && schema.additionalProperties !== false)
+    || !Array.isArray(schema.required) || !onlyDeclaredKeys(schema, SCHEMA_KEYWORDS)) return false
   const required = schema.required
   const properties = schema.properties as Record<string, unknown>
   if (required.some(key => typeof key !== 'string' || !Object.hasOwn(properties, key) || !Object.hasOwn(args, key))) return false
-  if (Object.entries(properties).some(([key, spec]) => !safeField(key) || !object(spec) || Object.keys(spec).some(field => !['type', 'enum', 'minimum', 'maximum', 'minLength', 'maxLength', 'pattern', 'description'].includes(field)) || !['string', 'integer', 'number', 'boolean'].includes(String(spec.type)))) return false
+  if (Object.entries(properties).some(([key, spec]) => !safeField(key) || !object(spec) || !onlyDeclaredKeys(spec, PARAM_KEYWORDS) || !['string', 'integer', 'number', 'boolean'].includes(String(spec.type)))) return false
   for (const [key, value] of Object.entries(args)) {
     if (!safeField(key) || typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return false
     const spec = properties[key]
-    if (!object(spec) || Object.keys(spec).some(field => !['type', 'enum', 'minimum', 'maximum', 'minLength', 'maxLength', 'pattern', 'description'].includes(field)) || !['string', 'integer', 'number', 'boolean'].includes(String(spec.type))) return false
+    if (!object(spec) || !onlyDeclaredKeys(spec, PARAM_KEYWORDS) || !['string', 'integer', 'number', 'boolean'].includes(String(spec.type))) return false
     // Persist only declared string enums; arbitrary strings can encode identities, URLs or secrets.
     if (spec.type === 'string' && (typeof value !== 'string' || !Array.isArray(spec.enum) || !spec.enum.includes(value) || !/^[a-zA-Z0-9_-]{1,40}$/.test(value))) return false
     if (spec.type === 'integer' && (!Number.isSafeInteger(value) || typeof value !== 'number')) return false
@@ -96,7 +111,8 @@ function validateArgs(args: unknown, schema: unknown): boolean {
     if (spec.minimum !== undefined && (typeof spec.minimum !== 'number' || !Number.isFinite(spec.minimum)) || spec.maximum !== undefined && (typeof spec.maximum !== 'number' || !Number.isFinite(spec.maximum))) return false
     if (spec.minLength !== undefined && !Number.isSafeInteger(spec.minLength) || spec.maxLength !== undefined && !Number.isSafeInteger(spec.maxLength) || spec.pattern !== undefined && typeof spec.pattern !== 'string') return false
     if (typeof value === 'string' && ((spec.minLength !== undefined && (!Number.isSafeInteger(spec.minLength) || value.length < (spec.minLength as number))) || (spec.maxLength !== undefined && (!Number.isSafeInteger(spec.maxLength) || value.length > (spec.maxLength as number))) || (spec.pattern !== undefined && (typeof spec.pattern !== 'string' || !/^\^?[a-zA-Z0-9_\-]+\$?$/.test(spec.pattern))))) return false
-    if (spec.default !== undefined || spec.format !== undefined || spec.$ref !== undefined || spec.oneOf !== undefined || spec.anyOf !== undefined) return false
+    // `default` 只是元数据，省略该参数时由工具自己取默认值；其余关键字仍不建模，一律拒绝。
+    if (spec.format !== undefined || spec.$ref !== undefined || spec.oneOf !== undefined || spec.anyOf !== undefined) return false
   }
   return true
 }

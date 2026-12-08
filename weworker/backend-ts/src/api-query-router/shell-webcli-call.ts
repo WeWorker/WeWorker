@@ -9,7 +9,8 @@
  * 边界（宁可少认，也不要认错）：
  *   - 只接受 `webcli` / `webcli.cmd` / `webcli.exe` 作为第一个 token；
  *   - 拒绝 `&&` `||` `;` `|` `>` `<` `&` 反引号、`$(`、未加引号的 `$`（变量展开）、子 shell；
- *   - 参数只接受一个 JSON 对象 token；其余位置只允许不影响查询目标的输出类开关；
+ *   - 参数接受 CLI 自己的三种形态：`--key=value`、`--args '<json>'`、一个裸 JSON 对象 token；
+ *     `--args-file` 要读文件，一律拒绝；其它位置只允许不影响查询目标的输出类开关；
  *   - 工具名必须带 `.`，最终是否只读/可直调由调用方用 catalog 复核。
  *
  * 取出的东西**不是执行凭证**：它只用来发起一条候选，真正启用前仍要跑一次服务端只读测试
@@ -22,6 +23,21 @@ const BINARIES = new Set(['webcli', 'webcli.cmd', 'webcli.exe'])
 const TOOL = /^[A-Za-z0-9][A-Za-z0-9._-]{2,199}$/
 const OUTPUT_FLAGS = new Set(['--output-format', '--output'])
 const BOOLEAN_FLAGS = new Set(['--verbose', '-v'])
+/** `--key=value`：key 就是工具参数名，这是 webcli 对 Agent 声明的官方调用形态。 */
+const FLAG = /^--([A-Za-z_][A-Za-z0-9_-]{0,63})=([\s\S]*)$/
+
+/** 与 webcli 的 `inferType` 一致：JSON 字面量与布尔取类型，其余都是字符串。 */
+function inferType(value: string): unknown {
+  const trimmed = value.trim()
+  const first = trimmed[0]
+  const last = trimmed[trimmed.length - 1]
+  if ((first === '{' && last === '}') || (first === '[' && last === ']')) {
+    try { return JSON.parse(trimmed) } catch { /* 非法字面量按字符串处理 */ }
+  }
+  if (value === 'true') return true
+  if (value === 'false') return false
+  return value
+}
 
 /** 按空白切分并去掉引号；任何未加引号的 shell 元字符都让整条命令不可信。 */
 function tokenize(command: string): string[] | null {
@@ -59,15 +75,16 @@ export function parseShellWebcliCall(command: unknown): ShellWebcliCall | null {
   if (verb.toLowerCase() !== 'call') return null
   if (!TOOL.test(tool) || !tool.includes('.')) return null
 
-  let args: Record<string, unknown> | null = null
+  let structured: Record<string, unknown> | null = null
+  const flags: Record<string, unknown> = {}
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index]
     if (token.startsWith('{')) {
-      if (args) return null
+      if (structured) return null
       try {
         const parsed: unknown = JSON.parse(token)
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-        args = parsed as Record<string, unknown>
+        structured = parsed as Record<string, unknown>
       } catch { return null }
       continue
     }
@@ -81,9 +98,70 @@ export function parseShellWebcliCall(command: unknown): ShellWebcliCall | null {
       continue
     }
     if (BOOLEAN_FLAGS.has(flag) && inline === undefined) continue
-    return null
+    // `--args '<json>'` 是唯一的结构化入口；`--args-file` 会在调用时读文件，绝不回放成路由。
+    if (flag === '--args') {
+      if (structured) return null
+      const value = inline !== undefined ? inline : rest[index + 1]
+      if (value === undefined) return null
+      if (inline === undefined) index += 1
+      let parsed: unknown
+      try { parsed = JSON.parse(value) } catch { return null }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+      structured = parsed as Record<string, unknown>
+      continue
+    }
+    if (flag === '--args-file') return null
+    // `--key=value`：同名参数 CLI 会聚合成数组，这里不猜，直接放弃这条候选。
+    const match = FLAG.exec(token)
+    if (!match) return null
+    const [, key, value] = match
+    if (Object.hasOwn(flags, key) || Object.hasOwn(structured ?? {}, key)) return null
+    flags[key] = inferType(value)
   }
-  return { tool, args: args ?? {} }
+  const args: Record<string, unknown> = { ...flags }
+  for (const [key, value] of Object.entries(structured ?? {})) {
+    if (Object.hasOwn(args, key)) return null
+    args[key] = value
+  }
+  return { tool, args }
+}
+
+/**
+ * CLI 只推断布尔和 JSON 字面量，数字参数到后端还是字符串（`--pageSize=100` 得到 `"100"`）。
+ * 候选要通过服务端的 schema 校验，这里按工具声明的类型把**类型完全对得上**的值补齐；
+ * 对不上的一律原样保留，交给校验拒绝，不猜任何值。
+ */
+export function conformShellArgs(args: Record<string, unknown>, parameters: unknown): Record<string, unknown> {
+  const properties = parameters && typeof parameters === 'object' && !Array.isArray(parameters)
+    ? (parameters as Record<string, unknown>).properties
+    : undefined
+  const specs = properties && typeof properties === 'object' && !Array.isArray(properties)
+    ? properties as Record<string, unknown>
+    : {}
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(args)) {
+    const spec = specs[key]
+    const type = spec && typeof spec === 'object' && !Array.isArray(spec)
+      ? (spec as Record<string, unknown>).type
+      : undefined
+    const text = typeof value === 'string' ? value.trim() : ''
+    if (typeof value === 'string' && type === 'integer' && /^-?\d{1,15}$/.test(text)) {
+      const numeric = Number(text)
+      out[key] = Number.isSafeInteger(numeric) ? numeric : value
+      continue
+    }
+    if (typeof value === 'string' && type === 'number' && /^-?\d{1,15}(?:\.\d{1,15})?$/.test(text)) {
+      const numeric = Number(text)
+      out[key] = Number.isFinite(numeric) ? numeric : value
+      continue
+    }
+    if (typeof value === 'string' && type === 'boolean' && (value === 'true' || value === 'false')) {
+      out[key] = value === 'true'
+      continue
+    }
+    out[key] = value
+  }
+  return out
 }
 
 /**

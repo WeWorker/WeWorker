@@ -71,8 +71,10 @@ type FastRouteRow = {
 
 1. **可信回执**：Agent 调 `weworker_read_query` 且业务成功、整轮仅一次调用；
 2. **Shell 观测**：这一轮**最后执行的命令**是一次成功的 `webcli call <tool>`。命令由
-   `shell-webcli-call.ts` 严格解析（拒绝管道、重定向、变量展开、子 shell、未知开关），
-   参数只当**提案**，不当执行凭证。
+   `shell-webcli-call.ts` 严格解析（拒绝管道、重定向、变量展开、子 shell、`--args-file`），
+   参数只当**提案**，不当执行凭证。接受 CLI 自己的三种参数形态：`--key=value`（Agent 被要求
+   使用的官方形态）、`--args '<json>'`、一个裸 JSON 对象 token；`--key=value` 得到的字符串会按
+   工具 schema 声明的类型补齐（`--pageSize=100` → `pageSize: 100`），类型对不上就原样交给校验拒绝。
 
 无论哪种来源，启用前都要：
 
@@ -86,6 +88,14 @@ type FastRouteRow = {
 
 候选的作用域是**工作区**，不是对话：列表按 `workspaceId` 返回整个工作区的候选，测试/启用也按
 `workspaceId` 放行，所以同一工作区里切换对话后，列表里点得到的候选都能直接测试和启用。
+
+已知边界（有意为之，不是缺陷）：
+
+- 自由文本字符串参数（schema 里没有 `enum`）不落盘——任意字符串可能带身份、URL 或密钥，因此
+  这类工具（如站内搜索的 `keyword`）暂时不能启用为快捷路由；
+- 参数里出现 `--args-file` 或同名参数重复（CLI 会聚合成数组）时放弃这条候选，不猜语义；
+- manifest 里省略 `additionalProperties`、参数带 `default`、解析器留下 `x-webcli-*: undefined`
+  这类占位都不再导致「工具不可用」——只按真正声明过的键做校验。
 
 ## 5. 空状态
 
