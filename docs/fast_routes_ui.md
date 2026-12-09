@@ -27,7 +27,7 @@ type FastRouteRow = {
   source: 'system' | 'local'
   trigger: 'question' | 'alias' | 'shortcut' | 'pattern' | 'scenario' | 'local'
   question: string           // 左列：可输入的原文
-  command: string            // 右列：webcli call <tool> + 参数
+  command: string            // 右列：webcli call <tool> --key=value …（可直接复制执行）
   tool: string
   args?: Record<string, unknown>
   argKind: 'none' | 'fixed' | 'slot'
@@ -57,12 +57,17 @@ type FastRouteRow = {
 
 ## 3. 参数
 
+- 右列命令一律是 `webcli call <tool> --key=value …`：`webcli` 只接受 flag 形态与 `--args`，
+  把参数写成裸 JSON 位置参数会被 CLI 以 `Unexpected positional argument` 拒绝，所以不做那种展示。
 - **固定参数**：配置里写死的 `args`，命令可直接复制执行。同一工具的多条路由各用各的固定参数
-  ——一条固定查 `open`、一条固定查 `closed`，不会因为「最近一次查的是 `closed`」就都变成 `closed`。
+  ——一条固定查 `--status=open`、一条固定查 `--status=closed`，不会因为「最近一次查的是 closed」
+  就都变成 closed。
 - **可替换参数**：模板/场景里的槽位，只有**路由自己声明**的槽位才取最近一次真实执行值；没有真实值
-  就显示 `<name>`。左列问法与右列 JSON 里同一个值用同色高亮。
-- 命令里的参数整体做 POSIX 单引号转义（`'` → `'\''`），`O'Brien` 这种普通姓名复制到 bash/zsh 后
-  参数不会错位；单行复制与 Markdown 导出用的是同一段后端生成的文本，前端不再自己拼引号。
+  就显示 `<name>`（写成 `--month='<month>'`）。左列问法与右列命令里同一个值用同色高亮。
+- 值能裸写就裸写（`--mode=event`、`--limit=20`、`--month=本月`），含空格/元字符的整段单引号
+  包裹（`--keywords='a b'`、`--keywords='<keywords>'`）；`'` 仍按 POSIX 规则写成 `'\''`，
+  所以 `O'Brien` 复制到 bash/zsh 后参数不会错位。单行复制与 Markdown 导出用的是同一段后端生成的
+  文本，前端不再自己拼引号。
 - 导出 Markdown 时槽位写成 `<name>`，固定参数照原样保留，不拿示例值冒充默认值。
 
 ## 4. 候选审核
