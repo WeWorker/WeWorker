@@ -16,5 +16,6 @@ export function withInstalledSkillState(tool, installed) {
 
 export function publicSkillEntries(entries, siteSkills) {
   const siteNames = new Set(siteSkills.map(skillDirectoryName))
-  return entries.filter(entry => !siteNames.has(entry.name))
+  return entries.filter(entry => !siteNames.has(entry.name)
+    && !/\n<!-- weworker-adapter-skill:\{[^\r\n]*\} -->\s*$/.test(entry.content || ''))
 }
