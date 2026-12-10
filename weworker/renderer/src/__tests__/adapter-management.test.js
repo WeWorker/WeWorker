@@ -464,7 +464,10 @@ test('renders the complete workspace and refreshes Adapter Skills only on the Sk
   const calls = stubFetch(t, ({ path, params }) => {
     if (path === '/adapter-updates') return snapshot('idle')
     if (path === '/sites') return Response.json([site])
-    if (path === '/skills') return Response.json([{ name: 'example-public-skill', enabled: true }])
+    if (path === '/skills') return Response.json([
+      { name: `webcli-${site.id}`, enabled: true, content: '\n<!-- weworker-adapter-skill:{"schemaVersion":1} -->\n' },
+      { name: 'example-public-skill', enabled: true },
+    ])
     if (path === '/adapter-hub') return Response.json({ page: Number(params.get('page')), hasMore: false, items: [{ name: 'example-hub-adapter', description: '示例远端 Adapter', version: '2.0.0', official: true }] })
     return Response.json([])
   })
@@ -474,7 +477,7 @@ test('renders the complete workspace and refreshes Adapter Skills only on the Sk
   assert.equal(document.querySelector('h1'), null)
   const topTabs = () => [...document.querySelectorAll('.header-tab-row [role="tab"]')]
   const viewTabs = () => [...document.querySelectorAll('.adapter-view-tabs [role="tab"]')]
-  assert.deepEqual(topTabs().map(tab => tab.textContent.trim()), ['Adapter', 'Skills', '场景'])
+  assert.deepEqual(topTabs().map(tab => tab.textContent.trim()), ['Adapter', 'Skills'])
   assert.deepEqual(viewTabs().map(tab => tab.textContent.trim()), ['已安装 Adapter', 'AdapterHub'])
   assert.equal(viewTabs()[0].getAttribute('aria-selected'), 'true')
   assert.equal(document.querySelector('.adapter-workspace__actions button'), null)
@@ -499,15 +502,18 @@ test('renders the complete workspace and refreshes Adapter Skills only on the Sk
   const skillRows = [...document.querySelectorAll('.tool-package-entry--skill')]
   const siteSkill = skillRows.find(row => row.textContent.includes(`webcli-${site.id}`))
   const publicSkill = skillRows.find(row => row.textContent.includes('example-public-skill'))
-  assert.match(siteSkill.textContent, /Adapter 版本 1\.0\.0/)
+  assert.equal(siteSkill, undefined)
+  assert.ok(publicSkill)
   assert.doesNotMatch(publicSkill.textContent, /Adapter 版本/)
   await act(async () => publicSkill.click())
   assert.match(document.querySelector('.tool-package-editor-pane').textContent, /SKILL\.md/)
   assert.equal(document.querySelector('[aria-label="Skill 编辑视图"]'), null)
   await act(async () => button('Skill 列表').click())
   assert.ok(document.querySelector('.skill-catalog-toolbar'))
-  await act(async () => topTabs()[2].click())
+  await act(async () => workspace.useToolPackagePageStore.getState().openPage(site.id, { workspaceTab: workspace.WORKSPACE_TAB_SCENARIOS }))
   assert.equal(document.querySelector('h1').textContent, '场景')
+  assert.equal(topTabs().some(tab => tab.getAttribute('aria-selected') === 'true'), false)
+  assert.equal(document.querySelector('.workspace-tab-indicator--ready'), null)
   assert.match(document.body.textContent, /Adapter 版本 1\.0\.0/)
 })
 

@@ -1035,7 +1035,7 @@ export default function ToolPackageEditor({
       const siteSkills = [...catalogOfficialSkills, ...catalogCustomSkills]
       const publicNames = new Set(publicSkillEntries(installedSkills, siteSkills).map(entry => entry.name))
       return [...catalogPublicBuiltinSkills, ...catalogPublicCustomSkills].filter(tool => publicNames.has(tool.id))
-        .concat(siteSkills).map(tool => withInstalledSkillState(tool, installedSkills))
+        .concat(catalogCustomSkills).map(tool => withInstalledSkillState(tool, installedSkills))
     },
     [catalogPublicBuiltinSkills, catalogPublicCustomSkills, catalogOfficialSkills, catalogCustomSkills, installedSkills],
   )
@@ -1638,8 +1638,7 @@ export default function ToolPackageEditor({
     }
     const ownerSiteId = selectedTool.siteId || site.id
     mutateCustomSkillsForSite(ownerSiteId, (current) => current.filter((skill) => skill.id !== selectedTool.id))
-    const fallbackOfficial = catalogOfficialSkills.find((tool) => tool.siteId === site.id) || catalogOfficialSkills[0]
-    if (fallbackOfficial) setSelectedToolKey(skillSelectionKey(fallbackOfficial))
+    setSelectedToolKey('')
     dispatchNavigation({ type: 'switch-tab', workspaceTab })
   }
 
@@ -1952,16 +1951,21 @@ function DropdownSelect({
   )
 }
 
+const visibleWorkspaceTabs = WORKSPACE_TABS.filter(tab => tab.id !== WORKSPACE_TAB_SCENARIOS)
+
 function WorkspaceTabBar({ value, onChange }) {
   const barRef = useRef(null)
   const tabRefs = useRef([])
   const [indicator, setIndicator] = useState({ left: 0, width: 0, ready: false })
 
   const syncIndicator = () => {
-    const index = WORKSPACE_TABS.findIndex(tab => tab.id === value)
+    const index = visibleWorkspaceTabs.findIndex(tab => tab.id === value)
     const tab = tabRefs.current[index]
     const bar = barRef.current
-    if (!tab || !bar) return
+    if (!tab || !bar) {
+      setIndicator({ left: 0, width: 0, ready: false })
+      return
+    }
     const tabRect = tab.getBoundingClientRect()
     const barRect = bar.getBoundingClientRect()
     setIndicator({
@@ -1996,7 +2000,7 @@ function WorkspaceTabBar({ value, onChange }) {
         }}
         aria-hidden="true"
       />
-      {WORKSPACE_TABS.map((tab, index) => (
+      {visibleWorkspaceTabs.map((tab, index) => (
         <button
           key={tab.id}
           type="button"

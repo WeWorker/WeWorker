@@ -21,7 +21,14 @@ test('disk state takes precedence over stale cached UI state; missing Skills do 
   assert.equal(withInstalledSkillState(installed, []).createdAt, 123)
 })
 
-test('keeps shared and imported webcli-prefixed Skills visible without duplicating site cards', () => {
-  const entries = ['webcli-browser', 'webcli-imported', 'webcli-example', 'webcli-task', 'blank'].map(name => ({ name }))
+test('hides generated Adapter Skills and matched site Skills but preserves ordinary prefixed Skills', () => {
+  const entries = [
+    { name: 'webcli-browser' },
+    { name: 'webcli-imported' },
+    { name: 'webcli-example' },
+    { name: 'webcli-retired', content: 'Adapter unavailable\n<!-- weworker-adapter-skill:{"schemaVersion":1} -->\n' },
+    { name: 'webcli-task' },
+    { name: 'blank' },
+  ]
   assert.deepEqual(publicSkillEntries(entries, [{ id: 'webcli-example' }, { source: 'custom', name: 'task' }]).map(item => item.name), ['webcli-browser', 'webcli-imported', 'blank'])
 })
