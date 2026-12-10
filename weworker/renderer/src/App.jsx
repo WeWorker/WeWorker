@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react'
+import React, { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react'
 import { ConfigProvider } from 'antd'
 import { ArrowUpRight, Layers } from 'lucide-react'
 import { handleChatLinkClick } from './utils/chat-links.js'
@@ -37,23 +37,17 @@ import { useAntdThemeConfig } from './theme/antd-theme.js'
 import { streamBackendEvents } from './api/http.js'
 import useResponsiveSidebar from './hooks/useResponsiveSidebar.js'
 import SidebarToggleIcon from './components/icons/SidebarToggleIcon.jsx'
+import { applyTheme, useThemePreference } from './hooks/useThemePreference.js'
 import './workspace-theme.css'
 
 
 const hubEndpoint = typeof __BUILD_ADAPTERHUB_ENDPOINT__ === 'string' ? __BUILD_ADAPTERHUB_ENDPOINT__.trim() : ''
 const hubHref = URL.canParse(hubEndpoint) && ['http:', 'https:'].includes(new URL(hubEndpoint).protocol) ? hubEndpoint : ''
 
-function getInitialTheme() {
-  const saved = localStorage.getItem('theme')
-  if (saved) return saved
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
-
 export default function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [activeSidebarSection, setActiveSidebarSection] = useState('conversation')
-  const [theme, setTheme] = useState(getInitialTheme)
-  const themeSwitchTimerRef = useRef(null)
+  const { theme } = useThemePreference()
   const handleOpenDedicatedAgentsRef = useRef(async () => {})
   const [appVersion, setAppVersion] = useState('')
   const [showExtensionGuide, setShowExtensionGuide] = useState(false)
@@ -74,13 +68,6 @@ export default function App() {
 
   useEffect(() => {
     window.electronAPI?.getVersion?.().then(v => setAppVersion(v || ''))
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      if (themeSwitchTimerRef.current) window.clearTimeout(themeSwitchTimerRef.current)
-      document.documentElement.classList.remove('theme-instant-switch')
-    }
   }, [])
 
   const [sidebarWidth, setSidebarWidth] = useState(() => {
@@ -164,10 +151,16 @@ export default function App() {
     void useScheduledTasksStore.getState().selectTask(scheduledTasks[0].id)
   }, [activeSidebarSection, focusedWorkspaceOpen, activeWorkId, tasksStatus, activeTaskId, scheduledTasks])
 
-  useEffect(() => {
-    document.documentElement.classList.remove('dark', 'light')
-    document.documentElement.classList.add(theme)
-    localStorage.setItem('theme', theme)
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    if (root.classList.contains(theme)) return
+    root.classList.add('theme-instant-switch')
+    applyTheme(theme)
+    const timer = window.setTimeout(() => root.classList.remove('theme-instant-switch'), 90)
+    return () => {
+      window.clearTimeout(timer)
+      root.classList.remove('theme-instant-switch')
+    }
   }, [theme])
 
   const antdThemeConfig = useAntdThemeConfig(theme)
@@ -252,19 +245,6 @@ export default function App() {
       if (retryTimer) window.clearTimeout(retryTimer)
     }
   }, [])
-
-  const toggleTheme = () => {
-    const root = document.documentElement
-    root.classList.add('theme-instant-switch')
-    if (themeSwitchTimerRef.current) {
-      window.clearTimeout(themeSwitchTimerRef.current)
-    }
-    setTheme(t => t === 'dark' ? 'light' : 'dark')
-    themeSwitchTimerRef.current = window.setTimeout(() => {
-      root.classList.remove('theme-instant-switch')
-      themeSwitchTimerRef.current = null
-    }, 90)
-  }
 
   const handleToggleUserFilesPanel = () => {
     setShowSettings(false)
@@ -428,24 +408,6 @@ export default function App() {
             </button>
           </Tooltip>
         )}
-        <Tooltip text={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'} delay={800} placement="top">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className={`workspace-toolbar__button app-theme-toggle app-theme-toggle--${theme}`}
-            aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
-          >
-            <span key={theme} className="app-theme-toggle__icon" aria-hidden="true">
-              {theme === 'dark' ? (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="5" /><line x1="12" y1="1" x2="12" y2="3" /><line x1="12" y1="21" x2="12" y2="23" /><line x1="4.22" y1="4.22" x2="5.64" y2="5.64" /><line x1="18.36" y1="18.36" x2="19.78" y2="19.78" /><line x1="1" y1="12" x2="3" y2="12" /><line x1="21" y1="12" x2="23" y2="12" /><line x1="4.22" y1="19.78" x2="5.64" y2="18.36" /><line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
-                </svg>
-              ) : (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
-              )}
-            </span>
-          </button>
-        </Tooltip>
         {!minimalWorkspaceToolbar && <CapabilitiesToggleButton variant="titlebar" />}
     </WorkspaceToolbar>
   )
@@ -453,7 +415,7 @@ export default function App() {
   return (
     <ConfigProvider locale={zhCN} theme={antdThemeConfig}>
     <div className="app-shell" style={{ display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden' }}>
-      {/* Full-width title bar — draggable, contains app title + theme toggle */}
+      {/* Full-width title bar — draggable, contains app title and window controls */}
       <div className="app-titlebar" style={{
         height: 38,
         minHeight: 38,

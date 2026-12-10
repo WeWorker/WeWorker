@@ -16,6 +16,7 @@ import SkillsTab from './SkillsTab.jsx'
 import LogsTab from './LogsTab.jsx'
 import FastRoutesTab from './FastRoutesTab.jsx'
 import MemoryTab from './MemoryTab.jsx'
+import ThemeSettings from './ThemeSettings.jsx'
 import { useUserFilesStore } from '../../store/user-files.js'
 import { listSelectableStyles, isCustomStyleId, DEFAULT_STYLE_ID as DEFAULT_STYLE } from '../../store/styles.js'
 import AppDropdownSelect from '../common/AppDropdownSelect.jsx'
@@ -114,13 +115,15 @@ function hasInvalidBlacklistEntries(entries) {
 
 
 const SETTINGS_GROUPS = [
-  { label: '常用设置', items: [['model', '模型'], ['config', '应用偏好'], ['memory', '记忆']] },
+  { label: '常用设置', items: [['model', '模型'], ['memory', '记忆']] },
+  { label: '个性化', items: [['theme', '主题'], ['config', '应用偏好']] },
   { label: '高级设置', items: [['channels', '通道'], ['permissions', '权限与安全'], ['browser', '浏览器'], ['credentials', '登录凭证'], ['network', '网络'], ['logs', '运行日志']] },
   { label: '扩展', items: [['model-discovery', '模型识别'], ['webcli-route', 'WebCLI 路由'], ['fast-routes', '快捷路由']] },
   { label: '应用信息', items: [['about', '关于']] },
 ]
 const SETTINGS_DESCRIPTIONS = {
   model: MODEL_SETTINGS_DESCRIPTION,
+  theme: '设置 WeWorker 的界面外观。',
   config: '调整工作目录、回复风格与日常使用偏好。',
   memory: '管理跨对话保留的长期记忆。',
   channels: '配置外部消息通道与连接方式。',
@@ -254,6 +257,7 @@ export default function SettingsPage({ onClose }) {
             {tab === 'webcli-route' && <WebcliRouteTab />}
             {tab === 'model-discovery' && <ModelDiscoveryTab />}
             {tab === 'fast-routes' && <FastRoutesTab />}
+            {tab === 'theme' && <ThemeSettings />}
             {personalizationMounted && <ConfigTab active={tab === 'config'} showStyle showOther={false} />}
             {tab === 'memory' && <div className="settings-stack"><CompactionSettings /><MemoryTab /></div>}
             {tab === 'skills' && <SkillsTab />}
