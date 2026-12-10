@@ -152,15 +152,12 @@ export default function DedicatedAgentsPage({ sidebarWidth, sidebarCollapsed = f
     const drafts = state.agents.filter((agent) => agent.draft)
     const draft = drafts.find((agent) => !isPristineDraft(agent)) || drafts[0]
     if (draft) selectAgent(draft.id)
-    else startCreate()
+    else startCreate({ placeholder: true })
   }, [showDetail, activeDraft, selectAgent, startCreate])
 
-  /** 新建按钮：已有进行中的草稿则回到它（优先有进度的），避免草稿越积越多。 */
   const handleStartCreate = () => {
-    const drafts = useDedicatedAgentsStore.getState().agents.filter((agent) => agent.draft)
-    const draft = drafts.find((agent) => !isPristineDraft(agent)) || drafts[0]
-    if (draft) selectAgent(draft.id)
-    else startCreate()
+    setSearchQuery('')
+    startCreate()
   }
   const normalizedQuery = searchQuery.trim().toLocaleLowerCase()
   // 侧栏列表不展示空白草稿（自动补开的那个），有进度的草稿正常显示。

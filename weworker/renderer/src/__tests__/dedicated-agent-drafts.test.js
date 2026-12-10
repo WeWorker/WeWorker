@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDedicatedAgentsStore } from '../store/dedicated-agents.js'
-import { agentStatusPresentation } from '../utils/dedicated-agents.js'
+import { agentStatusPresentation, listableAgents } from '../utils/dedicated-agents.js'
 
 function fixture(fetchAgentList = async () => []) {
   const values = new Map()
@@ -37,6 +37,20 @@ test('each click creates a separate persistent draft and selection restores its 
   assert.equal(restored.getState().agents[0].wizardStep, 1)
   assert.equal(restored.getState().agents[1].goal, undefined)
   assert.equal(agentStatusPresentation(restored.getState().agents[0]).label, '配置中')
+})
+
+test('explicit blank drafts stay visible after reload, unlike the automatic placeholder', () => {
+  const { store, storage } = fixture()
+  store.getState().startCreate({ placeholder: true })
+  store.getState().startCreate()
+  const first = store.getState().draftAgentId
+  store.getState().startCreate()
+  const second = store.getState().draftAgentId
+  assert.notEqual(first, second)
+  const restored = createDedicatedAgentsStore({ storage })
+  const rows = listableAgents(restored.getState().agents)
+  assert.deepEqual(rows.map(row => row.id), [first, second])
+  assert.ok(rows.every(row => agentStatusPresentation(row).label === '配置中'))
 })
 
 test('late async updates stay with their draft and backend ID replacement preserves stable identity', () => {

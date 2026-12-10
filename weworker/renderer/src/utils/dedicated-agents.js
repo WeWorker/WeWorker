@@ -265,12 +265,11 @@ export function formatRelativeTime(iso, now = Date.now()) {
 }
 
 /**
- * 「空白草稿」：为了让新建页常显，页面会自动开一个创建草稿；只要用户还
- * 没选过创建方式、没填任何内容，它就是空白的。空白草稿不在侧栏列表里
- * 展示，这样删除有进度的草稿后自动补开的那个不会立刻“复活”回来。
+ * 只隐藏页面自动补开的、尚无进度的占位草稿。用户点击新建时，即使
+ * 还没选创建方式，也要能在侧栏找到该 Bot 并切换回来。
  */
 export function isPristineDraft(agent) {
-  if (!agent?.draft) return false
+  if (!agent?.draft || agent.explicitDraft) return false
   if (agent.createMode === 'template' || agent.createMode === 'custom') return false
   if (agent.templateId) return false
   if (Array.isArray(agent.siteIds) && agent.siteIds.length) return false

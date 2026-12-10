@@ -8,7 +8,7 @@ import { useExplorationPageStore } from './exploration-page.js'
 import { useWebsiteExplorationStore, leaveWebsiteExploration } from './website-exploration.js'
 
 const DRAFT_FIELDS = [
-  'id', 'draftKey', 'name', 'description', 'siteIds', 'siteId', 'site_id', 'workDir', 'skill_name', 'examples',
+  'id', 'draftKey', 'explicitDraft', 'name', 'description', 'siteIds', 'siteId', 'site_id', 'workDir', 'skill_name', 'examples',
   'skillMode', 'goal', 'knowledge', 'skillName', 'skillMarkdown', 'existingSkill',
   'examplesText', 'savedSkillName', 'skillScope', 'accessMode', 'channel', 'wizardStep',
   'pairing_code', 'paired',
@@ -45,11 +45,12 @@ export const createDedicatedAgentsStore = ({ storage = defaultStorage(), fetchAg
 
   openPage: () => set({ open: true }),
   closePage: () => set({ open: false }),
-  startCreate: () => set((state) => {
+  startCreate: ({ placeholder = false } = {}) => set((state) => {
     const id = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const draft = {
       id,
       draftKey: id,
+      explicitDraft: !placeholder,
       draft: true,
       name: '新建WeWorker Bot',
       description: '',
