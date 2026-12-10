@@ -1,0 +1,117 @@
+/* Keep the extra navigation group reachable in short desktop windows. */
+.settings-shell--sidebar > .settings-sidebar {
+  overflow-y: auto;
+}
+
+.theme-settings {
+  container-type: inline-size;
+}
+
+.theme-settings__choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 72px));
+  gap: 10px;
+}
+
+.theme-settings__option {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  cursor: pointer;
+  text-align: center;
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+
+/* Preserve native radio navigation; show its selection and focus on the preview. */
+.theme-settings__option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  clip-path: inset(50%);
+}
+
+.theme-settings__preview {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+
+.theme-settings__option:hover .theme-settings__preview {
+  border-color: var(--text-secondary);
+}
+
+.theme-settings__option input:checked + .theme-settings__preview {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.theme-settings__option input:checked ~ span:last-child {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.theme-settings__option:has(input:focus-visible) {
+  outline: 2px dashed var(--text-primary);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+/* These swatches depict the target mode, independent of the current UI theme. */
+.theme-settings__chat {
+  --preview-paper: #fff;
+  --preview-bar: #edf0f3;
+  --preview-reply: #dce0e5;
+  --preview-message: #77a9ea;
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, var(--preview-bar) 16%, var(--preview-paper) 16%);
+}
+
+.theme-settings__chat--dark {
+  --preview-paper: #292b2f;
+  --preview-bar: #383a40;
+  --preview-reply: #53565e;
+  --preview-message: #6388bf;
+}
+
+.theme-settings__chat--split {
+  clip-path: inset(0 0 0 50%);
+}
+
+.theme-settings__chat::before,
+.theme-settings__chat::after {
+  content: '';
+  position: absolute;
+  height: 17%;
+  border-radius: 4px;
+}
+
+.theme-settings__chat::before {
+  top: 33%;
+  right: 10%;
+  width: 38%;
+  background: var(--preview-message);
+}
+
+.theme-settings__chat::after {
+  top: 61%;
+  left: 10%;
+  width: 50%;
+  background: var(--preview-reply);
+}
+
+@container (max-width: 460px) {
+  .theme-settings .theme-settings__row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .theme-settings__choices {
+    grid-template-columns: repeat(auto-fit, minmax(min(58px, 100%), 1fr));
+    max-width: 236px;
+  }
+}
