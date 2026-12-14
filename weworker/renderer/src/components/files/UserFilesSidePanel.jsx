@@ -7,7 +7,7 @@ import Tooltip from '../Tooltip.jsx'
 import { CollapseAllIcon, FilePlusIcon, FolderIcon, FolderPlusIcon, RefreshIcon, RenameIcon, SearchIcon, TrashIcon } from '../icons/PanelIcons.jsx'
 import FileGlyph from './FileTypeIcon.jsx'
 
-const ROW_HEIGHT = 27
+const ROW_HEIGHT = 30
 const CONTEXT_MENU_WIDTH = 250
 const CONTEXT_MENU_MARGIN = 8
 
@@ -254,7 +254,6 @@ function TreeRow({ row, rowRef, expanded, selectedPath, dragTargetPath, external
         boxShadow: rowActive ? 'inset 3px 0 0 var(--accent)' : 'none',
         opacity: isDragging ? 0.48 : 1,
         fontSize: 13,
-        lineHeight: 1,
         userSelect: 'none',
         position: 'relative',
         willChange: 'transform, opacity',
