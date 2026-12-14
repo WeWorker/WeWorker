@@ -21,7 +21,7 @@ function highlightCode(text, language, filename) {
   if (known) return { language: known, tree: highlighter.highlight(known, text) }
   if (text.length > 20_000) return { language: tag }
   const tree = highlighter.highlightAuto(text, { subset: autoLanguages })
-  return tree.data?.relevance >= 3 ? { language: tree.data.language, tree } : {}
+  return tree.data?.relevance >= 3 ? { language: tag || tree.data.language, tree } : { language: tag }
 }
 
 function highlightedLines(source, tree) {
@@ -65,7 +65,7 @@ function Action({ label, icon: Icon, onClick }) {
   )
 }
 
-export default function ChatCodeBlock({ filename, text, language = '', preserveInline = false, children }) {
+export default function ChatCodeBlock({ filename, text, language = '', shell = false, preserveInline = false, children }) {
   const dialog = useRef(null)
   const titleId = useId()
   const [preview, setPreview] = useState(false)
@@ -98,7 +98,7 @@ export default function ChatCodeBlock({ filename, text, language = '', preserveI
   const lines = useMemo(() => highlightedLines(text.replace(/\n$/, ''), highlighting.tree), [text, highlighting.tree])
   const copyIcon = feedback === '已复制' ? Check : Copy
   return (
-    <div className="chat-code-file">
+    <div className="chat-code-file" data-code-kind={shell ? 'shell' : undefined}>
       <div className="chat-code-file__bar">
         <span className="chat-code-file__name" title={filename}>{filename}</span>
         {highlighting.language && <span className="chat-code-preview__language">{highlighting.language}</span>}

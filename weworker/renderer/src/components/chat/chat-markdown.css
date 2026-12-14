@@ -1,0 +1,102 @@
+.markdown.chat-markdown {
+  --md-heading: light-dark(#17283e, #eff4ff);
+  --md-muted: light-dark(#555f70, #b1bbc9);
+  --md-blue: light-dark(#2458a2, #accbff);
+  --md-line: light-dark(#dce2e9, #3c4452);
+  --md-literal-bg: light-dark(#eff1f4, #303641);
+  --md-literal-fg: light-dark(#394454, #d6dfec);
+  --md-path-bg: light-dark(#edf4ff, #273a55);
+  --md-path-line: light-dark(#cfdef3, #456488);
+  --md-file-bg: light-dark(#f3eaf7, #3a2b43);
+  --md-file-fg: light-dark(#633b74, #ebc7fa);
+  --md-shell-bg: light-dark(#e9f5f0, #243d36);
+  --md-shell-fg: light-dark(#1f5948, #a1e0c7);
+  --md-shell-line: light-dark(#c4ded4, #3e6155);
+  --md-code-bg: light-dark(#f7f8fb, #262a33);
+  --md-quote-bg: light-dark(#f3eff9, #31283d);
+  --md-quote-line: light-dark(#9b83bc, #a48ac0);
+  --md-quote-fg: light-dark(#57416d, #dbc9ef);
+  --md-note-bg: light-dark(#eaf2fd, #243550);
+  --md-note-fg: light-dark(#214c84, #bdd8ff);
+  --md-warning-bg: light-dark(#fff4de, #403321);
+  --md-warning-fg: light-dark(#73440e, #f2d39c);
+  --md-table-head: light-dark(#e9eef6, #313c4e);
+  --md-table-stripe: light-dark(#f6f8fb, #272d38);
+}
+
+.markdown.chat-markdown.message-text-selectable :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--md-heading);
+  line-height: 1.4;
+  font-weight: 650;
+  margin: 1em 0 0.45em;
+}
+.markdown.chat-markdown.message-text-selectable h1 { font-size: 1.4em; }
+.markdown.chat-markdown.message-text-selectable h2 { font-size: 1.28em; }
+.markdown.chat-markdown.message-text-selectable h3 { font-size: 1.13em; }
+.markdown.chat-markdown.message-text-selectable :is(h4, h5, h6) { font-size: 1em; }
+.chat-markdown strong { color: var(--md-heading); font-weight: 700; }
+.chat-markdown em { color: var(--md-quote-fg); }
+.chat-markdown del { color: var(--md-muted); text-decoration-thickness: 1px; }
+.markdown.chat-markdown a { color: var(--md-blue); text-decoration: underline; text-underline-offset: 3px; }
+.chat-markdown ol > li::marker { color: var(--md-blue); font-weight: 600; }
+.chat-markdown hr { border: 0; border-top: 1px solid var(--md-line); margin: 1.1em 0; }
+
+.chat-markdown code[data-inline-kind] {
+  background: var(--md-literal-bg);
+  color: var(--md-literal-fg);
+  padding: 0.08em 0.36em;
+  border-radius: 4px;
+  font: 0.94em/1.55 Consolas, 'Cascadia Mono', monospace;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.chat-markdown code[data-inline-kind='path'] { background: var(--md-path-bg); color: var(--md-blue); box-shadow: inset 0 0 0 1px var(--md-path-line); }
+.chat-markdown code[data-inline-kind='file'] { background: var(--md-file-bg); color: var(--md-file-fg); }
+.chat-markdown code[data-inline-kind='command'] { background: var(--md-shell-bg); color: var(--md-shell-fg); }
+
+.markdown.chat-markdown blockquote {
+  background: var(--md-quote-bg);
+  color: var(--md-quote-fg);
+  border-inline-start: 3px solid var(--md-quote-line);
+  border-radius: 0 6px 6px 0;
+  padding: 0.55em 0.85em;
+  margin: 0.8em 0;
+}
+.markdown.chat-markdown blockquote > :first-child { margin-top: 0; }
+.markdown.chat-markdown blockquote > :last-child { margin-bottom: 0; }
+.markdown.chat-markdown blockquote[data-callout='note'] { background: var(--md-note-bg); color: var(--md-note-fg); border-inline-start-color: currentColor; }
+.markdown.chat-markdown blockquote[data-callout='warning'] { background: var(--md-warning-bg); color: var(--md-warning-fg); border-inline-start-color: currentColor; }
+.chat-markdown blockquote :is(strong, em) { color: inherit; }
+.chat-markdown__callout-title { display: block; }
+
+.markdown.chat-markdown th { background: var(--md-table-head); color: var(--md-heading); }
+.chat-markdown tbody tr:nth-child(even) { background: var(--md-table-stripe); }
+.chat-markdown :is(.markdown-table-scroll, pre):focus-visible { outline: 2px solid var(--md-blue); outline-offset: -2px; }
+.chat-markdown .contains-task-list { padding-inline-start: 1em; }
+.chat-markdown .task-list-item { list-style: none; }
+.chat-markdown .task-list-item > input[type='checkbox'] { accent-color: var(--md-shell-fg); margin-inline: 0 0.4em; }
+.chat-markdown .task-list-item:has(> input:checked) { color: light-dark(#1f5948, #a1e0c7); }
+.chat-markdown .task-list-item :is(ul, ol) { color: var(--text-primary); }
+
+.chat-markdown .chat-code-file {
+  --md-block-bg: var(--md-code-bg);
+  --md-block-line: var(--md-line);
+  --md-block-label: var(--md-muted);
+  background: var(--md-block-bg);
+  border-color: var(--md-block-line);
+}
+.chat-markdown .chat-code-file[data-code-kind='shell'] {
+  --md-block-bg: var(--md-shell-bg);
+  --md-block-line: var(--md-shell-line);
+  --md-block-label: var(--md-shell-fg);
+}
+.chat-markdown .chat-code-file > .chat-code-file__bar { color: var(--md-block-label); border-color: var(--md-block-line); }
+.chat-markdown .chat-code-file > .chat-code-file__bar,
+.markdown.chat-markdown .chat-code-file > pre,
+.chat-markdown .chat-shell-command-block { background: var(--md-block-bg); }
+.chat-markdown .chat-shell-command-kind { color: var(--md-shell-fg); }
+.chat-markdown .chat-code-file .hljs-keyword { color: light-dark(#604098, #d2b8ff); }
+.chat-markdown .chat-code-file .hljs-string { color: light-dark(#24624f, #a1e0c7); }
+.chat-markdown .chat-code-file .hljs-comment { color: var(--md-muted); }
