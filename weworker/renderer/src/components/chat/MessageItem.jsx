@@ -14,6 +14,8 @@ import { localFileUrl } from '../../utils/local-file-url.js'
 import { handleChatLinkClick } from '../../utils/chat-links.js'
 import { isTabTableBlock, preChildText, remarkCodeFilenames } from '../../utils/code-block.js'
 import ChatCodeBlock from './ChatCodeBlock.jsx'
+import { isShellLanguage, remarkChatMarkdown } from '../../utils/chat-markdown.js'
+import './chat-markdown.css'
 import { captureMessageSelection, messageCopyContent } from '../../utils/message-copy.js'
 import FileGlyph, { getFileTypeLabel, getFileTypeMeta } from '../files/FileTypeIcon.jsx'
 
@@ -484,8 +486,14 @@ function TabTableCode({ text }) {
 function MarkdownBody({ text, onShellCommand }) {
   if (!text) return null
   return (
-    <div className="markdown message-text-selectable" style={{ color: 'inherit' }}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCodeFilenames]} components={{
+    <div className="markdown chat-markdown message-text-selectable" style={{ color: 'inherit' }}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCodeFilenames, remarkChatMarkdown]} components={{
+        blockquote: ({ node, children, 'data-callout': callout, ...props }) => (
+          <blockquote data-callout={callout} {...props}>
+            {callout && <strong className="chat-markdown__callout-title">{callout === 'warning' ? '注意' : '提示'}</strong>}
+            {children}
+          </blockquote>
+        ),
         a: ({ href, title, children }) => (
           <a
             href={href}
@@ -508,9 +516,11 @@ function MarkdownBody({ text, onShellCommand }) {
           const filename = properties?.['data-code-filename'] ?? 'code'
           const language = properties?.className?.find(value => value.startsWith('language-'))?.slice(9)
           const tabTable = isTabTableBlock(codeText)
+          const hasBangCommands = extractBangCommands(codeText).length > 0
           return (
             <ChatCodeBlock filename={filename} text={codeText} language={language}
-              preserveInline={tabTable || extractBangCommands(codeText).length > 0}>
+              shell={!tabTable && (isShellLanguage(language) || hasBangCommands)}
+              preserveInline={tabTable || hasBangCommands}>
               <pre className={tabTable ? 'markdown-tab-table' : undefined}>
                 {tabTable ? <TabTableCode text={codeText} /> : children}
               </pre>

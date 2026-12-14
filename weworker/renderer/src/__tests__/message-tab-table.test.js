@@ -50,6 +50,21 @@ test('tab-separated table block scrolls horizontally with copy-safe column separ
   assert.equal(pre.textContent.replace(/\n$/, ''), TABLE, '选中整行复制的仍是原始 Tab 分隔文本')
 })
 
+test('chat messages expose semantic styles without adding execution controls', async t => {
+  const pre = await mountMessage(t, [
+    '## 核对结果', '', '`draft.txt` 和 `files`', '',
+    '> [!NOTE]', '> **当前工作区**', '',
+    '```powershell', 'Get-ChildItem -File', '```',
+  ].join('\n'))
+  const markdown = document.querySelector('.chat-markdown')
+  assert.equal(markdown.querySelector('h2').textContent, '核对结果')
+  assert.deepEqual([...markdown.querySelectorAll('code[data-inline-kind]')].map(code => code.dataset.inlineKind), ['file', 'literal'])
+  assert.equal(markdown.querySelector('blockquote[data-callout="note"] .chat-markdown__callout-title').textContent, '提示')
+  assert.equal(pre.closest('.chat-code-file').dataset.codeKind, 'shell')
+  assert.equal(pre.closest('.chat-code-file').querySelector('.chat-code-preview__language').textContent, 'powershell')
+  assert.equal(markdown.querySelector('.chat-shell-command-action--primary'), null)
+})
+
 test('plain code blocks keep the default rendering', async t => {
   const pre = await mountMessage(t, '```js\nconst a = 1\nconsole.log(a)\n```')
   assert.ok(pre)
