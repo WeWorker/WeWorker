@@ -16,6 +16,23 @@ const DEFAULT_PASTE_TEXT_ATTACHMENT_THRESHOLD = 20000
 const defaultContextLimit = providerId => BUILD_PROVIDERS.find(provider => provider.id === providerId)?.builtin
   ? DEFAULT_BUILTIN_CONTEXT_LIMIT : DEFAULT_CONTEXT_LIMIT
 
+let channelWrite = Promise.resolve()
+function queueChannelWrite(write) {
+  const result = channelWrite.then(write)
+  channelWrite = result.catch(() => {})
+  return result
+}
+
+function mergeChannelSnapshot(current, data, legacyTypes = []) {
+  const types = data.configurations && data.active_ids ? ['qq', 'feishu', 'wecom', 'weixin'] : legacyTypes
+  return {
+    ...current,
+    ...Object.fromEntries(types.filter(type => data[type]).map(type => [type, data[type]])),
+    ...(data.configurations ? { configurations: data.configurations } : {}),
+    ...(data.active_ids ? { active_ids: data.active_ids } : {}),
+  }
+}
+
 function settingsPatch(data, fallback = {}) {
   const hasPreviewApi = Object.prototype.hasOwnProperty.call(data, 'resource_preview_extensions')
   const defaultResourcePreviewExtensions = data.default_resource_preview_extensions?.length
@@ -471,26 +488,22 @@ export const useSettingsStore = create((set, get) => ({
     })
   },
 
-  channelProfileAction: async (channel, action, id, input = {}) => {
+  channelProfileAction: (channel, action, id, input = {}) => queueChannelWrite(async () => {
     const res = await backendFetch(`${API}/settings/channels/configuration`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channel, action, id, ...input }),
     })
     const data = await res.json()
     if (!res.ok) throw new Error(data.detail || '机器人操作失败')
-    set(state => ({ channels: { ...state.channels, [channel]: data[channel],
-      configurations: { ...Object.fromEntries(Object.entries(state.channels.configurations || {}).filter(([, entry]) => entry.type !== channel)),
-        ...Object.fromEntries(Object.entries(data.configurations || {}).filter(([, entry]) => entry.type === channel)) },
-      active_ids: { ...state.channels.active_ids, [channel]: data.active_ids?.[channel] },
-    } }))
+    set(state => ({ channels: mergeChannelSnapshot(state.channels, data) }))
     if (action === 'delete') set(state => ({
       channelProfileQrPending: Object.fromEntries(Object.entries(state.channelProfileQrPending).filter(([key]) => key !== id)),
       channelProfileQrSaving: Object.fromEntries(Object.entries(state.channelProfileQrSaving).filter(([key]) => key !== id)),
     }))
     return data.selected_id
-  },
+  }),
 
-  saveChannels: async (updates) => {
+  saveChannels: (updates) => queueChannelWrite(async () => {
     const res = await backendFetch(`${API}/settings/channels`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -498,9 +511,8 @@ export const useSettingsStore = create((set, get) => ({
     })
     const data = await res.json()
     if (!res.ok) throw new Error(data.detail || '保存失败')
-    // Concurrent QR imports must not replace another channel with an older snapshot.
-    set(state => ({ channels: { ...state.channels, ...Object.fromEntries(Object.keys(updates).filter(key => data[key]).map(key => [key, data[key]])) } }))
-  },
+    set(state => ({ channels: mergeChannelSnapshot(state.channels, data, Object.keys(updates)) }))
+  }),
 
   /**
    * 保存风格设置（当前风格 + 已启用列表 + 自定义风格）。

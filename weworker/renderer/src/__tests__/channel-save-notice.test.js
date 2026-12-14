@@ -34,7 +34,7 @@ test('channel saves show pending, success and failure in the global floating not
     await act(async () => saveButton().click())
     assert.match(document.querySelector('.app-notice--loading').textContent, /正在保存通道配置/)
     await act(async () => finish())
-    assert.match(document.querySelector('.app-notice--success').textContent, /已保存。请发送下方绑定指令/)
+    assert.match(document.querySelector('.app-notice--success').textContent, /已保存。返回机器人列表可启用此机器人/)
     assert.equal(document.querySelector('.channel-settings-feedback'), null)
     await act(async () => saveButton().click())
     await act(async () => fail(new Error('Fixture save failure')))

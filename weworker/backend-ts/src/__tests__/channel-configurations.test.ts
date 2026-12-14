@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Settings } from '../config.js'
-import { changeChannelConfiguration, createChannelMutationQueue, emptyChannel, migrateChannelConfigurations, publicChannelSettings, type ChannelType } from '../channels/channel-configurations.js'
+import { changeChannelConfiguration, createChannelMutationQueue, emptyChannel, enforceChannelExclusivity, migrateChannelConfigurations, publicChannelSettings, type ChannelType } from '../channels/channel-configurations.js'
 import { applySecrets, clearSecretsOnDisk, extractSecrets } from '../settings-secrets.js'
 
 function initial(): Settings {
@@ -53,6 +53,58 @@ for (const type of ['qq', 'feishu', 'wecom', 'weixin'] as ChannelType[]) {
     expect(state.active_channel_configurations![type]).toBeUndefined()
   })
 }
+
+it('repairs mixed legacy defaults without losing inactive credentials or resurrecting disabled profiles', () => {
+  let state = initial()
+  state.channels.qq = { ...state.channels.qq, enabled: true, app_id: 'fixture-qq' }
+  state.channels.feishu = { ...state.channels.feishu, enabled: true, app_id: 'fixture-feishu', app_secret: 'fixture-feishu-secret' }
+  state = migrateChannelConfigurations(state)
+  const inactiveId = state.active_channel_configurations!.qq!
+  const repaired = enforceChannelExclusivity(state)
+  expect(repaired.channels.qq).toEqual(emptyChannel('qq'))
+  expect(repaired.channels.feishu).toMatchObject({ enabled: true, app_id: 'fixture-feishu', app_secret: 'fixture-feishu-secret' })
+  expect(repaired.active_channel_configurations).toEqual({ feishu: state.active_channel_configurations!.feishu })
+  expect(repaired.channel_configurations![inactiveId].config).toMatchObject({ enabled: false, app_id: 'fixture-qq', app_secret: '' })
+})
+
+it('enabling one channel type disables every other type while preserving their credentials', () => {
+  let state = initial()
+  const qq = changeChannelConfiguration(state, 'qq', 'add')
+  state = { ...state, ...qq.updates }
+  state = { ...state, ...changeChannelConfiguration(state, 'qq', 'save', qq.id, { ...credentials('qq'), enabled: true }).updates }
+  const wecom = changeChannelConfiguration(state, 'wecom', 'add')
+  state = { ...state, ...wecom.updates }
+  state = { ...state, ...changeChannelConfiguration(state, 'wecom', 'save', wecom.id, { ...credentials('wecom'), enabled: true }).updates }
+
+  expect(state.active_channel_configurations).toEqual({ wecom: wecom.id })
+  expect(state.channel_configurations![qq.id].config).toMatchObject({ enabled: false, app_id: 'fixture-app', app_secret: 'fixture-secret' })
+  expect(state.channel_configurations![wecom.id].config.enabled).toBe(true)
+  expect(state.channels.qq).toEqual(emptyChannel('qq'))
+  expect(state.channels.wecom.enabled).toBe(true)
+
+  state = { ...state, ...changeChannelConfiguration(state, 'wecom', 'deactivate', wecom.id).updates }
+  expect(state.active_channel_configurations).toEqual({})
+  expect(state.channel_configurations![wecom.id].config).toMatchObject({ enabled: false, bot_id: 'fixture-bot', secret: 'fixture-secret' })
+  expect(state.channels.wecom).toEqual(emptyChannel('wecom'))
+})
+
+it('makes channel types mutually exclusive and preserves saved credentials when switched', () => {
+  let state = initial()
+  const qq = changeChannelConfiguration(state, 'qq', 'add')
+  state = { ...state, ...qq.updates }
+  state = { ...state, ...changeChannelConfiguration(state, 'qq', 'save', qq.id, { ...credentials('qq'), enabled: true }).updates }
+  const wecom = changeChannelConfiguration(state, 'wecom', 'add')
+  state = { ...state, ...wecom.updates }
+  state = { ...state, ...changeChannelConfiguration(state, 'wecom', 'save', wecom.id, { ...credentials('wecom'), enabled: true }).updates }
+  expect(state.active_channel_configurations).toEqual({ wecom: wecom.id })
+  expect(state.channel_configurations![qq.id].config).toMatchObject({ enabled: false, app_id: 'fixture-app', app_secret: 'fixture-secret' })
+  expect(state.channels.qq.enabled).toBe(false)
+  expect(state.channels.qq.app_id).toBe('')
+  expect(state.channel_configurations![wecom.id].config.enabled).toBe(true)
+  state = { ...state, ...changeChannelConfiguration(state, 'wecom', 'deactivate', wecom.id).updates }
+  expect(state.active_channel_configurations).toEqual({})
+  expect(state.channel_configurations![wecom.id].config).toMatchObject({ enabled: false, bot_id: 'fixture-bot', secret: 'fixture-secret' })
+})
 
 it('rejects stale QR targets and cross-type edits, and defaults ownerless grants to QA', () => {
   let state = initial()

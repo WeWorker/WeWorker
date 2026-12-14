@@ -20,8 +20,9 @@ it('defaults to QA, normalizes ownerless legacy defaults and preserves explicit 
   channels.feishu.owner_permission_level = 'no_bash'
   config.updateSettings({ channels })
   config.resetSettingsStateForTests()
-  const reloaded = config.getSettings().channels
-  expect(reloaded.wecom.owner_permission_level).toBe('qa_only')
-  expect(reloaded.qq.owner_permission_level).toBe('full')
-  expect(reloaded.feishu.owner_permission_level).toBe('no_bash')
+  const reloaded = config.getSettings()
+  expect(reloaded.channels.wecom.owner_permission_level).toBe('qa_only')
+  expect(reloaded.active_channel_configurations).toEqual({})
+  expect(reloaded.channel_configurations?.['legacy-qq'].config.owner_permission_level).toBe('full')
+  expect(reloaded.channel_configurations?.['legacy-feishu'].config.owner_permission_level).toBe('no_bash')
 })

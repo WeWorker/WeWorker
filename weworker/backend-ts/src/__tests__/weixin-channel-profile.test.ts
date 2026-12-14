@@ -91,6 +91,18 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('drops a poll response that arrives after the channel is stopped', async () => {
+  let deliver!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { deliver = resolve })))
+  const channel = new WeixinChannel({ token: 'placeholder-token' })
+  await channel.start()
+  await channel.stop()
+  deliver(Response.json({ ret: 0, msgs: [inbound('late message')] }))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(mocks.saveChannelNotifyTarget).not.toHaveBeenCalled()
+  expect(mocks.runChannelChat).not.toHaveBeenCalled()
+})
+
 describe('WeChat channel with a dedicated agent profile', () => {
   it('keeps new and reset conversations in the dedicated project', async () => {
     captureFetch()
