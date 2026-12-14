@@ -57,10 +57,12 @@ test('simultaneous channel imports do not overwrite each other with stale snapsh
   const feishu = useSettingsStore.getState().saveAppBotQr('feishu', credentials)
   await assert.rejects(useSettingsStore.getState().saveAppBotQr('qq', credentials), /正在保存/)
   await new Promise(resolve => setImmediate(resolve))
-  releases.feishu(Response.json({ qq: { app_id: 'fixture-old' }, feishu: { app_id: 'fixture-feishu' } }))
-  await feishu
+  assert.equal(releases.feishu, undefined)
   releases.qq(Response.json({ qq: { app_id: 'fixture-qq' }, feishu: { app_id: 'fixture-old' } }))
   await qq
+  await new Promise(resolve => setImmediate(resolve))
+  releases.feishu(Response.json({ qq: { app_id: 'fixture-old' }, feishu: { app_id: 'fixture-feishu' } }))
+  await feishu
   assert.equal(useSettingsStore.getState().channels.qq.app_id, 'fixture-qq')
   assert.equal(useSettingsStore.getState().channels.feishu.app_id, 'fixture-feishu')
 })

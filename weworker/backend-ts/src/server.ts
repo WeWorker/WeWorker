@@ -5,6 +5,8 @@ import { createSkillManagementRouter, sanitizeSkillDirectoryName } from './skill
 import { officialSkillBuildTime } from './skill-build-time.js'
 import { randomUUID as channelQrId, createHash } from 'node:crypto'
 import { changeChannelConfiguration, createChannelMutationQueue, getChannelConfiguration, isChannelType, publicChannelSettings, type ChannelType } from './channels/channel-configurations.js'
+import { DEFAULT_CHANNEL_TYPES } from './channels/channel-types.js'
+import { hasDefaultChannelCredentials, syncDefaultChannels } from './channels/sync-default-channels.js'
 import express from 'express'
 import { chatTurns as sharedChatTurns } from './chat-turn-lifecycle.js'
 import { listScheduledTaskRuns } from './scheduled-task-progress.js'
@@ -1266,41 +1268,49 @@ function assertWeixinTokenNotUsedByAgent(token: string | undefined): void {
   if (agent) throw new Error(`该微信机器人已被WeWorker Bot「${agent.name}」使用，一个机器人只能连接一个 Agent`)
 }
 
-async function syncChannelSettings(previous: Settings, updated: Settings) {
-  await syncAppBotChannel('qq', channelManager, previous.channels.qq, updated.channels.qq,
-    config => new QQChannel(config), () => channelLog.error('QQ channel start failed'))
-  await syncAppBotChannel('feishu', channelManager, previous.channels.feishu, updated.channels.feishu,
-    config => new FeishuChannel(config), () => channelLog.error('Feishu channel start failed'))
-  await syncWecomChannel(channelManager, previous.channels.wecom, updated.channels.wecom,
-    config => new WecomChannel(config), () => channelLog.error('WeCom channel start failed'))
-  await syncWeixinChannel(channelManager, previous.channels.weixin, updated.channels.weixin,
-    config => new WeixinChannel(config), () => channelLog.error('Weixin channel start failed'))
+function syncChannelSettings(previous: Settings, updated: Settings) {
+  return syncDefaultChannels(updated.channels, channelManager, {
+    qq: () => syncAppBotChannel('qq', channelManager, previous.channels.qq, updated.channels.qq,
+      config => new QQChannel(config), () => channelLog.error('QQ channel start failed')),
+    feishu: () => syncAppBotChannel('feishu', channelManager, previous.channels.feishu, updated.channels.feishu,
+      config => new FeishuChannel(config), () => channelLog.error('Feishu channel start failed')),
+    wecom: () => syncWecomChannel(channelManager, previous.channels.wecom, updated.channels.wecom,
+      config => new WecomChannel(config), () => channelLog.error('WeCom channel start failed')),
+    weixin: () => syncWeixinChannel(channelManager, previous.channels.weixin, updated.channels.weixin,
+      config => new WeixinChannel({ ...config, base_url: assertAllowedWeixinBaseUrl(config.base_url, ALLOWED_WEIXIN_BASE_URLS) }),
+      () => channelLog.error('Weixin channel start failed')),
+  })
 }
 
-async function mutateChannelProfile(type: ChannelType, action: string, id: unknown, input: Record<string, unknown> = {}) {
-  return queueChannelMutation('settings', async () => {
-    const previous = getSettings()
-    if (type === 'weixin' && action === 'save' && input.base_url !== undefined) {
-      if (typeof input.base_url !== 'string') throw new Error('微信服务地址格式无效')
-      input = { ...input, base_url: assertAllowedWeixinBaseUrl(input.base_url, ALLOWED_WEIXIN_BASE_URLS) }
+// Call only within the shared default-channel mutation queue.
+async function applyChannelProfile(previous: Settings, type: ChannelType, action: string, id: unknown, input: Record<string, unknown>) {
+  if (type === 'weixin' && action === 'save' && input.base_url !== undefined) {
+    if (typeof input.base_url !== 'string') throw new Error('微信服务地址格式无效')
+    input = { ...input, base_url: assertAllowedWeixinBaseUrl(input.base_url, ALLOWED_WEIXIN_BASE_URLS) }
+  }
+  const change = changeChannelConfiguration(previous, type, action, id, input)
+  if (action === 'save' || action === 'activate' || action === 'qr-import') {
+    const entry = change.updates.channel_configurations[change.id]
+    if (type === 'wecom') assertWecomBotNotUsedByAgent((entry.config as Settings['channels']['wecom']).bot_id)
+    if (type === 'weixin') {
+      const config = entry.config as Settings['channels']['weixin']
+      assertWeixinTokenNotUsedByAgent(config.token)
+      if (config.enabled) assertAllowedWeixinBaseUrl(config.base_url, ALLOWED_WEIXIN_BASE_URLS)
     }
-    const change = changeChannelConfiguration(previous, type, action, id, input)
-    if (action === 'save' || action === 'activate' || action === 'qr-import') {
-      const entry = change.updates.channel_configurations[change.id]
-      if (type === 'wecom') assertWecomBotNotUsedByAgent(entry ? (entry.config as { bot_id?: string }).bot_id : '')
-      if (type === 'weixin') assertWeixinTokenNotUsedByAgent(entry ? (entry.config as { token?: string }).token : '')
-    }
-    const updated = updateSettings(change.updates)
-    await syncChannelSettings(previous, updated)
-    return { ...publicChannelSettings(getSettings()), selected_id: change.id }
-  })
+  }
+  const updated = updateSettings(change.updates)
+  await syncChannelSettings(previous, updated)
+  return { ...publicChannelSettings(getSettings()), selected_id: change.id }
 }
 
 app.post('/settings/channels/configuration', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const { channel, action, id, config = {}, name } = req.body || {}
   if (!isChannelType(channel) || !config || typeof config !== 'object' || Array.isArray(config)) return res.status(400).json({ detail: '机器人配置格式无效' })
-  try { res.json(await mutateChannelProfile(channel, action, id, action === 'rename' ? { name } : config)) }
+  try {
+    const result = await queueChannelMutation('settings', () => applyChannelProfile(getSettings(), channel, action, id, action === 'rename' ? { name } : config))
+    res.json(result)
+  }
   catch (error) { res.status(400).json({ detail: error instanceof Error ? error.message : '机器人操作失败' }) }
 })
 
@@ -1332,94 +1342,68 @@ app.post('/settings/channels/probe', async (req, res) => {
 })
 
 app.post('/settings/channels', async (req, res) => {
-  try { await queueChannelMutation('settings', async () => {
-  const { qq, weixin, wecom, feishu } = req.body as {
-    qq?: { enabled?: boolean; app_id?: string; app_secret?: string; owner_user_id?: string; owner_permission_level?: string }
-    weixin?: { enabled?: boolean; token?: string; base_url?: string; owner_user_id?: string; owner_permission_level?: string }
-    wecom?: { enabled?: boolean; bot_id?: string; secret?: string; owner_user_id?: string; owner_permission_level?: string }
-    feishu?: { enabled?: boolean; app_id?: string; app_secret?: string; owner_user_id?: string; owner_permission_level?: string }
-  }
-  const s = getSettings()
-  const nextOwnerIds = {
-    qq: qq?.owner_user_id ?? s.channels.qq.owner_user_id,
-    weixin: weixin?.owner_user_id ?? s.channels.weixin.owner_user_id,
-    wecom: wecom?.owner_user_id ?? s.channels.wecom.owner_user_id,
-    feishu: feishu?.owner_user_id ?? s.channels.feishu.owner_user_id,
-  }
-  for (const channel of ['qq', 'weixin', 'wecom', 'feishu'] as const) {
-    const error = validateOwnerUserId(channel, nextOwnerIds[channel])
-    if (error) return res.status(400).json({ detail: error })
-  }
+  res.setHeader('Cache-Control', 'no-store')
   try {
-    assertWecomBotNotUsedByAgent(String(wecom?.bot_id ?? s.channels.wecom.bot_id ?? '').trim())
-  } catch (e) {
-    return res.status(409).json({ detail: e instanceof Error ? e.message : String(e) })
-  }
-  let nextWeixinBaseUrl: string
-  let nextWeixinToken: string
-  try {
-    nextWeixinToken = resolveWeixinToken(weixin?.token, s.channels.weixin.token)
-    nextWeixinBaseUrl = assertAllowedWeixinBaseUrl(weixin?.base_url ?? s.channels.weixin.base_url, ALLOWED_WEIXIN_BASE_URLS)
-  } catch (e) {
-    res.status(400).json({ detail: e instanceof Error ? e.message : String(e) })
-    return
-  }
-  try {
-    assertWeixinTokenNotUsedByAgent(nextWeixinToken)
-  } catch (e) {
-    return res.status(409).json({ detail: e instanceof Error ? e.message : String(e) })
-  }
+    await queueChannelMutation('settings', async () => {
+      const patches = (req.body ?? {}) as Partial<Settings['channels']>
+      const previous = getSettings()
+      const next = { ...previous.channels }
+      for (const type of DEFAULT_CHANNEL_TYPES) {
+        const patch = patches[type]
+        if (!patch) continue
+        if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
+          return res.status(400).json({ detail: '启用状态无效' })
+        }
+        const owner = patch.owner_user_id ?? next[type].owner_user_id
+        const error = validateOwnerUserId(type, owner)
+        if (error) return res.status(400).json({ detail: error })
+        const common = {
+          enabled: patch.enabled ?? next[type].enabled,
+          owner_user_id: owner,
+          owner_permission_level: normalizeOwnerPermissionLevel(patch.owner_permission_level ?? next[type].owner_permission_level),
+        }
+        if (type === 'weixin') {
+          const weixin = patches.weixin!
+          try {
+            next.weixin = { ...common,
+              token: resolveWeixinToken(weixin.token, next.weixin.token),
+              base_url: assertAllowedWeixinBaseUrl(weixin.base_url ?? next.weixin.base_url, ALLOWED_WEIXIN_BASE_URLS),
+            }
+          } catch (e) {
+            return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) })
+          }
+        } else if (type === 'wecom') {
+          const wecom = patches.wecom!
+          next.wecom = { ...next.wecom, ...common,
+            bot_id: wecom.bot_id ?? next.wecom.bot_id,
+            secret: wecom.secret ?? next.wecom.secret,
+          }
+        } else {
+          const appBot = patches[type]!
+          next[type] = { ...common,
+            app_id: appBot.app_id ?? next[type].app_id,
+            app_secret: appBot.app_secret ?? next[type].app_secret,
+          }
+        }
+        if (patch.enabled === true && !hasDefaultChannelCredentials(next, type)) {
+          return res.status(400).json({ detail: '请先填写并保存完整的机器人凭证' })
+        }
+      }
+      try {
+        if (patches.wecom) assertWecomBotNotUsedByAgent(String(next.wecom.bot_id ?? '').trim())
+        if (patches.weixin) assertWeixinTokenNotUsedByAgent(next.weixin.token)
+      } catch (e) {
+        return res.status(409).json({ detail: e instanceof Error ? e.message : String(e) })
+      }
 
-  const updated = updateSettings({
-    channels: {
-      qq: {
-        enabled: qq?.enabled ?? s.channels.qq.enabled,
-        app_id: qq?.app_id ?? s.channels.qq.app_id,
-        app_secret: qq?.app_secret ?? s.channels.qq.app_secret,
-        owner_user_id: nextOwnerIds.qq,
-        owner_permission_level: normalizeOwnerPermissionLevel(qq?.owner_permission_level ?? s.channels.qq.owner_permission_level),
-      },
-      weixin: {
-        enabled: weixin?.enabled ?? s.channels.weixin.enabled,
-        token: nextWeixinToken,
-        base_url: nextWeixinBaseUrl,
-        owner_user_id: nextOwnerIds.weixin,
-        owner_permission_level: normalizeOwnerPermissionLevel(weixin?.owner_permission_level ?? s.channels.weixin.owner_permission_level),
-      },
-      wecom: {
-        enabled: wecom?.enabled ?? s.channels.wecom.enabled,
-        bot_id: wecom?.bot_id ?? s.channels.wecom.bot_id,
-        secret: wecom?.secret ?? s.channels.wecom.secret,
-        owner_user_id: nextOwnerIds.wecom,
-        owner_permission_level: normalizeOwnerPermissionLevel(wecom?.owner_permission_level ?? s.channels.wecom.owner_permission_level),
-      },
-      feishu: {
-        enabled: feishu?.enabled ?? s.channels.feishu.enabled,
-        app_id: feishu?.app_id ?? s.channels.feishu.app_id,
-        app_secret: feishu?.app_secret ?? s.channels.feishu.app_secret,
-        owner_user_id: nextOwnerIds.feishu,
-        owner_permission_level: normalizeOwnerPermissionLevel(feishu?.owner_permission_level ?? s.channels.feishu.owner_permission_level),
-      },
-    },
-  })
-
-  // Dynamic channel start/stop based on new settings
-  if (qq) await syncAppBotChannel('qq', channelManager, s.channels.qq, updated.channels.qq,
-    config => new QQChannel(config), () => channelLog.error('QQ channel start failed'))
-
-  // WeChat
-  await syncWeixinChannel(channelManager, s.channels.weixin, updated.channels.weixin,
-    config => new WeixinChannel(config), () => channelLog.error('Weixin channel start failed'))
-
-  // WeCom (浼佷笟寰俊)
-  await syncWecomChannel(channelManager, s.channels.wecom, updated.channels.wecom,
-    config => new WecomChannel(config), () => channelLog.error('WeCom channel start failed'))
-
-  if (feishu) await syncAppBotChannel('feishu', channelManager, s.channels.feishu, updated.channels.feishu,
-    config => new FeishuChannel(config), () => channelLog.error('Feishu channel start failed'))
-
-  res.json(publicChannelSettings(updated))
-  }) } catch { res.status(500).json({ detail: '保存机器人配置失败，请重试' }) }
+      // Legacy batch callers may explicitly enable multiple types. Resolve ties
+      // in card order, but always prefer an explicit selection over the old one.
+      const preferredChannel = DEFAULT_CHANNEL_TYPES.find(type => patches[type]?.enabled === true)
+      const updated = updateSettings({ channels: next }, { preferredChannel })
+      await syncChannelSettings(previous, updated)
+      res.json(publicChannelSettings(updated))
+    })
+  } catch { res.status(500).json({ detail: '保存机器人配置失败，请重试' }) }
 })
 
 // 鈹€鈹€ WeChat QR Login 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -1462,16 +1446,17 @@ app.post('/settings/wecom/qr-cancel', (req, res) => {
   res.json({ ok: true })
 })
 
-let _weixinQrState: { qrcode: string; qrcodeUrl: string; startedAt: number; profileId?: string; sessionId: string; completing?: boolean } | null = null
+let _weixinQrState: { qrcode: string; qrcodeUrl: string; startedAt: number; profileId?: string; legacyActiveId?: string; sessionId: string; completing?: boolean } | null = null
 
 app.post('/settings/weixin/qr-start', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
   try {
     const s = getSettings()
     const profileId = req.body?.profile_id
     const saved = profileId === undefined ? s.channels.weixin : getChannelConfiguration(s, 'weixin', profileId).config as typeof s.channels.weixin
     const baseUrl = assertAllowedWeixinBaseUrl(saved.base_url, ALLOWED_WEIXIN_BASE_URLS)
     const qr = await fetchQRCode(baseUrl)
-    _weixinQrState = { qrcode: qr.qrcode, qrcodeUrl: qr.qrcode_img_content, startedAt: Date.now(), profileId, sessionId: channelQrId() }
+    _weixinQrState = { qrcode: qr.qrcode, qrcodeUrl: qr.qrcode_img_content, startedAt: Date.now(), profileId, legacyActiveId: s.active_channel_configurations?.weixin, sessionId: channelQrId() }
     res.json({ ok: true, qrcode_url: qr.qrcode_img_content, session_id: _weixinQrState.sessionId })
   } catch (e) {
     res.status(500).json({ detail: e instanceof Error ? e.message : String(e) })
@@ -1479,6 +1464,7 @@ app.post('/settings/weixin/qr-start', async (req, res) => {
 })
 
 app.post('/settings/weixin/qr-poll', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
   if (!_weixinQrState) {
     res.status(400).json({ detail: '请先发起扫码登录' })
     return
@@ -1502,19 +1488,31 @@ app.post('/settings/weixin/qr-poll', async (req, res) => {
     if (status.status === 'confirmed' && status.bot_token) {
       if (run.completing) return res.json({ status: 'waiting', message: '正在保存配置…' })
       run.completing = true
-      const config = {
-        enabled: true, token: status.bot_token,
-        base_url: assertAllowedWeixinBaseUrl(status.baseurl || saved.base_url, ALLOWED_WEIXIN_BASE_URLS),
-        owner_user_id: saved.token === status.bot_token ? saved.owner_user_id : '',
-        owner_permission_level: saved.token === status.bot_token ? normalizeOwnerPermissionLevel(saved.owner_permission_level) : 'qa_only',
-      }
-      if (run.profileId) await mutateChannelProfile('weixin', 'save', run.profileId, config)
-      else await queueChannelMutation('settings', async () => {
-        assertWeixinTokenNotUsedByAgent(config.token)
+      const token = resolveWeixinToken(status.bot_token, '')
+      if (!token) throw new Error('微信 Token 格式无效')
+      const result = await queueChannelMutation('settings', async () => {
+        if (_weixinQrState !== run) return false
         const previous = getSettings()
-        const updated = updateSettings({ channels: { ...previous.channels, weixin: { ...previous.channels.weixin, ...config, owner_permission_level: normalizeOwnerPermissionLevel(config.owner_permission_level) } } })
-        await syncChannelSettings(previous, updated)
+        if (!run.profileId && previous.active_channel_configurations?.weixin !== run.legacyActiveId) {
+          _weixinQrState = null
+          return false
+        }
+        const current = run.profileId ? getChannelConfiguration(previous, 'weixin', run.profileId).config as Settings['channels']['weixin'] : previous.channels.weixin
+        const config = {
+          enabled: true, token,
+          base_url: assertAllowedWeixinBaseUrl(status.baseurl || baseUrl, ALLOWED_WEIXIN_BASE_URLS),
+          owner_user_id: current.token === token ? current.owner_user_id : '',
+          owner_permission_level: current.token === token ? normalizeOwnerPermissionLevel(current.owner_permission_level) : 'qa_only' as const,
+        }
+        if (run.profileId) await applyChannelProfile(previous, 'weixin', 'save', run.profileId, config)
+        else {
+          assertWeixinTokenNotUsedByAgent(token)
+          const updated = updateSettings({ channels: { ...previous.channels, weixin: config } }, { preferredChannel: 'weixin' })
+          await syncChannelSettings(previous, updated)
+        }
+        return true
       })
+      if (!result) return res.status(409).json({ detail: '二维码已更新，请重新扫码' })
       if (_weixinQrState === run) _weixinQrState = null
 
       res.json({ status: 'confirmed', message: '微信连接成功' })
@@ -4660,46 +4658,12 @@ runWebcli(['install', '--skills', '--target', SKILLS_DIR], (err) => {
 })
 
 async function startConfiguredChannels(): Promise<void> {
-  const s0 = getSettings()
-
-  if (s0.channels.qq.enabled && s0.channels.qq.app_id && s0.channels.qq.app_secret) {
-    const qqChannel = new QQChannel(
-      { app_id: s0.channels.qq.app_id, app_secret: s0.channels.qq.app_secret },
-    )
-    channelManager.register('qq', qqChannel)
-    channelManager.startAll().catch(e => channelLog.error('start error:', e))
+  const settings = getSettings()
+  try {
+    await syncChannelSettings(settings, settings)
+  } catch {
+    channelLog.error('Default channel startup failed')
   }
-
-  if (s0.channels.weixin.enabled && s0.channels.weixin.token) {
-    try {
-      const wxChannel = new WeixinChannel(
-        { token: s0.channels.weixin.token, base_url: assertAllowedWeixinBaseUrl(s0.channels.weixin.base_url, ALLOWED_WEIXIN_BASE_URLS) },
-      )
-      channelManager.register('weixin', wxChannel)
-      wxChannel.start().catch(e => channelLog.error('start error:', e))
-    } catch (e) {
-      channelLog.error('weixin channel blocked:', e instanceof Error ? e.message : String(e))
-    }
-  }
-
-  if (s0.channels.wecom.enabled && s0.channels.wecom.bot_id && s0.channels.wecom.secret) {
-    const wecomChannel = new WecomChannel(
-      { enabled: true, bot_id: s0.channels.wecom.bot_id, secret: s0.channels.wecom.secret },
-    )
-    channelManager.register('wecom', wecomChannel)
-    wecomChannel.start().catch(e => channelLog.error('start error:', e))
-  }
-
-  if (s0.channels.feishu.enabled && s0.channels.feishu.app_id && s0.channels.feishu.app_secret) {
-    const feishuChannel = new FeishuChannel({
-      enabled: true,
-      app_id: s0.channels.feishu.app_id,
-      app_secret: s0.channels.feishu.app_secret,
-    })
-    channelManager.register('feishu', feishuChannel)
-    feishuChannel.start().catch(e => channelLog.error('start error:', e))
-  }
-
   await startAllDedicatedAgents()
 }
 

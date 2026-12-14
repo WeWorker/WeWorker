@@ -91,7 +91,7 @@ test('replaces the QR area with binding instructions only after the scanned cred
     throw new Error(`Unexpected request: ${path}`)
   })
   const view = await mount(t, {
-    bindingConfig: { ...config, pairing_code: '' },
+    bindingConfig: { ...config, enabled: false, bot_id: '', has_secret: false, pairing_code: '' },
     onImport: async credentials => {
       assert.deepEqual(credentials, { bot_id: 'fixture-bot', secret: 'fixture-secret' })
       saving = true

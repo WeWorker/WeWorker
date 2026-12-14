@@ -41,6 +41,33 @@ it('encrypts every instance, retains legacy saves and persists deletions without
   } finally { home.mockRestore(); setMasterKeyForTests(null); config.resetSettingsStateForTests(); vi.resetModules() }
 })
 
+it('keeps an inactive legacy card when an old client saves another bot', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'weworker-legacy-card-'))
+  const home = vi.spyOn(os, 'homedir').mockReturnValue(root)
+  vi.resetModules()
+  const config = await import('../config.js')
+  const { setMasterKeyForTests } = await import('../secret-store.js')
+  const { changeChannelConfiguration } = await import('../channels/channel-configurations.js')
+  setMasterKeyForTests('0123456789abcdef0123456789abcdef')
+  try {
+    const saveLegacy = (app_id: string, app_secret: string) => {
+      const { channels } = config.getSettings()
+      return config.updateSettings({ channels: { ...channels, qq: { ...channels.qq, enabled: true, app_id, app_secret } } })
+    }
+    const initial = saveLegacy('fixture-first', 'fixture-first-secret')
+    const originalId = initial.active_channel_configurations!.qq!
+    config.updateSettings(changeChannelConfiguration(initial, 'qq', 'deactivate', originalId).updates)
+    const updated = saveLegacy('fixture-second', 'fixture-second-secret')
+    const newId = updated.active_channel_configurations!.qq!
+    expect(newId).not.toBe(originalId)
+    config.resetSettingsStateForTests()
+    const saved = config.getSettings()
+    expect(saved.active_channel_configurations).toEqual({ qq: newId })
+    expect(saved.channel_configurations![originalId].config).toMatchObject({ enabled: false, app_id: 'fixture-first', app_secret: 'fixture-first-secret' })
+    expect(saved.channel_configurations![newId]).toMatchObject({ name: 'QQ(2)', config: { enabled: true, app_id: 'fixture-second', app_secret: 'fixture-second-secret' } })
+  } finally { home.mockRestore(); setMasterKeyForTests(null); config.resetSettingsStateForTests(); vi.resetModules() }
+})
+
 it('persists WeCom pairing across restart and leaves the owner unbound when saving fails', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'weworker-pairing-fixture-'))
   const home = vi.spyOn(os, 'homedir').mockReturnValue(root)

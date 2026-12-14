@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { ChannelsConfig, Settings, WecomChannelConfig } from '../config.js'
 import { normalizeOwnerPermissionLevel, validateOwnerUserId } from './channel-permissions.js'
 import { generatePairingCode } from './pairing-code.js'
-
-export const CHANNEL_NAMES = { qq: 'QQ', feishu: '飞书', wecom: '企业微信', weixin: '微信' } as const
-export type ChannelType = keyof typeof CHANNEL_NAMES
+import { hasDefaultChannelCredentials } from './sync-default-channels.js'
+import { CHANNEL_NAMES, DEFAULT_CHANNEL_TYPES, type ChannelType } from './channel-types.js'
+export { CHANNEL_NAMES, type ChannelType } from './channel-types.js'
 export type ChannelConfiguration = { id: string; type: ChannelType; name: string; config: ChannelsConfig[ChannelType] }
 export type ChannelConfigurations = Record<string, ChannelConfiguration>
 export const isChannelType = (value: unknown): value is ChannelType => typeof value === 'string' && Object.hasOwn(CHANNEL_NAMES, value)
@@ -28,6 +28,53 @@ export function migrateChannelConfigurations(settings: Settings): Settings {
     active[type] = id
   }
   return { ...settings, channel_configurations: configurations, active_channel_configurations: active }
+}
+
+export function enforceChannelExclusivity(settings: Settings, winner?: ChannelType): Settings {
+  const state = migrateChannelConfigurations(settings)
+  const eligible = (type: ChannelType) => state.channels[type].enabled && hasDefaultChannelCredentials(state.channels, type)
+  const selected = winner && eligible(winner) ? winner : DEFAULT_CHANNEL_TYPES.find(eligible)
+  const channels = structuredClone(state.channels)
+  const configurations = structuredClone(state.channel_configurations!)
+  const active = { ...(state.active_channel_configurations || {}) }
+  let changed = state !== settings
+  for (const type of DEFAULT_CHANNEL_TYPES) {
+    const channel = channels[type]
+    const activeId = active[type]
+    if (type !== selected) {
+      const empty = emptyChannel(type)
+      if (Object.entries(empty).some(([key, value]) => channel[key as keyof typeof channel] !== value)) changed = true
+      if (activeId !== undefined) {
+        delete active[type]
+        changed = true
+      }
+      Object.assign(channel, empty)
+      continue
+    }
+    if (!activeId || configurations[activeId]?.type !== type) {
+      const profile = Object.values(configurations).find(item => item.type === type && item.config.enabled)
+      if (profile) active[type] = profile.id
+      else {
+        const id = configurations[`legacy-${type}`] ? randomUUID() : `legacy-${type}`
+        configurations[id] = { id, type, name: `${CHANNEL_NAMES[type]}(1)`, config: { ...channel } }
+        active[type] = id
+      }
+      changed = true
+    }
+    const profile = configurations[active[type]!]
+    if (Object.entries(channel).some(([key, value]) => profile.config[key as keyof typeof channel] !== value)) {
+      profile.config = { ...channel }
+      changed = true
+    }
+  }
+  for (const profile of Object.values(configurations)) {
+    const enabled = profile.type === selected && profile.id === active[selected]
+    if (profile.config.enabled !== enabled) {
+      profile.config.enabled = enabled
+      changed = true
+    }
+  }
+  return changed ? { ...state, channels, channel_configurations: configurations, active_channel_configurations: active } : settings
 }
 
 export function getChannelConfiguration(settings: Settings, type: ChannelType, id: unknown) {
@@ -69,6 +116,12 @@ export function changeChannelConfiguration(settings: Settings, type: ChannelType
     if (action === 'rename') {
       if (typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 60) throw new Error('机器人名称需要为 1–60 个字符')
       entry.name = input.name.trim()
+    } else if (action === 'deactivate') {
+      entry.config.enabled = false
+      if (active[type] === entry.id) {
+        delete active[type]
+        Object.assign(channels[type], emptyChannel(type))
+      }
     } else if (action === 'delete') {
       delete entries[entry.id]
       if (active[type] === entry.id) { delete active[type]; Object.assign(channels[type], emptyChannel(type)) }
@@ -121,10 +174,18 @@ export function changeChannelConfiguration(settings: Settings, type: ChannelType
         const config = entry.config as unknown as Record<string, unknown>
         const required = type === 'weixin' ? ['token'] : type === 'wecom' ? ['bot_id', 'secret'] : ['app_id', 'app_secret']
         if (required.some(key => !config[key])) throw new Error('请先填写并保存完整的机器人凭证')
-        for (const item of Object.values(entries)) if (item.type === type && item.id !== entry.id) item.config.enabled = false
+        for (const item of Object.values(entries)) if (item.id !== entry.id) item.config.enabled = false
+        for (const otherType of DEFAULT_CHANNEL_TYPES) {
+          if (otherType === type) continue
+          delete active[otherType]
+          Object.assign(channels[otherType], emptyChannel(otherType))
+        }
         active[type] = entry.id
+        Object.assign(channels[type], entry.config)
+      } else if (active[type] === entry.id) {
+        delete active[type]
+        Object.assign(channels[type], emptyChannel(type))
       }
-      if (active[type] === entry.id) Object.assign(channels[type], entry.config)
     } else throw new Error('不支持的机器人操作')
   }
   return { id: entry.id, updates: { channels, channel_configurations: entries, active_channel_configurations: active } }

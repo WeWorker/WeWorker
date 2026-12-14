@@ -1,11 +1,10 @@
 import { showNotification, updateNotification } from '../../store/notifications.js'
-import AppSwitch from '../common/AppSwitch.jsx'
 import React, { useState, useRef, useCallback, useEffect } from 'react'
 import QRCode from 'qrcode'
 import { useSettingsStore } from '../../store/settings.js'
 import { normalizeOwnerUserId, validateOwnerUserId, getOwnerPermissionSelection, hasUnsavedOwnerPermission } from '../../utils/owner-user-id.js'
 import { API, backendFetch } from '../../api/http.js'
-import { EditOutlined, MessageOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, EditOutlined } from '@ant-design/icons'
 import { CHANNEL_TYPES } from '../../utils/channel-configurations.js'
 import WecomQrConnect from './WecomQrConnect.jsx'
 import WecomOwnerBinding from './WecomOwnerBinding.jsx'
@@ -21,14 +20,14 @@ const OWNER_PERMISSION_OPTIONS = [
   { value: 'full', label: '完全权限', hint: '包含 Bash 与全部 Agent 能力' },
 ]
 
-export default function ChannelConfigurationEditor({ type, profileId, onBusyChange, profileSelector }) {
+export default function ChannelConfigurationEditor({ type, profileId, onBusyChange, onBack }) {
   const store = useSettingsStore()
   const profile = store.channels.configurations?.[profileId]
   const channels = { [type]: profile?.config || {} }
   const currentChannel = CHANNEL_TYPES.find(item => item.id === type)
   const pending = store.channelProfileQrPending[profileId]
   const wecomQrPending = type === 'wecom' ? pending : null
-  const wecomQrSaving = store.channelProfileQrSaving[profileId]
+  const qrSaving = store.channelProfileQrSaving[profileId]
   const appBotQrPending = { [type]: type === 'qq' || type === 'feishu' ? pending : null }
   const saveWecomQr = credentials => store.saveChannelProfileQr(profileId, credentials)
   const saveChannels = payload => store.channelProfileAction(type, 'save', profileId, { config: payload[type] })
@@ -36,14 +35,12 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   const weixin = channels?.weixin ?? {}
 
   const [form, setForm] = useState({
-    enabled: qq.enabled ?? false,
     app_id: qq.app_id ?? '',
     app_secret: '',
     owner_user_id: qq.owner_user_id ?? '',
     owner_permission_level: getOwnerPermissionSelection(qq.owner_user_id, qq.owner_permission_level),
   })
   const [wxForm, setWxForm] = useState({
-    enabled: weixin.enabled ?? false,
     token: '',
     base_url: weixin.base_url ?? '',
     owner_user_id: weixin.owner_user_id ?? '',
@@ -52,14 +49,12 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   const wecom = channels?.wecom ?? {}
   const feishu = channels?.feishu ?? {}
   const [wecomForm, setWecomForm] = useState({
-    enabled: wecom.enabled ?? false,
     bot_id: wecom.bot_id ?? '',
     secret: '',
     owner_user_id: wecom.owner_user_id ?? '',
     owner_permission_level: getOwnerPermissionSelection(wecom.owner_user_id, wecom.owner_permission_level),
   })
   const [feishuForm, setFeishuForm] = useState({
-    enabled: feishu.enabled ?? false,
     app_id: feishu.app_id ?? '',
     app_secret: '',
     owner_user_id: feishu.owner_user_id ?? '',
@@ -68,28 +63,30 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   const [saving, setSaving] = useState(false)
   const [nameDraft, setNameDraft] = useState(null)
   const [nameSaving, setNameSaving] = useState(false)
-  const nameCommitRef = useRef(false)
+  const mutationRef = useRef(false)
   const cancelNameRef = useRef(false)
   const saveName = async () => {
-    if (nameDraft === null || nameCommitRef.current || cancelNameRef.current) return
+    if (nameDraft === null || mutationRef.current || cancelNameRef.current || controlsBusy || pending) return
     const name = nameDraft.trim()
     if (!name) { setSaveMessage({ ok: false, text: '机器人名称不能为空' }); return }
     if (name === profile?.name) { setNameDraft(null); return }
-    nameCommitRef.current = true
+    mutationRef.current = true
     setNameSaving(true)
     try {
       await store.channelProfileAction(type, 'rename', profileId, { name })
       setNameDraft(null)
       setSaveMessage(null)
     } catch (error) { setSaveMessage({ ok: false, text: error.message || '重命名失败，请重试' }) }
-    finally { nameCommitRef.current = false; setNameSaving(false) }
+    finally { mutationRef.current = false; setNameSaving(false) }
   }
   const [appBotQrBusy, setAppBotQrBusy] = useState({})
   const changeAppBotQrBusy = useCallback((channel, busy) => setAppBotQrBusy(current => current[channel] === busy ? current : { ...current, [channel]: busy }), [])
-  const appBotQrActive = Object.values(appBotQrBusy).some(Boolean) || Object.values(appBotQrPending).some(Boolean)
+  const appBotQrActive = Object.values(appBotQrBusy).some(Boolean)
   const [wecomQrBusy, setWecomQrBusy] = useState(false)
   const [wecomPairingBusy, setWecomPairingBusy] = useState(false)
   const [saved, setSaved] = useState(false)
+  const savedTimer = useRef(null)
+  useEffect(() => () => clearTimeout(savedTimer.current), [])
   const saveNotice = useRef(null)
   const setSaveMessage = message => {
     if (!message) return
@@ -104,7 +101,8 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   const [qrData, setQrData] = useState(null) // raw URL content to encode as QR
   const [qrStatus, setQrStatus] = useState('') // '' | 'loading' | 'waiting' | 'scaned' | 'confirmed' | 'expired' | 'error'
   const [qrMsg, setQrMsg] = useState('')
-  const wxQrBusy = ['loading', 'waiting', 'scaned'].includes(qrStatus)
+  const wxQrCanCancel = ['loading', 'waiting', 'scaned'].includes(qrStatus)
+  const wxQrBusy = wxQrCanCancel || qrStatus === 'saving'
   const channelProbe = useChannelProbe({ [type]: { ...({ qq: form, feishu: feishuForm, wecom: wecomForm, weixin: wxForm }[type]), profile_id: profileId } }, channels)
   const probeState = channelProbe.get(currentChannel?.id)
   const qrRunRef = useRef(null)
@@ -112,7 +110,9 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   const unregisterQrCancelRef = useRef(null)
   const canvasRef = useRef(null)
 
-  useEffect(() => { onBusyChange(saving || nameSaving || wxQrBusy || wecomQrBusy || wecomPairingBusy || appBotQrActive); return () => onBusyChange(false) }, [saving, nameSaving, wxQrBusy, wecomQrBusy, wecomPairingBusy, appBotQrActive, onBusyChange])
+  const controlsBusy = saving || nameSaving || wxQrBusy || wecomQrBusy || wecomPairingBusy || appBotQrActive || Boolean(qrSaving || probeState?.running)
+  useEffect(() => { onBusyChange?.(controlsBusy) }, [controlsBusy, onBusyChange])
+  useEffect(() => () => onBusyChange?.(false), [onBusyChange])
   const stopPolling = useCallback(() => {
     qrRunRef.current = null
     unregisterQrCancelRef.current?.()
@@ -123,7 +123,7 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
     }
   }, [])
   const cancelQrLogin = useCallback(async (run = qrRunRef.current) => {
-    if (!run) return
+    if (!run || run.confirmed) return
     run.cancelled = true
     stopPolling()
     setQrStatus('')
@@ -138,33 +138,29 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   useEffect(() => {
     setForm((current) => ({
       ...current,
-      enabled: qq.enabled ?? false,
       app_id: qq.app_id ?? '',
       owner_user_id: qq.owner_user_id ?? '',
       owner_permission_level: getOwnerPermissionSelection(qq.owner_user_id, qq.owner_permission_level),
     }))
     setWxForm((current) => ({
       ...current,
-      enabled: weixin.enabled ?? false,
       base_url: weixin.base_url ?? '',
       owner_user_id: weixin.owner_user_id ?? '',
       owner_permission_level: getOwnerPermissionSelection(weixin.owner_user_id, weixin.owner_permission_level),
     }))
     setWecomForm((current) => ({
       ...current,
-      enabled: wecom.enabled ?? false,
       bot_id: wecom.bot_id ?? '',
     }))
     setFeishuForm((current) => ({
       ...current,
-      enabled: feishu.enabled ?? false,
       app_id: feishu.app_id ?? '',
       owner_user_id: feishu.owner_user_id ?? '',
       owner_permission_level: getOwnerPermissionSelection(feishu.owner_user_id, feishu.owner_permission_level),
     }))
-  }, [qq.enabled, qq.app_id, qq.owner_user_id, qq.owner_permission_level, weixin.enabled, weixin.base_url, weixin.owner_user_id, weixin.owner_permission_level, wecom.enabled, wecom.bot_id, feishu.enabled, feishu.app_id, feishu.owner_user_id, feishu.owner_permission_level])
+  }, [qq.app_id, qq.owner_user_id, qq.owner_permission_level, weixin.base_url, weixin.owner_user_id, weixin.owner_permission_level, wecom.bot_id, feishu.app_id, feishu.owner_user_id, feishu.owner_permission_level])
 
-  // Binding polls must not discard unsaved credentials or enable/disable edits.
+  // Binding polls must not discard unsaved credentials.
   useEffect(() => {
     setWecomForm(current => ({ ...current, owner_user_id: wecom.owner_user_id ?? '', owner_permission_level: getOwnerPermissionSelection(wecom.owner_user_id, wecom.owner_permission_level) }))
   }, [wecom.owner_user_id, wecom.owner_permission_level])
@@ -179,8 +175,8 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   }, [qrData])
 
   const startQrLogin = useCallback(async () => {
-    stopPolling()
-    const run = { polling: false, cancelled: false, sessionId: null }
+    if (qrRunRef.current || mutationRef.current) return
+    const run = { polling: false, cancelled: false, sessionId: null, confirmed: false }
     qrRunRef.current = run
     unregisterQrCancelRef.current = registerModelSwitchCanceler(() => cancelQrLogin(run))
     setQrStatus('loading')
@@ -210,13 +206,19 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
           if (qrRunRef.current !== run) return
           if (!r.ok) { stopPolling(); setQrStatus('error'); setQrMsg(d.detail || '扫码失败'); setQrData(null); return }
           if (d.status === 'confirmed') {
-            stopPolling()
-            setQrStatus('confirmed')
-            setQrMsg('')
+            run.confirmed = true
+            setQrStatus('saving')
+            setQrMsg('正在同步机器人配置…')
             setQrData(null)
-            setWxForm(f => ({ ...f, enabled: true, token: '' }))
-            // Reload channels
-            useSettingsStore.getState().load()
+            setWxForm(f => ({ ...f, token: '' }))
+            try { await useSettingsStore.getState().load() }
+            finally {
+              if (qrRunRef.current === run) {
+                stopPolling()
+                setQrStatus('confirmed')
+                setQrMsg('')
+              }
+            }
           } else if (d.status === 'expired') {
             stopPolling()
             setQrStatus('expired')
@@ -239,6 +241,7 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   }, [stopPolling, profileId, cancelQrLogin])
 
   const handleSave = async () => {
+    if (mutationRef.current || controlsBusy || pending) return
     const nextErrors = {
       qq: validateOwnerUserId('qq', form.owner_user_id) || '',
       weixin: validateOwnerUserId('weixin', wxForm.owner_user_id) || '',
@@ -252,28 +255,25 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
       return
     }
 
+    mutationRef.current = true
     setSaving(true)
     saveNotice.current = showNotification('正在保存通道配置…', { type: 'loading', duration: 0 })
     const payload = {
       qq: {
-        enabled: form.enabled,
         app_id: form.app_id,
         owner_user_id: normalizeOwnerUserId(form.owner_user_id),
         owner_permission_level: normalizeOwnerUserId(form.owner_user_id) ? form.owner_permission_level : 'qa_only',
       },
       weixin: {
-        enabled: wxForm.enabled,
         base_url: wxForm.base_url,
         owner_user_id: normalizeOwnerUserId(wxForm.owner_user_id),
         owner_permission_level: normalizeOwnerUserId(wxForm.owner_user_id) ? wxForm.owner_permission_level : 'qa_only',
       },
       wecom: {
-        enabled: wecomForm.enabled,
         bot_id: wecomForm.bot_id,
         owner_permission_level: normalizeOwnerUserId(wecomForm.owner_user_id) ? wecomForm.owner_permission_level : 'qa_only',
       },
       feishu: {
-        enabled: feishuForm.enabled,
         app_id: feishuForm.app_id,
         owner_user_id: normalizeOwnerUserId(feishuForm.owner_user_id),
         owner_permission_level: normalizeOwnerUserId(feishuForm.owner_user_id) ? feishuForm.owner_permission_level : 'qa_only',
@@ -289,22 +289,23 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
       setWxForm(current => ({ ...current, token: '' }))
       setWecomForm(current => ({ ...current, secret: '' }))
       setFeishuForm(current => ({ ...current, app_secret: '' }))
-      const configured = []
-      if (payload.qq.owner_user_id) configured.push('QQ')
-      if (payload.weixin.owner_user_id) configured.push('微信')
-      if (wecom.owner_user_id) configured.push('企业微信')
-      if (payload.feishu.owner_user_id) configured.push('飞书')
+      const latestChannels = useSettingsStore.getState().channels
+      const latestConfig = latestChannels.configurations?.[profileId]?.config
+      const enabled = latestChannels.active_ids?.[type] === profileId && latestConfig?.enabled
+      let text = '已保存。返回机器人列表可启用此机器人。'
+      if (enabled) {
+        if (latestConfig.owner_user_id) text = `已保存。${currentChannel.name}的主人 ID 已生效，下方权限级别对该 ID 生效。`
+        else if (type === 'wecom') text = '已保存。请发送下方绑定指令完成主人绑定。'
+        else text = '已保存。未配置主人 ID 时，所有用户仅有问答权限。'
+      }
       setSaved(true)
-      setSaveMessage({
-        ok: true,
-        text: configured.length
-          ? `已保存。${configured.join('、')} 的主人 ID 已生效，下方权限级别对该 ID 生效。`
-          : type === 'wecom' ? '已保存。请发送下方绑定指令完成主人绑定。' : '已保存。未配置主人 ID 时，所有用户仅有问答权限。',
-      })
-      setTimeout(() => setSaved(false), 2000)
+      setSaveMessage({ ok: true, text })
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setSaved(false), 2000)
     } catch (err) {
       setSaveMessage({ ok: false, text: err.message || '保存失败' })
     } finally {
+      mutationRef.current = false
       setSaving(false)
     }
   }
@@ -312,7 +313,9 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
   return (
       <section className="channel-settings-detail" aria-label="机器人配置">
         <header className="channel-settings-toolbar">
-          <h4 className="channel-profile-heading">
+          <div className="channel-profile-heading">
+            {onBack && <button type="button" className="channel-profile-heading__edit" aria-label="返回机器人列表" title="返回机器人列表"
+              disabled={controlsBusy} onClick={() => { if (!mutationRef.current) onBack() }}><ArrowLeftOutlined aria-hidden="true" /></button>}
             {nameDraft !== null ? <input className="channel-profile-heading__input" aria-label="编辑机器人名称" autoFocus maxLength={60}
               value={nameDraft} disabled={nameSaving} onFocus={event => event.target.select()}
               onChange={event => setNameDraft(event.target.value)} onBlur={saveName}
@@ -320,31 +323,26 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
                 if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void saveName() }
                 if (event.key === 'Escape') { event.preventDefault(); cancelNameRef.current = true; setNameDraft(null) }
               }} />
-              : <>{profileSelector}<button type="button" className="channel-profile-heading__edit" title="修改机器人名称" aria-label="修改机器人名称"
-                disabled={saving || wxQrBusy || wecomQrBusy || appBotQrActive} onClick={() => { cancelNameRef.current = false; setNameDraft(profile?.name || currentChannel?.name || '') }}>
-                <EditOutlined aria-hidden="true" />
-              </button></>}
-          </h4>
+              : <><h4 className="channel-profile-heading__name" title={profile?.name}>{profile?.name || currentChannel?.name}</h4>
+                <button type="button" className="channel-profile-heading__edit" title="修改机器人名称" aria-label="修改机器人名称"
+                  disabled={controlsBusy || !!pending} onClick={() => { cancelNameRef.current = false; setNameDraft(profile?.name || currentChannel?.name || '') }}>
+                  <EditOutlined aria-hidden="true" />
+                </button></>}
+          </div>
           {currentChannel && <div className="channel-settings-toolbar-actions">
-          <ChannelProbeButton state={probeState} disabled={saving || appBotQrBusy[currentChannel.id] || !!appBotQrPending[currentChannel.id] || (currentChannel.id === 'weixin' && wxQrBusy) || (currentChannel.id === 'wecom' && (wecomQrBusy || !!wecomQrPending))} onClick={() => channelProbe.run(currentChannel.id)} />
-          <button data-app-button="action" type="button" onClick={handleSave} disabled={saving || wxQrBusy || wecomQrBusy || wecomPairingBusy || !!wecomQrPending || appBotQrActive} className="settings-btn settings-btn-primary">
-            {saving ? '保存中…' : saved ? '已保存' : '保存配置'}
-          </button></div>}
+            <ChannelProbeButton state={probeState} disabled={controlsBusy || !!pending} onClick={() => channelProbe.run(currentChannel.id)} />
+            <button data-app-button="action" type="button" onClick={handleSave} disabled={controlsBusy || !!pending} className="settings-btn settings-btn-primary">
+              {saving ? '保存中…' : saved ? '已保存' : '保存配置'}
+            </button>
+          </div>}
         </header>
         <div className="channel-settings-body">
-          {!currentChannel && <div className="channel-settings-empty"><MessageOutlined /><h4>添加你的第一个机器人</h4><p>从左侧顶部选择 QQ、飞书、企业微信或微信</p></div>}
+          {currentChannel && <p className="channel-profile-type">机器人类型：{currentChannel.name}</p>}
           <ChannelProbeChecklist state={probeState} onChange={patch => channelProbe.update(currentChannel.id, patch)} />
       {/* QQ Bot Card */}
-      <div className="settings-channel-card" hidden={currentChannel?.id !== 'qq'}>
-        <div className="channel-settings-group channel-settings-group--type" role="group" aria-label="机器人基本信息">
-          <span className="channel-profile-type"><span>机器人类型</span><strong>QQ</strong></span>
-          <label style={toggleLabelStyle}>
-            <AppSwitch checked={form.enabled} onChange={e => setForm(f => ({ ...f, enabled: e.target.checked }))} />
-            启用
-          </label>
-        </div>
+      {type === 'qq' && <div className="settings-channel-card">
         <div className="channel-settings-group channel-settings-group--config" role="group" aria-label="通道信息">
-        <AppBotQrSetup profileId={profileId} channel="qq" disabled={saving} onBusyChange={changeAppBotQrBusy} onSaved={() => setForm(f => ({ ...f, app_secret: '' }))} />
+        <AppBotQrSetup profileId={profileId} channel="qq" disabled={controlsBusy} onBusyChange={changeAppBotQrBusy} onSaved={() => setForm(f => ({ ...f, app_secret: '' }))} />
         <Field label="AppID">
           <input className="settings-input" disabled={appBotQrBusy.qq || !!appBotQrPending.qq} value={appBotQrPending.qq?.app_id ?? form.app_id} onChange={e => setForm(f => ({ ...f, app_id: e.target.value }))} placeholder="你的 AppID" />
         </Field>
@@ -376,19 +374,12 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
           用户在频道中 @ 机器人即可对话，发送 /new 开启新对话，发送 /myid 查看用户 ID。
           未配置主人 ID 时所有用户仅有问答权限；配置后可为主人选择权限级别。
         </div>
-      </div>
+      </div>}
 
       {/* Feishu Card */}
-      <div className="settings-channel-card" hidden={currentChannel?.id !== 'feishu'}>
-        <div className="channel-settings-group channel-settings-group--type" role="group" aria-label="机器人基本信息">
-          <span className="channel-profile-type"><span>机器人类型</span><strong>飞书</strong></span>
-          <label style={toggleLabelStyle}>
-            <AppSwitch checked={feishuForm.enabled} onChange={e => setFeishuForm(f => ({ ...f, enabled: e.target.checked }))} />
-            启用
-          </label>
-        </div>
+      {type === 'feishu' && <div className="settings-channel-card">
         <div className="channel-settings-group channel-settings-group--config" role="group" aria-label="通道信息">
-        <AppBotQrSetup profileId={profileId} channel="feishu" disabled={saving} onBusyChange={changeAppBotQrBusy} onSaved={() => setFeishuForm(f => ({ ...f, app_secret: '' }))} />
+        <AppBotQrSetup profileId={profileId} channel="feishu" disabled={controlsBusy} onBusyChange={changeAppBotQrBusy} onSaved={() => setFeishuForm(f => ({ ...f, app_secret: '' }))} />
         <Field label="App ID">
           <input className="settings-input" disabled={appBotQrBusy.feishu || !!appBotQrPending.feishu} value={appBotQrPending.feishu?.app_id ?? feishuForm.app_id} onChange={e => setFeishuForm(f => ({ ...f, app_id: e.target.value }))} placeholder="飞书应用 App ID" />
         </Field>
@@ -420,17 +411,10 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
           用户在飞书中私聊机器人或在群聊中 @ 机器人即可对话，发送 /new 开启新对话，发送 /myid 查看用户 ID。
           未配置主人 ID 时所有用户仅有问答权限；配置后可为主人选择权限级别。
         </div>
-      </div>
+      </div>}
 
       {/* WeChat Card */}
-      <div className="settings-channel-card" hidden={currentChannel?.id !== 'weixin'}>
-        <div className="channel-settings-group channel-settings-group--type" role="group" aria-label="机器人基本信息">
-          <span className="channel-profile-type"><span>机器人类型</span><strong>微信</strong></span>
-          <label style={toggleLabelStyle}>
-            <AppSwitch checked={wxForm.enabled} onChange={e => setWxForm(f => ({ ...f, enabled: e.target.checked }))} />
-            启用
-          </label>
-        </div>
+      {type === 'weixin' && <div className="settings-channel-card">
         <div className="channel-settings-group channel-settings-group--config" role="group" aria-label="通道信息">
 
         <Field label="服务地址" hint="留空使用微信官方地址；仅支持已允许的服务地址">
@@ -445,12 +429,12 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
         </Field>
 
         {/* QR Login */}
-        <div style={{ marginBottom: 12 }}>
-          <button data-app-button="action" onClick={startQrLogin} disabled={wxQrBusy || saving} style={{ ...btnSmallStyle, marginBottom: 8 }}>
+        <div className="channel-weixin-qr">
+          <button data-app-button="action" onClick={startQrLogin} disabled={controlsBusy} style={{ ...btnSmallStyle, marginBottom: 8 }}>
             {qrStatus === 'loading' ? '获取中...' : weixin.has_token ? '重新扫码登录' : '扫码登录'}
           </button>
 
-          {wxQrBusy && <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" onClick={() => { void cancelQrLogin() }}>取消扫码</button>}
+          {wxQrCanCancel && <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" onClick={() => { void cancelQrLogin() }}>取消扫码</button>}
           {qrData && (
             <div style={{ textAlign: 'center', padding: 12, background: '#fff', borderRadius: 8, marginBottom: 8 }}>
               <canvas ref={canvasRef} />
@@ -489,21 +473,14 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
           通过微信 ClawBot 插件连接。扫码后微信用户发消息给 ClawBot 即可与 WeWorker 对话，发送 /new 开启新对话，发送 /myid 查看用户 ID。
           未配置主人 ID 时所有用户仅有问答权限；配置后可为主人选择权限级别。
         </div>
-      </div>
+      </div>}
 
       {/* WeCom Card */}
-      <div className="settings-channel-card" hidden={currentChannel?.id !== 'wecom'}>
-        <div className="channel-settings-group channel-settings-group--type" role="group" aria-label="机器人基本信息">
-          <span className="channel-profile-type"><span>机器人类型</span><strong>企业微信</strong></span>
-          <label style={toggleLabelStyle}>
-            <AppSwitch checked={wecomForm.enabled} onChange={e => setWecomForm(f => ({ ...f, enabled: e.target.checked }))} />
-            启用
-          </label>
-        </div>
+      {type === 'wecom' && <div className="settings-channel-card">
         <div className="channel-settings-group channel-settings-group--config" role="group" aria-label="通道信息">
         {wecomQrPending && <div role="status" className="channel-settings-feedback">
-          {wecomQrSaving ? '正在保存机器人配置…' : '机器人已创建，配置尚未保存。请重试保存，无需重新扫码。'}
-          {!wecomQrSaving && <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" onClick={async () => {
+          {qrSaving ? '正在保存机器人配置…' : '机器人已创建，配置尚未保存。请重试保存，无需重新扫码。'}
+          {!qrSaving && <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" onClick={async () => {
             setSaveMessage(null)
             try {
               await saveWecomQr()
@@ -513,7 +490,7 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
             catch (error) { setSaveMessage({ ok: false, text: error.message }) }
           }}>重试保存</button>}
         </div>}
-        <WecomQrConnect bindingConfig={wecom} disabled={!!wecomQrPending || wecomPairingBusy || saving} onBusyChange={setWecomQrBusy} onImport={async credentials => {
+        <WecomQrConnect bindingConfig={wecom} disabled={!!wecomQrPending || controlsBusy} onBusyChange={setWecomQrBusy} onImport={async credentials => {
           setSaveMessage(null)
           try {
             await saveWecomQr(credentials)
@@ -532,7 +509,7 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
           profileId={profileId}
           config={wecom}
           active={store.channels.active_ids?.wecom === profileId}
-          disabled={saving || wecomQrBusy || !!wecomQrPending || wecomForm.bot_id.trim() !== (wecom.bot_id || '') || !!wecomForm.secret || wecomForm.enabled !== !!wecom.enabled}
+          disabled={saving || nameSaving || wecomQrBusy || !!probeState?.running || !!wecomQrPending || wecomForm.bot_id.trim() !== (wecom.bot_id || '') || !!wecomForm.secret}
           onBusyChange={setWecomPairingBusy}
           onAction={action => store.channelProfileAction('wecom', action, profileId)}
           onRefresh={() => store.refreshChannelOwnerBinding(profileId)}
@@ -550,7 +527,7 @@ export default function ChannelConfigurationEditor({ type, profileId, onBusyChan
           主人绑定：私聊机器人发送上方绑定指令，成功后无需填写用户 ID。发送 /new 开启新对话。
           未绑定时所有用户仅有问答权限；绑定后可为主人选择权限级别。
         </div>
-      </div>
+      </div>}
 
         </div>
       </section>
@@ -616,7 +593,6 @@ function Field({ label, hint, children }) {
   )
 }
 
-const toggleLabelStyle = { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12, color: 'var(--text-secondary)' }
 const btnSmallStyle = {
   border: '1px solid var(--border)',
   borderRadius: 7,

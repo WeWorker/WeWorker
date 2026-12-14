@@ -50,7 +50,7 @@ function buildHeaders(token?: string, bodyLen?: number): Record<string, string> 
   return h
 }
 
-async function apiFetch(baseUrl: string, endpoint: string, body: object, token?: string, timeoutMs = API_TIMEOUT_MS): Promise<unknown> {
+async function apiFetch(baseUrl: string, endpoint: string, body: object, token?: string, timeoutMs = API_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
   const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
   const url = new URL(endpoint, base)
   const bodyStr = JSON.stringify(body)
@@ -61,15 +61,13 @@ async function apiFetch(baseUrl: string, endpoint: string, body: object, token?:
       method: 'POST',
       headers: buildHeaders(token, Buffer.byteLength(bodyStr, 'utf-8')),
       body: bodyStr,
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
     })
-    clearTimeout(timer)
     const text = await res.text()
     if (!res.ok) throw new Error(`${endpoint} ${res.status}: ${text}`)
     return JSON.parse(text)
-  } catch (e) {
+  } finally {
     clearTimeout(timer)
-    throw e
   }
 }
 
@@ -110,12 +108,12 @@ export interface QRStatusResp {
 
 // ── API functions ─────────────────────────────────────────
 
-async function getUpdates(baseUrl: string, token: string | undefined, buf: string, timeoutMs: number): Promise<GetUpdatesResp> {
+async function getUpdates(baseUrl: string, token: string | undefined, buf: string, timeoutMs: number, signal?: AbortSignal): Promise<GetUpdatesResp> {
   try {
     return await apiFetch(baseUrl, 'ilink/bot/getupdates', {
       get_updates_buf: buf,
       base_info: {},
-    }, token, timeoutMs) as GetUpdatesResp
+    }, token, timeoutMs, signal) as GetUpdatesResp
   } catch (e) {
     if (e instanceof Error && e.name === 'AbortError') {
       return { ret: 0, msgs: [], get_updates_buf: buf }
@@ -523,7 +521,9 @@ export class WeixinChannel implements Channel {
 
     while (this._running && !signal?.aborted) {
       try {
-        const resp = await getUpdates(this._baseUrl, this._config.token, this._getUpdatesBuf, nextTimeoutMs)
+        const resp = await getUpdates(this._baseUrl, this._config.token, this._getUpdatesBuf, nextTimeoutMs, signal)
+        // A response can race with stop(), even when the request is cancellable.
+        if (!this._running || signal?.aborted) return
 
         if (resp.longpolling_timeout_ms && resp.longpolling_timeout_ms > 0) {
           nextTimeoutMs = resp.longpolling_timeout_ms

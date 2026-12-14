@@ -1,5 +1,8 @@
 import { DEFAULT_PROVIDER, configuredProvider, explorationResetPatch, resolveConfiguredSettings, storedModelAccountReferences } from './provider-config.js'
-import { migrateChannelConfigurations, type ChannelConfigurations, type ChannelType } from './channels/channel-configurations.js'
+import { enforceChannelExclusivity, migrateChannelConfigurations, type ChannelConfigurations, type ChannelType } from './channels/channel-configurations.js'
+import { randomUUID } from 'node:crypto'
+import { CHANNEL_NAMES, DEFAULT_CHANNEL_TYPES } from './channels/channel-types.js'
+import { hasDefaultChannelCredentials } from './channels/sync-default-channels.js'
 import { normalizeBuiltinContextLimits, resolveBuiltinSettings, resolveBankCodingSettings } from './builtin-provider.js'
 import { PROVIDERS } from './provider-registry.js'
 import fs from 'node:fs'
@@ -791,7 +794,12 @@ export async function initSettings(): Promise<void> {
 
   const raw = readRawSettingsFile()
 
-  _settings = loadSettingsFromRaw(raw)
+  const loaded = loadSettingsFromRaw(raw)
+  // Old releases could enable multiple default connections. Prefer the first
+  // complete configuration in card order, without dropping other credentials.
+  const startupWinner = DEFAULT_CHANNEL_TYPES.find(type => loaded.channels[type].enabled && hasDefaultChannelCredentials(loaded.channels, type))
+  _settings = enforceChannelExclusivity(loaded, startupWinner)
+  if (_settings !== loaded) persistSettingsToDisk(_settings)
 
   _settingsInitialized = true
 
@@ -837,7 +845,7 @@ export function getSettings(): Settings {
 
 
 
-export function updateSettings(updates: Partial<Settings>): Settings {
+export function updateSettings(updates: Partial<Settings>, options: { preferredChannel?: ChannelType } = {}): Settings {
 
   getSettings() // Ensure the persisted settings have been loaded.
   const previousSettings = _settings
@@ -854,6 +862,8 @@ export function updateSettings(updates: Partial<Settings>): Settings {
     _settings.active_channel_configurations = { ...updates.active_channel_configurations }
   } else if (updates.channels) {
     // Legacy API callers still update the selected instance, never other robots.
+    // Clone before editing so a failed save does not mutate previousSettings.
+    _settings.channel_configurations = structuredClone(_settings.channel_configurations ?? {})
     for (const type of Object.keys(updates.channels) as ChannelType[]) {
       const id = _settings.active_channel_configurations?.[type]
       const entry = id ? _settings.channel_configurations?.[id] : undefined
@@ -862,12 +872,24 @@ export function updateSettings(updates: Partial<Settings>): Settings {
         const migrated = migrateChannelConfigurations({ ..._settings, channel_configurations: undefined })
         const legacyId = migrated.active_channel_configurations?.[type]
         if (legacyId) {
-          _settings.channel_configurations = { ..._settings.channel_configurations, [legacyId]: migrated.channel_configurations![legacyId] }
-          _settings.active_channel_configurations = { ..._settings.active_channel_configurations, [type]: legacyId }
+          const profile = migrated.channel_configurations![legacyId]
+          // An inactive card still owns its ID and credentials.
+          const newId = Object.hasOwn(_settings.channel_configurations, legacyId) ? randomUUID() : legacyId
+          if (newId !== legacyId) {
+            const names = new Set(Object.values(_settings.channel_configurations).filter(item => item.type === type).map(item => item.name))
+            const prefix = CHANNEL_NAMES[type]
+            let index = 2
+            while (names.has(`${prefix}(${index})`)) index++
+            profile.name = `${prefix}(${index})`
+          }
+          _settings.channel_configurations[newId] = { ...profile, id: newId }
+          _settings.active_channel_configurations = { ..._settings.active_channel_configurations, [type]: newId }
         }
       }
     }
   }
+
+  if (updates.channels) _settings = enforceChannelExclusivity(_settings, options.preferredChannel)
 
   _settings.max_chat_attachments = normalizeMaxChatAttachments(_settings.max_chat_attachments)
   _settings.webcli_route_enabled = _settings.webcli_route_enabled === true

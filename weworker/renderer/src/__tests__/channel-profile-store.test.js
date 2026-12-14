@@ -19,7 +19,15 @@ test('QR retry stays bound to its original profile and never uses another robot 
   const requests = []
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     const body = JSON.parse(options.body); requests.push(body)
-    return failed ? Response.json({}, { status: 503 }) : Response.json({ qq: { enabled: true }, configurations: { second: profile('second', 'qq', 'fixture-new') }, active_ids: { qq: 'second' } })
+    if (failed) return Response.json({}, { status: 503 })
+    return Response.json({
+      qq: { enabled: true },
+      configurations: {
+        ...useSettingsStore.getState().channels.configurations,
+        second: { ...profile('second', 'qq', 'fixture-new'), config: { enabled: true, app_id: 'fixture-new' } },
+      },
+      active_ids: { qq: 'second' },
+    })
   })
   const credentials = { app_id: 'fixture-new', app_secret: 'fixture-secret' }
   await assert.rejects(useSettingsStore.getState().saveChannelProfileQr('second', credentials), /重试保存/)
@@ -27,6 +35,7 @@ test('QR retry stays bound to its original profile and never uses another robot 
   assert.equal(useSettingsStore.getState().channelProfileQrPending.first, undefined)
   failed = false
   await useSettingsStore.getState().saveChannelProfileQr('second')
+  assert.ok(useSettingsStore.getState().channels.configurations.other)
   assert.ok(requests.every(body => body.id === 'second' && body.channel === 'qq'))
   assert.ok(requests.every(body => body.action === 'qr-import'))
   assert.equal(requests[1].config.owner_permission_level, 'qa_only')
@@ -52,11 +61,43 @@ test('out of order responses for different types cannot drop each other profiles
   const qq = useSettingsStore.getState().channelProfileAction('qq', 'delete', 'first')
   const feishu = useSettingsStore.getState().channelProfileAction('feishu', 'add')
   await new Promise(resolve => setImmediate(resolve))
-  replies.feishu(Response.json({ configurations: { other: profile('other', 'feishu'), third: profile('third', 'feishu'), first: profile('first', 'qq') }, active_ids: {} }))
-  await feishu
   replies.qq(Response.json({ configurations: { second: profile('second', 'qq'), other: profile('other', 'feishu') }, active_ids: {} }))
   await qq
+  await new Promise(resolve => setImmediate(resolve))
+  replies.feishu(Response.json({ configurations: { other: profile('other', 'feishu'), third: profile('third', 'feishu'), second: profile('second', 'qq') }, active_ids: {} }))
+  await feishu
+  await qq
   assert.deepEqual(Object.keys(useSettingsStore.getState().channels.configurations).sort(), ['other', 'second', 'third'])
+})
+
+test('channel toggles reconcile the full cross-type snapshot after mutual exclusion', async t => {
+  setup(t)
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body)
+    assert.equal(body.channel, 'feishu')
+    assert.equal(body.action, 'activate')
+    const other = profile('other', 'feishu')
+    return Response.json({
+      qq: { enabled: false, app_id: 'fixture-old' },
+      feishu: { enabled: true, app_id: 'fixture-new' },
+      wecom: { enabled: false, bot_id: 'fixture-bot' },
+      weixin: { enabled: false, base_url: 'https://example.invalid' },
+      configurations: {
+        first: profile('first', 'qq', 'fixture-old'),
+        second: { ...profile('second', 'feishu', 'fixture-new'), config: { app_id: 'fixture-new', enabled: true } },
+        other,
+      },
+      active_ids: { feishu: 'second' }, selected_id: 'second',
+    })
+  })
+  await useSettingsStore.getState().channelProfileAction('feishu', 'activate', 'second')
+  const channels = useSettingsStore.getState().channels
+  assert.equal(channels.qq.enabled, false)
+  assert.equal(channels.feishu.enabled, true)
+  assert.equal(channels.wecom.enabled, false)
+  assert.equal(channels.weixin.enabled, false)
+  assert.deepEqual(channels.active_ids, { feishu: 'second' })
+  assert.equal(channels.configurations.first.config.enabled, false)
 })
 
 test('connectivity tests carry the exact profile ID for masked credential lookup', async t => {
