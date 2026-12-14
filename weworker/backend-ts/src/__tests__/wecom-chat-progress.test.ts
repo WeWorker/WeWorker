@@ -45,10 +45,18 @@ function bot() {
     authorize: () => ({ kind: 'allow', mode: 'full' }), memoryScope: () => ({ user: 'example-user' }), chatOptions: () => ({}),
   })
   ;(channel as any)._send = (frame: any) => replies.push(frame.body.stream.content)
-  return { channel, replies, send: (text = 'Example request') => (channel as any)._onMessage({
-    headers: { req_id: 'example-request' },
-    body: { from: { userid: 'example-user' }, chattype: 'single', msgtype: 'text', text: { content: text } },
-  }) as Promise<void> }
+  const receive = (body: Record<string, unknown>) => (channel as any)._onMessage({
+    headers: { req_id: 'example-request' }, body: { from: { userid: 'example-user' }, ...body },
+  }) as Promise<void>
+  return {
+    channel, replies,
+    send: (text = 'Example request', chatType: 'single' | 'group' = 'single') => receive({
+      chattype: chatType, msgtype: 'text', text: { content: text },
+    }),
+    sendMixed: (items: Array<Record<string, unknown>>, chatType: 'single' | 'group' = 'single') => receive({
+      chattype: chatType, msgtype: 'mixed', mixed: { msg_item: items },
+    }),
+  }
 }
 beforeEach(() => {
   fixture.messages = []
@@ -57,6 +65,48 @@ beforeEach(() => {
   fixture.resolveModel.mockImplementation((_id, settings) => settings)
 })
 afterEach(() => { expect(listBackgroundChatRuns()).toEqual([]) })
+
+it.each([
+  {
+    label: 'removes only a leading group bot mention and preserves @prod filenames',
+    text: '@ExampleBot inspect filename@prod_1883-example.tar.gz',
+    chatType: 'group' as const,
+    expected: 'inspect filename@prod_1883-example.tar.gz',
+  },
+  {
+    label: 'preserves @prod filenames in a group message without a mention',
+    text: 'inspect filename@prod_1883-example.tar.gz',
+    chatType: 'group' as const,
+    expected: 'inspect filename@prod_1883-example.tar.gz',
+  },
+  {
+    label: 'removes the leading bot mention but preserves later @ tokens',
+    text: '@ExampleBot ask @ExampleUser about filename@prod_1883-example.tar.gz',
+    chatType: 'group' as const,
+    expected: 'ask @ExampleUser about filename@prod_1883-example.tar.gz',
+  },
+  {
+    label: 'does not strip a textual @ in single chats',
+    text: '@ExampleBot inspect filename@prod_1883-example.tar.gz',
+    chatType: 'single' as const,
+    expected: '@ExampleBot inspect filename@prod_1883-example.tar.gz',
+  },
+])('$label', async ({ text, chatType, expected }) => {
+  const b = bot()
+  await b.send(text, chatType)
+  expect(fixture.messages.find(message => message.role === 'user')?.content).toEqual([{ type: 'text', text: expected }])
+})
+
+it('preserves @ tokens across mixed-message text parts after the leading group mention', async () => {
+  const b = bot()
+  await b.sendMixed([
+    { msgtype: 'text', text: { content: '@ExampleBot inspect ' } },
+    { msgtype: 'text', text: { content: '@ExampleUser filename@prod_1883-example.tar.gz' } },
+  ], 'group')
+  expect(fixture.messages.find(message => message.role === 'user')?.content).toEqual([{
+    type: 'text', text: 'inspect\n@ExampleUser filename@prod_1883-example.tar.gz',
+  }])
+})
 
 it('runs the direct WeCom stream with its conversation model snapshot', async () => {
   const snapshot = { api_key: 'placeholder-local', model: 'example-local' }

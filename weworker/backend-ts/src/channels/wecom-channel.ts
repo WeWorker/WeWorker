@@ -56,7 +56,9 @@ function splitMessage(text: string): string[] {
 }
 
 function stripAtMention(content: string): string {
-  return content.replace(/@\S+\s?/g, '').trim()
+  // Group callbacks prefix the robot mention. Do not remove later @ tokens:
+  // filenames and package coordinates commonly contain forms such as name@prod.
+  return content.replace(/^\s*@[^\s@]+\s+/, '').trim()
 }
 
 /** 按内容魔数推断扩展名；回调里没有原始文件名。 */
