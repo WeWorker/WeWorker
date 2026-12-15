@@ -76,7 +76,10 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
   if (!grant) return run({ WEBCLI_DESKTOP_REQUIRED: '1' })
   const sessionId = workId || randomUUID()
   for (let attempt = 0; ; attempt++) {
-    const lease = await broker({ ...grant, sessionId, taskId: randomUUID() }, signal)
+    // Only approved foreground chat writes can request a native file picker.
+    const interactiveFiles = Boolean(workId && request.requireEmbedded && writeAuthorized && grant.write
+      && (grant.runner === 'page' || grant.runner === 'background'))
+    const lease = await broker({ ...grant, sessionId, taskId: randomUUID(), interactiveFiles }, signal)
     if (!lease.id) throw denied('HOST_BINDING_CHANGED')
     try {
       if (!lease.env?.WEBCLI_HOST_ENDPOINT || !lease.env.WEBCLI_HOST_TOKEN) throw denied('HOST_BINDING_CHANGED')

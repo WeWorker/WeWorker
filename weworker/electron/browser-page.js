@@ -150,7 +150,7 @@ async function setFileInput(contents, payload, grant, check) {
 
 /** No browser-level debugging endpoint is enabled. The local CDP session never
  * leaves main and exposes only helpers on this task's own WebContentsView. */
-export async function runAdapterPage({ contents, request, grant, signal, navigate, assertPage, helper, scope }) {
+export async function runAdapterPage({ contents, request, grant, signal, navigate, assertPage, helper, scope, selectFiles }) {
   if (typeof request.script !== 'string' || request.script.length > maxResult) fail('HOST_INVALID_PAGE_REQUEST', 'Invalid script.')
   const api = contents.debugger
   await navigate(request.initialUrl)
@@ -167,10 +167,12 @@ export async function runAdapterPage({ contents, request, grant, signal, navigat
         switch (action) {
           case 'network_capture_start': return capture.start(payload)
           case 'network_capture_read': return capture.read(payload, signal)
-          case 'set_file_input':
+          case 'set_file_input': {
             if (uploaded) fail('HOST_ALREADY_DISPATCHED', 'Upload cannot be repeated.')
             uploaded = true
-            return setFileInput(contents, payload, grant, check)
+            const { files } = await selectFiles(payload, check)
+            return setFileInput(contents, payload, files ? { ...grant, files } : grant, check)
+          }
           default: return helper(action, payload, check)
         }
       }, check)

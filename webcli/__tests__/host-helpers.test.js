@@ -23,6 +23,25 @@ function setup(args = {}, safety = 'read') {
 }
 
 describe('browser host helpers', () => {
+  it('requires approval from the desktop for every file and reads only the bytes returned by that host', async () => {
+    vi.stubEnv('WEBCLI_HOST_CONTEXT_V1', '1');
+    try {
+      const path = join(tmpdir(), 'missing-desktop-file.txt');
+      const { helper, send } = setup({ path }, 'write');
+      send.mockRejectedValueOnce(Object.assign(new Error('Denied'), { code: 'HOST_FILE_DENIED' }));
+      await expect(helper.request('backend_file_read', { path })).rejects.toMatchObject({ code: 'HOST_FILE_DENIED' });
+      await expect(helper.request('backend_xlsx_read', { path: path + '.xlsx' })).rejects.toMatchObject({ code: 'HOST_FILE_DENIED' });
+      expect(send).toHaveBeenCalledTimes(1);
+      send.mockResolvedValueOnce({ content: 'authorized', encoding: 'utf8', size: 10 });
+      expect(await helper.request('backend_file_read', { path })).toMatchObject({ content: 'authorized', path });
+      const { default: XLSX } = await import('xlsx');
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['authorized']]), 'Fixture');
+      send.mockResolvedValueOnce({ content: XLSX.write(book, { type: 'base64' }), encoding: 'base64', size: 128 });
+      expect(await helper.request('backend_xlsx_read', { path })).toMatchObject({ sheetName: 'Fixture', rows: [['authorized']] });
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it('uses the reviewed provider gate and refuses duplicate calls and foreign credential scopes', async () => {
     const { helper, send } = setup({ limit: 2 });
     fixture.execute.mockImplementation(async request => {

@@ -11,6 +11,7 @@ import { cookieStatus, fail } from './browser-session.js'
 import { buildAdapterEnvironment } from './adapter-environment.js'
 import { websiteAccounts } from './browser-accounts.js'
 import { createBrowserTargets } from './browser-targets.js'
+import { chooseBrowserFiles } from './browser-files.js'
 
 const validModes = new Set(['embedded', 'dedicated', 'system'])
 const runFile = promisify(execFile)
@@ -52,6 +53,26 @@ export async function createDesktopBrowserService({
   electron, sdk, mode, sites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
 }) {
   let selected = ''
+  let selectionRevision = 0
+  let picking = false
+  async function selectFiles(task, action, payload, authority, check) {
+    if (!task.isCurrent() || picking) fail('HOST_FILE_DENIED', 'This task cannot select files.')
+    const revision = selectionRevision
+    const validate = () => {
+      task.signal.throwIfAborted()
+      if (task.released || task.phase !== 'running' || task.pause || !task.isCurrent() || revision !== selectionRevision) {
+        fail('HOST_FILE_DENIED', 'The task changed during file selection.')
+      }
+      if (task.contents) check()
+    }
+    picking = true
+    try {
+      validate()
+      const result = await chooseBrowserFiles(electron.dialog, action, payload, authority, sdk.scopedBrowserUrl)
+      validate()
+      return result
+    } finally { picking = false }
+  }
   const tasks = new Map()
   const states = new Map()
   const accounts = websiteAccounts(stateDir, profile || 'public')
@@ -161,6 +182,7 @@ export async function createDesktopBrowserService({
       isCurrent: () => !internal && (selected === grant.sessionId || grant.sessionId === 'settings'),
     })
     task.internal = internal
+    if (!internal && grant.interactiveFiles === true && grant.sessionId !== 'settings') task.selectFiles = selectFiles
     tasks.set(task.id, task)
     let control
     const channel = await sdk.createBrowserHost({ invocation: grant, driver: task, timeoutMs,
@@ -170,7 +192,7 @@ export async function createDesktopBrowserService({
     if (grant.runner === 'toolkit' && targets) {
       try { control = await targets.channel(grant) } catch (error) { task.close(); throw error }
     }
-    return { id: task.id, env: { ...channel.env, ...(control && { ...control.env, ...modeEnv }),
+    return { id: task.id, env: { ...channel.env, WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
       ...(stateDir ? { WEBCLI_HOST_STATE_DIR: stateDir } : {}) } }
   }
   const login = async task => {
@@ -210,7 +232,7 @@ export async function createDesktopBrowserService({
     tasks: () => [...tasks.values()].filter(task => !task.internal).map(task => task.status()),
     hide() { targets?.hide(); for (const task of tasks.values()) task.hide() },
     select(sessionId) {
-      if (sessionId !== selected) targets?.hide()
+      if (sessionId !== selected) { targets?.hide(); selectionRevision++ }
       selected = typeof sessionId === 'string' ? sessionId : ''
       for (const task of tasks.values()) if (task.grant.sessionId !== selected) task.hide()
     },

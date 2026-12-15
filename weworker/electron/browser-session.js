@@ -233,16 +233,20 @@ export async function readGrantedFile(payload, grant) {
   } finally { await handle.close() }
 }
 
+export const validDownloadName = filename => typeof filename === 'string'
+  && /^[\p{L}\p{N}_ .-]{1,180}\.(?:txt|pdf|png|jpe?g|csv|json)$/iu.test(filename)
+  && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(filename)
+
 /** Explicit downloads are separate from Chromium's blocked automatic downloads.
  * Only a specific, new output file for a specific URL can be authorized. */
-export async function downloadGrantedFile(profile, payload, scope, grant, signal) {
+export async function downloadGrantedFile(profile, payload, scope, grant, signal, selectedPath) {
   const deny = () => fail('HOST_FILE_DENIED', 'Download permission required.')
-  const entry = grant.downloads?.find(item => item.url === payload.url && item.filename === payload.filename)
+  const entry = selectedPath ? { path: selectedPath, url: payload.url, filename: payload.filename }
+    : grant.downloads?.find(item => item.url === payload.url && item.filename === payload.filename)
   if (!entry || !grant.write || !grant.writeAuthorized || payload.saveAs
     || typeof entry.path !== 'string' || !path.isAbsolute(entry.path) || /^[/\\]{2}/.test(entry.path)
-    || !Object.values(grant.args || {}).flat().includes(entry.path)
-    || path.basename(entry.path) !== entry.filename || !/^[\p{L}\p{N}_ .-]{1,180}\.(?:txt|pdf|png|jpe?g|csv|json)$/iu.test(entry.filename)
-    || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(entry.filename)) deny()
+    || (!selectedPath && !Object.values(grant.args || {}).flat().includes(entry.path))
+    || path.basename(entry.path) !== entry.filename || !validDownloadName(entry.filename)) deny()
   const response = await sessionFetch(profile, { url: entry.url }, scope, grant, signal, true)
   if (!response.ok || !response.body.length || /html/i.test(response.headers['content-type'])) fail('HOST_DOWNLOAD_FAILED', 'No downloadable data.')
   const parent = path.dirname(entry.path)

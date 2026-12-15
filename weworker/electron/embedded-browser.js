@@ -167,11 +167,25 @@ export class EmbeddedTask {
     return check
   }
 
+  async fileSelection(action, payload, grant, check) {
+    if (!this.selectFiles) return {}
+    if (this.filesDenied || (this.selections ?? 0) >= 32) fail('HOST_FILE_DENIED', 'File request declined.')
+    this.selections = (this.selections || 0) + 1
+    try { return await this.selectFiles(this, action, payload, grant, check) }
+    catch (error) { this.filesDenied = true; throw error }
+  }
+
   async helper(action, payload, grant, check = () => this.assertPage()()) {
     if (action === 'backend_fetch' || (action === 'browser_fetch' && !this.contents)) return sessionFetch(this.session, payload, this.scope, grant, this.signal)
     if (action === 'cookies_get') return readCookies(this.session, payload, this.scope, grant)
-    if (action === 'download') return downloadGrantedFile(this.session, payload, this.scope, grant, this.signal)
-    if (action === 'backend_file_read') return readGrantedFile(payload, grant)
+    if (action === 'download') {
+      const { destination } = await this.fileSelection(action, payload, grant, check)
+      return downloadGrantedFile(this.session, payload, this.scope, grant, this.signal, destination)
+    }
+    if (action === 'backend_file_read') {
+      const { files } = await this.fileSelection(action, payload, grant, check)
+      return readGrantedFile(payload, files ? { ...grant, files } : grant)
+    }
     if (!this.contents && !this.revision && ['main_world_eval', 'storage_get'].includes(action)) {
       fail('PAGE_CONTEXT_REQUIRED', 'This task has no page context.')
     }
@@ -237,6 +251,7 @@ export class EmbeddedTask {
       this.scope(message.initialUrl, grant.pageHosts)
       return runAdapterPage({
         contents: this.createPage(), request: message, grant, signal, scope: this.scope,
+        selectFiles: (payload, check) => this.fileSelection('set_file_input', payload, grant, check),
         navigate: url => this.navigate(this.scope(url, grant.pageHosts).href),
         assertPage: () => this.assertPage(), helper: (action, payload, check) => this.helper(action, payload, grant, check),
       })

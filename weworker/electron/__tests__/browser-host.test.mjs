@@ -15,6 +15,7 @@ import { cookieStatus, downloadGrantedFile, readGrantedFile, sessionFetch, uploa
 import { screenshotDestination } from '../browser-screenshot.js'
 import { desktopScreenshotGrant } from '../../../webcli/desktop-grant.js'
 import { EmbeddedTask } from '../embedded-browser.js'
+import { chooseBrowserFiles } from '../browser-files.js'
 
 const invocation = () => ({
   sessionId: 'one', taskId: randomUUID(), args: { id: '0042', nested: { __confirmed: 'business' } },
@@ -183,6 +184,47 @@ test('login evidence and upload files require matching declarations and exact or
   for (const change of [{ files: [] }, { args: {} }, { write: false }, { writeAuthorized: false }]) {
     assert.throws(() => uploadFiles([file], { ...grant, ...change }), { code: 'HOST_FILE_DENIED' })
   }
+})
+
+test('file arguments never replace an explicit native choice for the current tool', async () => {
+  const file = fs.realpathSync.native(import.meta.filename)
+  const destination = path.join(path.dirname(file), 'result.txt')
+  const grant = { ...invocation(), args: { file, destination }, toolId: 'example.com.upload',
+    runner: 'page', write: true, writeAuthorized: true, interactiveFiles: true }
+  const denied = { code: 'HOST_FILE_DENIED' }
+  let count = 0
+  let chosen = file
+  const dialog = {
+    async showOpenDialog(options) {
+      count++
+      assert.match(options.title, /example\.com\.upload/)
+      assert.equal(options.defaultPath, undefined)
+      return { canceled: !chosen, filePaths: [chosen] }
+    },
+    async showSaveDialog(options) {
+      count++
+      assert.equal(options.defaultPath, 'result.txt')
+      assert.match(options.title, /https:\/\/example\.com/)
+      return { canceled: !chosen, filePath: chosen }
+    },
+  }
+  const choose = (action, payload, changes) => chooseBrowserFiles(dialog, action, payload, { ...grant, ...changes }, sdk.scopedBrowserUrl)
+  for (const change of [{ interactiveFiles: false }, { write: false }, { writeAuthorized: false }, { runner: 'toolkit' }, { args: {} }]) {
+    await assert.rejects(choose('backend_file_read', { path: file }, change), denied)
+  }
+  const save = { filename: 'result.txt', url: 'https://example.com/download' }
+  await assert.rejects(choose('download', { ...save, url: 'https://example.org/' }), scopeDenied)
+  await assert.rejects(choose('download', { ...save, filename: '../result.txt' }), denied)
+  assert.equal(count, 0)
+  assert.deepEqual(await choose('backend_file_read', { path: file }), { files: [file] })
+  assert.deepEqual(await choose('set_file_input', { files: [file] }), { files: [file] })
+  chosen = undefined
+  await assert.rejects(choose('backend_file_read', { path: file }), denied)
+  await assert.rejects(choose('download', save), denied)
+  chosen = destination
+  await assert.rejects(choose('set_file_input', { files: [file] }), denied)
+  assert.deepEqual(await choose('download', save), { destination })
+  assert.equal(count, 6)
 })
 
 test('downloads and screenshots require an exact local target and never overwrite files', async () => {

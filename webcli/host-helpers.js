@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { invokeHostCli } from './host-cli-runtime.js';
 import { executeHostCli } from './host-cli-provider.js';
 import { resolveAdapterCall } from './adapter-host.js';
@@ -47,6 +47,24 @@ export function createHostHelpers(match, args, send, controller = new AbortContr
       // File inputs must originate in the invocation, not in a site response.
       const paths = Object.values(args).flat().filter(value => typeof value === 'string');
       if (!paths.includes(payload.path)) throw hostError('HOST_FILE_DENIED', 'The file must be supplied in the original command arguments.');
+      if (process.env.WEBCLI_HOST_CONTEXT_V1 === '1') {
+        // The desktop, not the Adapter, owns file selection. Parse spreadsheets
+        // only from the approved bytes. Never reopen a path in this process.
+        const read = await send({ operation: 'adapter.helper', action: 'backend_file_read', payload: {
+          path: payload.path, encoding: action === 'backend_xlsx_read' || payload.encoding === 'base64' ? 'base64' : 'utf8',
+          maxBytes: payload.maxBytes,
+        } });
+        if (action === 'backend_file_read') {
+          const md5 = payload.hash === 'md5' ? createHash('md5').update(Buffer.from(read.content, read.encoding)).digest('hex') : undefined;
+          return { ...read, path: payload.path, ...(md5 && { md5 }) };
+        }
+        const { default: XLSX } = await import('xlsx');
+        const book = XLSX.read(read.content, { type: 'base64', cellDates: false });
+        const sheetName = payload.sheet || book.SheetNames[0];
+        if (!sheetName || !Object.hasOwn(book.Sheets, sheetName)) throw hostError('HOST_FILE_DENIED', 'Worksheet unavailable.');
+        const rows = XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, defval: '', raw: false });
+        return { path: payload.path, sheetName, rows, size: read.size };
+      }
       const helpers = await import('./bridge.js');
       return action === 'backend_file_read' ? helpers.handleBackendRuntimeFileRead(payload) : helpers.handleBackendRuntimeXlsxRead(payload);
     }
