@@ -10,6 +10,7 @@ import { EmbeddedTask } from './embedded-browser.js'
 import { cookieStatus, fail } from './browser-session.js'
 import { buildAdapterEnvironment } from './adapter-environment.js'
 import { websiteAccounts } from './browser-accounts.js'
+import { createBrowserTargets } from './browser-targets.js'
 
 const validModes = new Set(['embedded', 'dedicated', 'system'])
 const runFile = promisify(execFile)
@@ -48,19 +49,38 @@ const stateKey = (site, accountId) => JSON.stringify([site.profile || 'public', 
 /** Local desktop authority. Only Backend receives the issuing key. Tasks use
  * separate per-invocation channels and only handles ever enter the renderer. */
 export async function createDesktopBrowserService({
-  electron, sdk, mode, sites, profile, checkCommand, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
+  electron, sdk, mode, sites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
 }) {
   let selected = ''
   const tasks = new Map()
   const states = new Map()
   const accounts = websiteAccounts(stateDir, profile || 'public')
+  const siteEntries = () => typeof sites === 'function' ? sites() : sites
+  const findSite = url => {
+    const matches = [...siteEntries().values()].filter(site => {
+      try { sdk.scopedBrowserUrl(url, loginScope(site).pageHosts); return true } catch { return false }
+    })
+    if (matches.length > 1) fail('HOST_ACCOUNT_UNAVAILABLE', '此网址对应多个网站，需要先确认账号。')
+    return matches[0]
+  }
+  const targets = authorizeTarget && await createBrowserTargets({
+    electron, sdk, mode,
+    async authorize(origin) {
+      const site = findSite(origin)
+      const selected = site && accounts.describe(site.name, () => 'unknown')
+      if (!await authorizeTarget(origin, selected?.accountLabel)) return null
+      if (selected?.browserProfile && accounts.active(site.name) !== selected.browserProfile) {
+        fail('HOST_BINDING_CHANGED', '网站账号已变化。')
+      }
+      return { profile, siteName: site?.name, accountId: selected?.browserProfile }
+    },
+  })
   const enrolling = new Map()
   const provisional = site => {
     if (!enrolling.has(site)) enrolling.set(site, accounts.pending(site))
     return enrolling.get(site)
   }
-  const busy = site => [...tasks.values()].some(task => task.grant.siteName === site)
-  const siteEntries = () => typeof sites === 'function' ? sites() : sites
+  const busy = site => targets?.busy(site) || [...tasks.values()].some(task => task.grant.siteName === site)
   const siteFor = grant => {
     const tool = grant.toolId || grant.tool
     return [...siteEntries().values()].find(site => site.digest === grant.digest && site.profile === grant.profile
@@ -96,8 +116,10 @@ export async function createDesktopBrowserService({
     }
     if (task.released) return false
     if (result === true && task.grant.manageAccount) {
+      const previous = accounts.describe(manifest.name, () => 'unknown').browserProfile
       result = accounts.verify(manifest.name, task.grant.accountId, identity)
       if (result) enrolling.delete(manifest.name)
+      if (result && previous !== task.grant.accountId) targets?.forget(manifest.name)
     }
     states.set(stateKey(manifest, task.grant.accountId), result === true ? 'logged_in' : result === false ? 'logged_out' : 'unknown')
     return result === true
@@ -128,12 +150,9 @@ export async function createDesktopBrowserService({
         grant.accountLabel = status.accounts.find(row => row.browserProfile === grant.accountId)?.accountLabel
       }
     } else if (grant.tool === 'screenshot' && !grant.accountId) {
-      const matches = [...siteEntries().values()].filter(site => {
-        try { sdk.scopedBrowserUrl(grant.args.url, loginScope(site).pageHosts); return true } catch { return false }
-      })
-      if (matches.length > 1) fail('HOST_ACCOUNT_UNAVAILABLE', '截图网址对应多个网站，需要先确认账号。')
-      if (matches.length) {
-        grant.siteName = matches[0].name
+      const site = findSite(grant.args.url)
+      if (site) {
+        grant.siteName = site.name
         grant.accountId = accounts.active(grant.siteName) || provisional(grant.siteName)
       }
     }
@@ -143,11 +162,16 @@ export async function createDesktopBrowserService({
     })
     task.internal = internal
     tasks.set(task.id, task)
+    let control
     const channel = await sdk.createBrowserHost({ invocation: grant, driver: task, timeoutMs,
-      onRelease: () => tasks.delete(task.id) }).catch(error => { tasks.delete(task.id); throw error })
+      onRelease: () => { control?.close(); tasks.delete(task.id) } }).catch(error => { tasks.delete(task.id); throw error })
     task.close = channel.close
     task.signal = channel.signal
-    return { id: task.id, env: { ...channel.env, ...(stateDir ? { WEBCLI_HOST_STATE_DIR: stateDir } : {}) } }
+    if (grant.runner === 'toolkit' && targets) {
+      try { control = await targets.channel(grant) } catch (error) { task.close(); throw error }
+    }
+    return { id: task.id, env: { ...channel.env, ...(control && { ...control.env, ...modeEnv }),
+      ...(stateDir ? { WEBCLI_HOST_STATE_DIR: stateDir } : {}) } }
   }
   const login = async task => {
     const site = siteFor(task.grant)?.name
@@ -177,13 +201,16 @@ export async function createDesktopBrowserService({
     return lease
   }, { maxBytes: 3 * 1024 * 1024 })
   const probe = await sdk.listenBrowserHost('/webcli/mode/v1', async () => ({ mode: mode() }), { maxBytes: 64 })
+  const modeEnv = { WEBCLI_MODE_ENDPOINT: probe.endpoint, WEBCLI_MODE_TOKEN: probe.token }
   return {
-    explorationEnv: { WEBCLI_MODE_ENDPOINT: probe.endpoint, WEBCLI_MODE_TOKEN: probe.token },
+    explorationEnv: { ...modeEnv, ...targets?.env },
     backendEnv: { WEBCLI_DESKTOP_ENDPOINT: broker.endpoint, WEBCLI_DESKTOP_TOKEN: broker.token },
-    busy: () => tasks.size > 0,
+    busy: () => tasks.size > 0 || Boolean(targets?.busy()),
+    invalidateTargets: () => targets?.invalidate(),
     tasks: () => [...tasks.values()].filter(task => !task.internal).map(task => task.status()),
-    hide() { for (const task of tasks.values()) task.hide() },
+    hide() { targets?.hide(); for (const task of tasks.values()) task.hide() },
     select(sessionId) {
+      if (sessionId !== selected) targets?.hide()
       selected = typeof sessionId === 'string' ? sessionId : ''
       for (const task of tasks.values()) if (task.grant.sessionId !== selected) task.hide()
     },
@@ -224,12 +251,14 @@ export async function createDesktopBrowserService({
         if (busy(site)) fail('HOST_BUSY', '请等待该网站的任务结束再修改账号。')
         if (action === 'disconnect') {
           accounts.disconnect(site, browserProfile)
+          targets?.forget(site)
           enrolling.delete(site)
           states.delete(stateKey(manifest, browserProfile))
           return { site, status: 'disconnected' }
         }
         if (action === 'select_account') {
           accounts.select(site, browserProfile)
+          targets?.forget(site)
           return { site, status: 'selected' }
         }
       }
@@ -253,7 +282,8 @@ export async function createDesktopBrowserService({
       return { site, status: 'waiting_user' }
     },
     close() {
-      for (const task of tasks.values()) task.close()
+      targets?.close()
+      for (const task of tasks.values()) task.close?.()
       probe.close()
       broker.close()
     },
@@ -273,6 +303,16 @@ export async function startDesktopBrowser({ electron, repoRoot, mode, notify, us
     electron, sdk, mode, notify, stateDir, userFilesDir,
     profile: env.WEWORKER_BUILD_PROFILE,
     sites: () => sites ??= sdk.builtinBrowserSites(env),
+    async authorizeTarget(origin, accountLabel) {
+      if (!origin.startsWith('https://')) return false
+      const { response } = await electron.dialog.showMessageBox({
+        type: 'question', buttons: ['取消', '允许本次探索'], defaultId: 0, cancelId: 0,
+        message: '允许网站探索操作此网站？',
+        detail: origin + '\n' + (accountLabel ? '将使用网站连接中的' + accountLabel + '。' : '将使用独立的空白会话。')
+          + '\n只允许访问此来源的页面。请确认目标与账号正确。',
+      })
+      return response === 1
+    },
     async checkCommand(tool, channel, signal) {
       const childEnv = { ...env, ...channel, ELECTRON_RUN_AS_NODE: '1' }
       for (const key of Object.keys(childEnv)) {

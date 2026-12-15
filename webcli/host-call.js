@@ -1,6 +1,8 @@
 import { businessArgs } from './business-args.js';
 import { prepareHostCall } from './call-identity.js';
 import vm from 'node:vm';
+import { randomUUID } from 'node:crypto';
+import { DOMParser as XMLParser } from '@xmldom/xmldom';
 import { createHostRuntime } from './host-runtime.js';
 import { runHostPageAdapter, isPageCommand } from './host-page.js';
 import { resolveAdapterCall, readAdapterBundle, describeAdapterCatalog } from './adapter-host.js';
@@ -9,6 +11,20 @@ import { adapterHelperPatterns, adapterPagePatterns, adapterPrimaryHost } from '
 import { hostError, requestHost, readHostConfiguration } from './host-client.js';
 import { createHostHelpers } from './host-helpers.js';
 import { usesBackgroundExecution } from './conditional-execution.js';
+
+// A background reader can inspect an XML response without creating a page.
+// Reject declarations of external resources and suppress all parser diagnostics:
+// malformed responses may contain private data.
+class BackgroundDOMParser {
+  parseFromString(input, type) {
+    const invalid = () => { throw hostError('HOST_INVALID_XML', 'Invalid or unsupported XML response.'); };
+    if (typeof input !== 'string' || !['application/xml', 'text/xml', 'application/xhtml+xml'].includes(type)
+      || Buffer.byteLength(input) > 4 * 1024 * 1024 || /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(input)) invalid();
+    try {
+      return new XMLParser({ onError: invalid }).parseFromString(input, type);
+    } catch { invalid(); }
+  }
+}
 
 /** Installed Adapter code runs in the CLI child, never in the Electron main process. */
 export async function runHostBackgroundAdapter(match, args, send) {
@@ -35,6 +51,7 @@ export async function runHostBackgroundAdapter(match, args, send) {
   try {
     const runtime = createHostRuntime(adapter.name, route, helpers.request, authorized);
     const context = vm.createContext({ location: new URL(initialUrl), URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, Blob, FormData,
+      DOMParser: BackgroundDOMParser, crypto: Object.freeze({ randomUUID }),
       setTimeout: schedule, clearTimeout: timer => { timers.delete(timer); clearTimeout(timer); },
       __webmcpWecliRuntime: runtime,
       __webmcpRegister: definition => {
@@ -99,9 +116,13 @@ export async function callHost(toolName, args = {}, options = {}) {
       throw hostError('HOST_UNSUPPORTED_RUNTIME', 'This command needs a managed target lease.');
     }
     const clean = businessArgs(args);
+    // Pure Toolkit manifests declare their domains in runtime_allowed_hosts.
+    // A selected package without a target cannot request browser access.
+    const hosts = adapterHelperPatterns(adapter.manifest);
+    if (!hosts.length) throw hostError('HOST_SCOPE_DENIED', 'Toolkit requires a declared website.');
     await prepareHostCall(send, { operation: 'adapter.prepare', name: adapter.name,
       commandId: command.id, digest: snapshot.digest, profile: snapshot.profile,
-      hosts: adapterHelperPatterns(adapter.manifest), pageHosts: adapterPagePatterns(adapter.manifest),
+      hosts, pageHosts: hosts,
       initialUrl: adapter.manifest.homepage_url, write: command.safety === 'write' }, clean);
     const { runToolkitTool } = await import('./toolkit-runner.js');
     const { join } = await import('node:path');

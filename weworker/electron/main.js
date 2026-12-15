@@ -514,6 +514,7 @@ ipcMain.handle('app-settings:set', async (_event, patch = {}) => {
         else await browserClient.request('set_mode', { mode })
         saveDesktopBrowserMode(app.getPath('userData'), mode)
       }
+      desktopBrowser?.invalidateTargets()
       browserMode = mode
     }
   }

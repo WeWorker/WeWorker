@@ -95,11 +95,12 @@ export class EmbeddedTask {
     // A hidden WebContentsView has no compositor surface on some Windows hosts.
     // Offscreen rendering provides frames without ever showing an operator window.
     const offscreen = this.offscreen = ['browser.screenshot', 'screenshot'].includes(this.grant.tool)
-    const win = this.window = offscreen ? new BrowserWindow({ ...options, useContentSize: true, width: 1440, height: 900, webPreferences: { ...webPreferences, offscreen: true } })
+    const single = offscreen || this.grant.tool === 'website.target'
+    const win = this.window = single ? new BrowserWindow({ ...options, useContentSize: true, width: 1440, height: 900, webPreferences: { ...webPreferences, offscreen } })
       : new BaseWindow(options)
-    const view = this.view = offscreen ? win : new WebContentsView({ webPreferences })
+    const view = this.view = single ? win : new WebContentsView({ webPreferences })
     const contents = view.webContents
-    if (!offscreen) {
+    if (!single) {
       win.contentView.addChildView(view)
       const resize = () => {
         const [width, height] = win.getContentSize()
@@ -116,7 +117,7 @@ export class EmbeddedTask {
     guardWebsite(contents, value => this.validate(value), error => {
       this.violation ||= error?.code === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'HOST_SCOPE_DENIED'
       contents.stop()
-    })
+    }, this.grant.tool === 'website.target' ? url => this.scope(url, this.grant.origins) : undefined)
     contents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
       if (!inPlace && isMainFrame) this.revision++
     })
@@ -170,6 +171,9 @@ export class EmbeddedTask {
     if (action === 'cookies_get') return readCookies(this.session, payload, this.scope, grant)
     if (action === 'download') return downloadGrantedFile(this.session, payload, this.scope, grant, this.signal)
     if (action === 'backend_file_read') return readGrantedFile(payload, grant)
+    if (!this.contents && !this.revision && ['main_world_eval', 'storage_get'].includes(action)) {
+      fail('PAGE_CONTEXT_REQUIRED', 'This task has no page context.')
+    }
     check()
     if (action === 'main_world_eval') {
       if (typeof payload.expression !== 'string' || payload.expression.length > 256 * 1024) fail('INVALID_ARGS', 'Invalid expression.')

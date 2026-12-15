@@ -105,6 +105,15 @@ describe('explicit browser host transport', () => {
     installAdapter({ files: new Map([
       ['manifest.json', JSON.stringify(manifest)],
       ['extension/commands/read.js', `__webcliRegisterCommand('read', args => {
+        const parser = new DOMParser();
+        if (args.limit === 2) return parser.parseFromString('<!DOCTYPE sample><sample/>', 'text/xml');
+        if (args.limit === 3) return parser.parseFromString('<sample>private content', 'application/xml');
+        if (args.limit === 4) return parser.parseFromString('<html/>', 'text/html');
+        if (args.limit === 5) {
+          const doc = parser.parseFromString('<data><item id="0042"><![CDATA[A&B]]></item></data>', 'text/xml');
+          const [item] = doc.documentElement.getElementsByTagName('item');
+          return { id: item.getAttribute('id'), text: item.textContent, uuid: crypto.randomUUID() };
+        }
         setTimeout(() => window.__webmcpWecliRuntime.fetchJson('https://example.com/late'), 50);
         const endpoint = new URL('/api?limit=' + args.limit, window.location.origin);
         return window.__webmcpWecliRuntime.fetchJson(endpoint.href);
@@ -118,6 +127,15 @@ describe('explicit browser host transport', () => {
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(send).toHaveBeenCalledTimes(2);
     await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.read'), { limit: '1' }, send)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    const read = resolveAdapterCall('example.com.read');
+    expect(await runHostBackgroundAdapter(read, { limit: 5 }, send)).toEqual({
+      id: '0042', text: 'A&B', uuid: expect.stringMatching(/^[a-f0-9-]{36}$/),
+    });
+    for (const limit of [2, 3, 4]) {
+      await expect(runHostBackgroundAdapter(read, { limit }, send)).rejects.toMatchObject({
+        code: 'HOST_INVALID_XML', message: 'Invalid or unsupported XML response.',
+      });
+    }
     const write = resolveAdapterCall('example.com.write');
     for (const args of [{}, { __confirmed: false }, { __confirmed: true }]) {
       await expect(runHostBackgroundAdapter(write, args, send)).rejects.toMatchObject({ code: 'HOST_WRITE_AUTHORIZATION_REQUIRED' });

@@ -141,7 +141,9 @@ test('new exploration is an inline URL question and supports existing exploratio
   assert.match(creation, /autoFocus=/)
   assert.match(creation, /api\.createSiteExploration/)
   assert.match(creation, /api\.createExploration/)
-  assert.match(creation, /api\.matchBrowser/)
+  assert.match(creation, /<ToolkitPageActions/)
+  const actions = source.slice(source.indexOf('function ToolkitPageActions'), source.indexOf('function NewExploration'))
+  assert.match(actions, /api\.matchBrowser/)
   assert.ok(source.includes("const [currentId, setCurrentId] = useState(context ? '' : null)"))
   assert.ok(source.includes("selected !== previous.selections[key + '/exploration']"))
 })
@@ -270,6 +272,16 @@ test('model checking and development loading do not add visible progress paragra
   const development = renderToStaticMarkup(React.createElement(Develop, { toolkitId: 'example', tool: { tool_id: 'read_page' }, disabled: false, globalBusy: false }))
   assert.match(development, /class="wx-development-workspace" aria-busy="true"/)
   assert.doesNotMatch(development, /正在加载|正在读取|正在开发/)
+})
+
+test('a dedicated prepare action exists only for single-target Toolkit exploration', () => {
+  const actions = (scopedBrowser, url = 'https://example.com/') => renderToStaticMarkup(
+    React.createElement(components.ToolkitPageActions, { scopedBrowser, context: { tool: { start_url: url } } }),
+  )
+  assert.match(actions(true), /打开起始网址/)
+  assert.match(actions(true, 'file:invalid'), /disabled=""[^>]*>打开起始网址/)
+  assert.doesNotMatch(actions(false), /打开起始网址/)
+  assert.match(actions(false), /检测目标页面/)
 })
 
 test('new URL exploration sends directly from the composer without a separate browser/login step', () => {

@@ -14,6 +14,7 @@ import { desktopBrowserMode, saveDesktopBrowserMode, createDesktopBrowserService
 import { cookieStatus, downloadGrantedFile, readGrantedFile, sessionFetch, uploadFiles } from '../browser-session.js'
 import { screenshotDestination } from '../browser-screenshot.js'
 import { desktopScreenshotGrant } from '../../../webcli/desktop-grant.js'
+import { EmbeddedTask } from '../embedded-browser.js'
 
 const invocation = () => ({
   sessionId: 'one', taskId: randomUUID(), args: { id: '0042', nested: { __confirmed: 'business' } },
@@ -54,6 +55,21 @@ test('plain Node can bind two clients, with no Electron import or global browser
   one.close()
   await assert.rejects(send({ operation: 'adapter.page' }), { code: 'HOST_UNAVAILABLE' })
   assert.equal(two.signal.aborted, false)
+})
+
+test('an absent page has a distinct error from a stale document during background execution', async t => {
+  const grant = invocation()
+  const driver = new EmbeddedTask({ grant, scope: sdk.scopedBrowserUrl })
+  const task = await sdk.createBrowserHost({ invocation: grant, driver })
+  t.after(task.close)
+  const config = readHostConfiguration(task.env)
+  await requestHost(prepare(grant), { config })
+  for (const action of ['main_world_eval', 'storage_get']) {
+    await assert.rejects(requestHost({ operation: 'adapter.helper', action }, { config }), { code: 'PAGE_CONTEXT_REQUIRED' })
+  }
+  assert.equal(driver.contents, undefined)
+  driver.revision = 1
+  await assert.rejects(requestHost({ operation: 'adapter.helper', action: 'storage_get' }, { config }), { code: 'HOST_DOCUMENT_CHANGED' })
 })
 
 test('a package or profile change invalidates a trusted discovery and a login binding', async t => {

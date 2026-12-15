@@ -11,6 +11,7 @@ from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from webwright.tool_runtime.toolkit_runtime import launch_browser as _launch_browser
+from webwright.tool_runtime.toolkit_runtime import target_headers
 from webwright.paths import WebwrightPaths
 from webwright.runtime_launcher import RuntimeLauncher
 
@@ -45,6 +46,13 @@ DEFAULT_USER_DATA_DIR = default_user_data_dir()
 
 
 def urlopen_local_cdp(url_or_request: str | Request, *, timeout: float):
+    url = url_or_request if isinstance(url_or_request, str) else url_or_request.full_url
+    headers = target_headers(cdp_origin(url))
+    if headers:
+        if isinstance(url_or_request, str):
+            url_or_request = Request(url_or_request)
+        for name, value in headers.items():
+            url_or_request.add_unredirected_header(name, value)
     return _OPENER.open(url_or_request, timeout=timeout)
 
 

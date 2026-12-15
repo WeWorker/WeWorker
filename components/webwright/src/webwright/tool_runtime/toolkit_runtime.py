@@ -48,6 +48,12 @@ _PYTHON_TYPES = {
     "array": list,
 }
 _LOCAL_CDP_HOSTS = {"127.0.0.1", "localhost"}
+_TARGET_HEADERS: dict[str, dict[str, str]] = {}
+
+
+def target_headers(origin: str) -> dict[str, str]:
+    """A lease credential stays in memory, never in a URL or runtime state."""
+    return dict(_TARGET_HEADERS.get(origin, {}))
 _CDP_OPENER = build_opener(ProxyHandler({}))
 
 
@@ -75,6 +81,9 @@ class ManagedBrowser:
         if not node or not entry:
             raise RuntimeError("宿主未提供浏览器控制入口，请从 WeWorker 或 WebCLI 运行")
         env = _external_process_environment()
+        for name in list(env):
+            if name.startswith(("WEBCLI_HOST_", "WEBCLI_DESKTOP_", "WEWORKER_MODEL_CONFIG_", "WEWORKER_HTTP_TOKEN")):
+                env.pop(name, None)
         env["ELECTRON_RUN_AS_NODE"] = "1"
         self.process = subprocess.Popen(
             [node, entry, "--internal-browser-control"], stdin=subprocess.PIPE,
@@ -83,6 +92,8 @@ class ManagedBrowser:
         )
         self.responses = queue.Queue()
         self.descriptor = {}
+        self._target_scope = {}
+        self._target_origin = ""
         self.closed = False
         self.lost = False
         self._watched = None
@@ -127,8 +138,22 @@ class ManagedBrowser:
                 raise RuntimeError(f"{error.get('code', 'BROWSER_FAILED')}: {error.get('message', '')}")
             return response["data"]
 
+    def configure_target(self, start_url="", target_id="", instance_id="", manual=False):
+        if os.environ.get("WEBCLI_TARGET_ENDPOINT") and self.request("status").get("scoped"):
+            self._target_scope = {"startUrl": start_url, "targetId": target_id, "instanceId": instance_id, "manual": manual}
+
     def acquire(self, *, resource="", visible=False):
-        self.descriptor = self.request("acquire", resource=resource, visible=visible)
+        self.descriptor = self.request("acquire", resource=resource, visible=visible, **self._target_scope)
+        authorization = self.descriptor.pop("authorization", None)
+        if authorization:
+            parsed = urlsplit(self.descriptor["cdpUrl"])
+            if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port
+                    or self.descriptor["cdpUrl"] != self.http_url or len(authorization) != 64):
+                raise RuntimeError("无效的单页连接。")
+            self._target_origin = self.http_url
+            _TARGET_HEADERS[self._target_origin] = {"Authorization": "Bearer " + authorization}
+        elif self._target_scope:
+            raise RuntimeError("网站任务绑定已失效。")
         return self.descriptor["cdpUrl"]
 
     @property
@@ -143,6 +168,8 @@ class ManagedBrowser:
         if self.closed:
             return
         self.closed = True
+        if self._target_origin:
+            _TARGET_HEADERS.pop(self._target_origin, None)
         self._watched = None
         self.process.stdin.close()
         try:
@@ -566,6 +593,8 @@ class ToolkitBrowserSession:
             _emit_stage("browser.acquiring")
             self.managed_browser = ManagedBrowser()
             resource = resource_key(str(getattr(self.runtime_store, "path", "") or getattr(self.runtime_store, "toolkit_id", "")))
+            if hasattr(self.managed_browser, "configure_target"):
+                await asyncio.to_thread(self.managed_browser.configure_target, str(tool["start_url"]))
             self.cdp_url = await asyncio.to_thread(self.managed_browser.acquire, resource=resource)
             _emit_stage("browser.acquired")
             self.managed_browser.watch_current_task()
@@ -578,7 +607,10 @@ class ToolkitBrowserSession:
         self.playwright = await manager.start()
         _emit_stage("cdp.connecting")
         try:
-            self.browser = await self.playwright.chromium.connect_over_cdp(self.cdp_url)
+            headers = target_headers(self.cdp_url)
+            self.browser = await self.playwright.chromium.connect_over_cdp(
+                self.cdp_url, **({"headers": headers, "no_defaults": True, "is_local": False} if headers else {})
+            )
         except Exception as first_error:
             if self.managed_browser:
                 raise RuntimeRecoveryError(code="browser_unavailable", message="共享浏览器连接失败；不会启动另一个浏览器或重放操作") from first_error
@@ -614,6 +646,8 @@ class ToolkitBrowserSession:
         saved_target_id = str(runtime.get("target_id") or "")
         if self.managed_browser and runtime.get("browser_instance_id") != self.managed_browser.descriptor["instanceId"]:
             saved_target_id = ""
+        if self.managed_browser and target_headers(self.cdp_url):
+            saved_target_id = self.managed_browser.descriptor["targetId"]
         if saved_target_id:
             page = await find_page_by_target_id(self.context, saved_target_id)
             try:
@@ -629,6 +663,8 @@ class ToolkitBrowserSession:
                 self.page = page
 
         if self.page is None:
+            if target_headers(self.cdp_url):
+                raise RuntimeRecoveryError(code="page_recovery_failed", message="网站任务的页面已失效。")
             await self._rebuild_page(tool)
         else:
             if self.managed_browser:

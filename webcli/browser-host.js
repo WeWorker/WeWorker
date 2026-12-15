@@ -9,6 +9,7 @@ import { businessDigest } from './call-identity.js'
 import { HOST_MAX_BYTES, hostError } from './host-client.js'
 import { hostMatchesPattern } from './host-scope.js'
 import { buildAdapterCatalog } from './adapter-catalog.js'
+export { WebSocketServer } from 'ws'
 
 /** Use the same selection and profile digest checks as a normal call.
  * No locally substituted package is granted a built-in login target. */
@@ -76,7 +77,7 @@ export async function listenBrowserHost(pathname, handle, { maxBytes = HOST_MAX_
       res.end(body)
     } catch (error) {
       if (res.destroyed) return
-      const code = /^(?:HOST_[A-Z_]+|AUTH_REQUIRED|INVALID_ARGS|RESULT_UNKNOWN|ADAPTER_EXECUTION_FAILED)$/.test(error?.code)
+      const code = /^(?:HOST_[A-Z_]+|AUTH_REQUIRED|PAGE_CONTEXT_REQUIRED|INVALID_ARGS|RESULT_UNKNOWN|ADAPTER_EXECUTION_FAILED)$/.test(error?.code)
         ? error.code : 'HOST_CALL_FAILED'
       // Do not relay exception messages, URLs, private paths or request data.
       res.end(JSON.stringify({ schemaVersion: 1, ok: false, error: { code, message: 'Browser operation failed (' + code + ').' } }))

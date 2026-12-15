@@ -15,6 +15,29 @@ def _host_browser(*, start=False):
             if not managed_browser_enabled():
                 return function(cdp_url, *args, **kwargs)
             with ManagedBrowser() as control:
+                if hasattr(control, "configure_target"):
+                    import os
+                    if os.environ.get("WEBCLI_TARGET_ENDPOINT"):
+                        target_id = (args[0] if args else kwargs.get("target_id", "")) if function.__name__ in ("browser_target", "browser_activate") else ""
+                        status = control.request("status", targetId=target_id)
+                        if status.get("scoped"):
+                            if function.__name__ == "browser_status":
+                                return {"available": True, "scoped": True, "auto_start_enabled": False, "cdp_url": "", "browser": "Chromium", "web_socket_debugger_url": ""}
+                            if function.__name__ == "browser_target":
+                                return _target_view(status["target"]) if status.get("target") else None
+                            if function.__name__ == "browser_tabs":
+                                return {"tabs": []}
+                            if function.__name__ == "browser_match":
+                                requested = normalize_page_url(args[0] if args else kwargs["url"])
+                                allowed = args[1] if len(args) > 1 else kwargs.get("allowed_domains")
+                                data = control.request("status", startUrl=requested)
+                                candidates = [_target_view(item) for item in data.get("matching", [])
+                                              if allowed is None or page_in_allowed_domains(item["url"], allowed)]
+                                selected = candidates[0] if len(candidates) == 1 else None
+                                return {"status": "exact" if selected else "choose" if candidates else "missing",
+                                        "target": selected, "targets": candidates}
+                            url = (args[0] if args else kwargs.get("url", "")) if function.__name__ == "browser_open" else ""
+                            control.configure_target(url, target_id, kwargs.get("expected_instance_id", ""), manual=True)
                 if start:
                     control.acquire(visible=True)
                 else:

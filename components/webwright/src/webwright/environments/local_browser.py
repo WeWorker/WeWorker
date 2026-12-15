@@ -368,6 +368,7 @@ class LocalBrowserEnvironment:
     async def _prepare_connected_async(self) -> None:
         from playwright.async_api import Error as PlaywrightError, async_playwright
         from webwright.tool_runtime.managed_browser import ManagedBrowser, managed_browser_enabled
+        from webwright.tool_runtime.toolkit_runtime import target_headers
 
         if self._page is not None and self._context is not None:
             return
@@ -386,6 +387,12 @@ class LocalBrowserEnvironment:
         if self.config.browser_mode == "local_cdp":
             if managed_browser_enabled():
                 self._managed_browser = ManagedBrowser()
+                if hasattr(self._managed_browser, "configure_target"):
+                    await asyncio.to_thread(
+                        self._managed_browser.configure_target, self.config.start_url or "",
+                        self._initial_target_id or self._replay_target_id or self._resume_target_id,
+                        self._resume_browser_instance_id,
+                    )
                 await asyncio.to_thread(self._managed_browser.acquire, visible=True)
                 self._managed_browser.watch_current_task()
                 self.config.local_cdp_url = self._managed_browser.http_url
@@ -399,7 +406,10 @@ class LocalBrowserEnvironment:
             else:
                 self._ensure_local_cdp_browser()
             created_target = _ensure_local_cdp_page_target(self.config.local_cdp_url)
-            self._browser = await chromium.connect_over_cdp(self.config.local_cdp_url)
+            headers = target_headers(self.config.local_cdp_url)
+            self._browser = await chromium.connect_over_cdp(
+                self.config.local_cdp_url, **({"headers": headers, "no_defaults": True, "is_local": False} if headers else {})
+            )
             self._connected_over_cdp = True
             self._context = (
                 self._browser.contexts[0]
@@ -407,7 +417,18 @@ class LocalBrowserEnvironment:
                 else await self._browser.new_context(no_viewport=True)
             )
             matched_page = None
-            if self._initial_target_id:
+            if headers:
+                target_id = self._managed_browser.descriptor["targetId"]
+                info = _find_cdp_target_by_id(self.config.local_cdp_url, target_id)
+                if not info or (self.config.allowed_domains is not None
+                                and not page_in_allowed_domains(str(info.get("url", "")), self.config.allowed_domains)):
+                    raise RuntimeError("目标页不在此次网站任务的授权范围。")
+                self._page, self._page_selection_source = await self._match_page_in_context(
+                    context=self._context, target_info=info, last_url="", last_title="", strict_target=True,
+                )
+                if not self._page:
+                    raise RuntimeError("网站任务页面已失效。")
+            elif self._initial_target_id:
                 target_info = _find_cdp_target_by_id(
                     self.config.local_cdp_url, self._initial_target_id
                 )
@@ -551,7 +572,7 @@ class LocalBrowserEnvironment:
             and self._page_selection_source != "new_page"
         )
         navigation_url = self._recovery_navigation_url() if self._resume_recovery_reason else self.config.start_url
-        if navigation_url and not should_skip_start_url:
+        if navigation_url and not should_skip_start_url and not target_headers(self.config.local_cdp_url):
             try:
                 await self._page.goto(navigation_url, wait_until="domcontentloaded")
             except PlaywrightError as exc:

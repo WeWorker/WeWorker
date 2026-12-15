@@ -30,7 +30,7 @@ export default function WebsiteExplorationPage({ sidebarWidth, sidebarCollapsed,
   return <div className="website-exploration wx-page" aria-label="Adapter工坊" aria-busy={status.loading}>
     {messageContextHolder}
     <ExploreWorkspace disabled={unavailable || browser.loading || Boolean(browser.error)} globalBusy={globalBusy} activeExplorationId={activeExploration || ''} activityReady={Boolean(status.data || status.error)}
-      sidebarWidth={sidebarWidth} sidebarCollapsed={sidebarCollapsed} onSidebarResizeStart={onSidebarResizeStart} toolbar={toolbar} notices={notices} />
+      scopedBrowser={browser.data?.scoped === true} sidebarWidth={sidebarWidth} sidebarCollapsed={sidebarCollapsed} onSidebarResizeStart={onSidebarResizeStart} toolbar={toolbar} notices={notices} />
   </div>
 }
 

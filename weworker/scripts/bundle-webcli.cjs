@@ -48,6 +48,7 @@ async function main() {
 await esbuild.build({
   entryPoints: [path.resolve(projectRoot, 'webcli/browser-host.js')],
   bundle: true, platform: 'node', format: 'esm',
+  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
   outfile: path.join(outDir, 'browser-host.mjs'),
 })
 // 1. Bundle webcli/index.js

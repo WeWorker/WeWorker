@@ -22,7 +22,7 @@ import ExplorationStep, { ExplorationLiveActivity, ExplorationStatus } from './E
 
 const EMPTY_ATTACHMENTS = []
 
-export default function ExploreWorkspace({ disabled, globalBusy, modelReady = true, activeExplorationId = '', activityReady = true, sidebarWidth = 260, sidebarCollapsed = false, onSidebarResizeStart, toolbar, notices }) {
+export default function ExploreWorkspace({ disabled, globalBusy, scopedBrowser, modelReady = true, activeExplorationId = '', activityReady = true, sidebarWidth = 260, sidebarCollapsed = false, onSidebarResizeStart, toolbar, notices }) {
   const key = 'site'
   const context = useStore(s => s.explorationContext)
   // null: resolve entry from fresh activity; '': new exploration; ID: explicit record.
@@ -111,7 +111,7 @@ export default function ExploreWorkspace({ disabled, globalBusy, modelReady = tr
     </aside>
     {!sidebarCollapsed && onSidebarResizeStart && <div className="wx-sidebar-resize" role="separator" aria-orientation="vertical" aria-label="调整探索记录列表宽度" onMouseDown={onSidebarResizeStart} />}
     <main className="wx-conversation workspace-canvas">
-    {showNew ? <NewExploration key={context ? context.toolkitId + '/' + context.tool.tool_id : 'site'} context={context} disabled={disabled || globalBusy || !modelReady} modelDisabled={globalBusy} onCreated={onCreated} onBusyChange={setSubmitting} renderHeader={renderHeader} />
+    {showNew ? <NewExploration key={context ? context.toolkitId + '/' + context.tool.tool_id : 'site'} context={context} scopedBrowser={scopedBrowser} disabled={disabled || globalBusy || !modelReady} modelDisabled={globalBusy} onCreated={onCreated} onBusyChange={setSubmitting} renderHeader={renderHeader} />
       : currentId ? <ExplorationDetail key={currentId} id={currentId} title={records.find(item => item.exploration_id === currentId)?.title} developmentReady={!developments.loading && !developments.error} disabled={disabled} globalBusy={globalBusy} modelReady={modelReady} onBusyChange={setSubmitting} renderHeader={renderHeader} />
         : <section className="wx-detail" aria-busy="true">{renderHeader('Adapter工坊')}</section>}
     </main>
@@ -240,7 +240,32 @@ export function ExplorationComposer({ value, onChange, onAction, inputRef, conve
   </div>
 }
 
-function NewExploration({ context, disabled, modelDisabled, onCreated, onBusyChange, renderHeader }) {
+export function ToolkitPageActions({ context, disabled, scopedBrowser, action, setTarget, setTargets }) {
+  const startUrl = context.tool.start_url
+  const choose = async open => {
+    setTarget(null)
+    setTargets([])
+    if (open) {
+      const { target } = await api.openBrowser(startUrl)
+      if (!target?.target_id) throw new Error('未打开起始网址，请确认浏览器模式和网站授权。')
+      setTargets([target])
+      setTarget(target)
+      return
+    }
+    const match = await api.matchBrowser(startUrl, context.toolkitId, context.tool.tool_id)
+    if (!match.targets?.length) throw new Error(scopedBrowser
+      ? '未找到已授权的页面，请先打开起始网址。'
+      : '未找到允许域名内的页面，请在 Agent 浏览器中打开起始网址，或修改 Adapter 允许域名后重新检测')
+    setTargets(match.targets)
+    setTarget(match.target)
+  }
+  return <div className="wx-actions">
+    {scopedBrowser && <button type="button" data-app-button="action" disabled={disabled || !isExplorationUrl(startUrl)} onClick={() => action.run(() => choose(true))}>打开起始网址</button>}
+    <button type="button" data-app-button="action" disabled={disabled} onClick={() => action.run(() => choose(false))}>检测目标页面</button>
+  </div>
+}
+
+function NewExploration({ context, disabled, scopedBrowser, modelDisabled, onCreated, onBusyChange, renderHeader }) {
   const composerInput = useRef(null)
   const tool = context?.tool
   const draftKey = tool ? context.toolkitId + '/' + tool.tool_id + '/new' : 'site/new/instruction'
@@ -283,14 +308,8 @@ function NewExploration({ context, disabled, modelDisabled, onCreated, onBusyCha
             </label>
           </div>
           {tool && <p>{tool.goal}</p>}
-          {tool && <div className="wx-actions">
-            <button type="button" data-app-button="action" disabled={disabled || busy} onClick={() => action.run(async () => {
-              setTarget(null); setTargets([])
-              const match = await api.matchBrowser(startUrl, context.toolkitId, tool.tool_id)
-              if (!match.targets?.length) throw new Error('未找到允许域名内的页面，请在 Agent 浏览器中打开起始网址，或修改 Adapter 允许域名后重新检测')
-              setTargets(match.targets); setTarget(match.target)
-            })}>检测目标页面</button>
-          </div>}
+          {tool && <ToolkitPageActions context={context} disabled={disabled || busy} scopedBrowser={scopedBrowser}
+            action={action} setTarget={setTarget} setTargets={setTargets} />}
           {targets.length > 0 && <label>探索页面<select value={target?.target_id || ''} disabled={busy || disabled} onChange={e => setTarget(targets.find(item => item.target_id === e.target.value) || null)}>
             <option value="" disabled>请选择要探索的页面</option>
             {targets.map(item => <option key={item.target_id} value={item.target_id}>{item.title ? item.title + ' — ' : ''}{item.url}</option>)}

@@ -35,6 +35,11 @@ export function resolveToolkitRuntime(options = {}) {
 
 function toolkitEnvironment(source = process.env) {
   const env = { ...source };
+  // Python only needs its scoped target lease and mode probe. It cannot issue
+  // another desktop task or act as an Adapter host client.
+  for (const name of Object.keys(env)) {
+    if (/^(?:WEBCLI_HOST_|WEBCLI_DESKTOP_|WEWORKER_MODEL_CONFIG_|WEWORKER_HTTP_TOKEN)/.test(name)) delete env[name];
+  }
   delete env.PYTHONHOME;
   delete env.PYTHONPATH;
   env.PYTHONNOUSERSITE = "1";

@@ -51,7 +51,10 @@ export async function connectSharedBrowser({ url = bridgeUrl(resolveBridgeInstan
 }
 
 export async function desktopControlMode(env = process.env) {
-  if (env.WEBCLI_MODE_ENDPOINT === undefined && env.WEBCLI_MODE_TOKEN === undefined) return null;
+  if (env.WEBCLI_MODE_ENDPOINT === undefined && env.WEBCLI_MODE_TOKEN === undefined) {
+    if (env.WEBCLI_TARGET_ENDPOINT || env.WEBCLI_TARGET_TOKEN) throw new Error('缺少桌面浏览器模式查询通道');
+    return null;
+  }
   if (!/^http:\/\/127\.0\.0\.1:\d+\/webcli\/mode\/v1$/.test(env.WEBCLI_MODE_ENDPOINT) || !/^[a-f0-9]{64}$/.test(env.WEBCLI_MODE_TOKEN)) throw new Error('无效的桌面浏览器模式查询通道');
   const result = await fetch(env.WEBCLI_MODE_ENDPOINT, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.WEBCLI_MODE_TOKEN },
@@ -60,6 +63,47 @@ export async function desktopControlMode(env = process.env) {
   const data = result.ok ? await result.json() : null;
   if (!['embedded', 'dedicated', 'system'].includes(data?.mode)) throw new Error('无法核实桌面浏览器模式');
   return data.mode;
+}
+
+function desktopTargetClient(onLost) {
+  const { WEBCLI_TARGET_ENDPOINT: endpoint, WEBCLI_TARGET_TOKEN: token } = process.env;
+  if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/webcli\/target\/v1$/.test(endpoint) || !/^[a-f0-9]{64}$/.test(token)) {
+    throw Object.assign(new Error('网站探索目标通道未绑定。'), { code: 'HOST_UNSUPPORTED_RUNTIME' });
+  }
+  let leaseId;
+  let timer;
+  const send = async (action, params) => {
+    const response = await fetch(endpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ action, params }), redirect: 'error', signal: AbortSignal.timeout(action === 'acquire' ? 44000 : 3500),
+    });
+    if (!response.ok) throw new Error('网站探索目标通道已关闭。');
+    const body = await response.json();
+    if (body?.ok === false) throw Object.assign(new Error('无法使用该网站目标，请检查任务和账号。'), { code: body.error?.code });
+    return body;
+  };
+  const close = async () => {
+    clearInterval(timer);
+    const current = leaseId;
+    leaseId = undefined;
+    if (current) await send('release', { leaseId: current }).catch(() => {});
+  };
+  return {
+    async request(action, params = {}) {
+      if (action === 'acquire' && leaseId) throw new Error('此连接已持有网站任务。');
+      if (['release', 'claim'].includes(action) && (!leaseId || params.leaseId !== leaseId)) throw new Error('网站任务占用已失效。');
+      const body = await send(action, params);
+      if (action === 'acquire') {
+        leaseId = body.leaseId;
+        timer = setInterval(() => send('renew', { leaseId }).catch(() => {
+          if (leaseId) onLost();
+        }), 5000);
+        timer.unref();
+      } else if (action === 'release') { clearInterval(timer); leaseId = undefined; }
+      return body;
+    },
+    close, terminate: close,
+  };
 }
 
 export async function runBrowserControlStdio({
@@ -101,7 +145,12 @@ export async function runBrowserControlStdio({
         message = JSON.parse(line);
         if (!['status', 'acquire', 'claim', 'release'].includes(message.action)) throw new Error('Invalid browser control action');
         if (!client) {
-          if (await desktopControlMode() === 'embedded') {
+          const mode = await desktopControlMode();
+          if (mode === 'embedded' && process.env.WEBCLI_TARGET_ENDPOINT) {
+            client = desktopTargetClient(abortNow);
+            write({ id: message.id, ok: true, data: await client.request(message.action, message.params) }); return;
+          }
+          if (mode === 'embedded') {
             if (message.action === 'status') {
               write({ id: message.id, ok: true, data: { mode: 'embedded', status: 'stopped', cdpReady: false } }); return;
             }
@@ -133,5 +182,5 @@ export async function runBrowserControlStdio({
     return;
   }
   await chain;
-  client?.close();
+  await client?.close();
 }
