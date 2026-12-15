@@ -6,6 +6,7 @@ import { broadcastSSE } from './notifier.js'
 import { assertShellCommand } from './user-directory-access.js'
 import { assertPathInsideUserDirectory, resolveUserDirectoryRoot } from './user-directory-guard.js'
 import { resolveWebcliDir } from './webcli-path.js'
+import { desktopEmbedded, desktopHostConfigured } from './desktop-host.js'
 
 export type TerminalSource = 'ai' | 'user'
 export type TerminalStream = 'stdout' | 'stderr'
@@ -313,6 +314,7 @@ export async function runWeWorkerPowerShell(options: PowerShellRunOptions): Prom
   assertShellCommand(command)
   const cwd = resolveCwd(options.cwd)
   const source = options.source || 'ai'
+  const bound = source === 'ai' && desktopHostConfigured() && await desktopEmbedded()
   const shell = inferTerminalShell(command, options.shell)
   const outputEncoding = inferTerminalOutputEncoding(command, shell, options.outputEncoding)
   const context = getTerminalContext(source, shell, options.workId || null)
@@ -339,7 +341,7 @@ export async function runWeWorkerPowerShell(options: PowerShellRunOptions): Prom
 
     const child = spawn(shellCommand(shell), shellArgs(shell, command), {
       cwd,
-      env: buildTerminalEnvForContext(context),
+      env: { ...buildTerminalEnvForContext(context), ...(bound ? { WEBCLI_DESKTOP_REQUIRED: '1' } : {}) },
       windowsHide: true,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],

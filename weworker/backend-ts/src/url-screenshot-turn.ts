@@ -1,3 +1,4 @@
+import { withDesktopHost } from './desktop-host.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -70,9 +71,10 @@ export async function* screenshotTurn(url: string, signal: AbortSignal, permissi
   }
   yield { type: 'tool_call_start', id, name: 'webcli', args: { command: 'webcli call screenshot --url=' + url } }
   try {
-    const { stdout } = await run(process.env.WEWORKER_EXEC_PATH || process.execPath,
+    const { stdout } = await withDesktopHost({ name: 'screenshot', argsJson: JSON.stringify({ url, path: destination }),
+      workId, signal, screenshotDirectory: path.dirname(destination) }, env => run(process.env.WEWORKER_EXEC_PATH || process.execPath,
       [resolveWebcliEntry(), 'call', 'screenshot', '--url=' + url, '--path=' + destination, '--output-format=json'],
-      { windowsHide: true, signal, timeout: 100000, maxBuffer: 65536, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
+      { windowsHide: true, signal, timeout: 100000, maxBuffer: 65536, env: { ...process.env, ...env, ELECTRON_RUN_AS_NODE: '1' } }))
     const result = JSON.parse(stdout)
     if (!result.ok || result.data?.path !== destination) throw new Error('截图命令未返回预期的图片文件')
     const image = readUserImage(destination)

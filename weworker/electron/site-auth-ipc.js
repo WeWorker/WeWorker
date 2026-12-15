@@ -7,7 +7,8 @@
  */
 const SITE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 const CONTEXT_ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
-const ACTIONS = new Set(['status', 'check', 'login', 'show_login', 'cancel', 'refresh_qr', 'set_autologin', 'save_credential', 'forget_credential'])
+const ACCOUNT_ACTIONS = new Set(['select_account', 'disconnect'])
+const ACTIONS = new Set(['status', 'check', 'login', 'show_login', 'cancel', 'refresh_qr', 'set_autologin', 'save_credential', 'forget_credential', 'add_account', ...ACCOUNT_ACTIONS])
 
 export function sanitizeSiteAuthRequest(action, payload = {}) {
   if (!ACTIONS.has(action)) throw new Error('Unsupported login action.')
@@ -15,8 +16,13 @@ export function sanitizeSiteAuthRequest(action, payload = {}) {
   if (action === 'status') return { action, extra: { refresh: input.refresh === true } }
   if (typeof input.site !== 'string' || !SITE_RE.test(input.site)) throw new Error('Invalid site.')
   const extra = { site: input.site }
-  if (typeof input.contextId === 'string' && CONTEXT_ID_RE.test(input.contextId)) {
-    extra.browserProfile = input.contextId
+  const handle = input.browserProfile ?? input.contextId
+  if (ACCOUNT_ACTIONS.has(action) || input.browserProfile !== undefined) {
+    if (typeof handle !== 'string' || !CONTEXT_ID_RE.test(handle) || action === 'add_account'
+      || (input.contextId !== undefined && input.contextId !== handle)) throw new Error('Invalid website account.')
+  }
+  if (typeof handle === 'string' && CONTEXT_ID_RE.test(handle)) {
+    extra.browserProfile = handle
   }
   // The desktop never blocks on a login; progress arrives as events.
   if (action === 'login') extra.waitMs = 0

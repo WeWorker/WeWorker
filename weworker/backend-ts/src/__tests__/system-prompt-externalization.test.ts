@@ -85,6 +85,16 @@ describe('System Prompt - complete output contract before externalization', () =
     vi.restoreAllMocks()
   })
 
+  it.each(['full', 'workspace', 'ask'] as const)('uses only task-bound invocation guidance in embedded %s mode', async channelPermissionMode => {
+    const { buildSystemPrompt } = await import('../agent.js')
+    const prompt = buildSystemPrompt({ embeddedTools: true, channelPermissionMode, platform: 'win32' })
+    expect(prompt).toContain('weworker_call_tool')
+    expect(prompt).toContain('不得索取密码')
+    expect(prompt).toContain('写入不得自动重试')
+    expect(prompt).toContain(channelPermissionMode === 'ask' ? '写入需用户逐次批准' : '仅限读取')
+    expect(prompt).not.toMatch(/!webcli|--key=value|--args-file|auth\.screenshot|最多重试/)
+  })
+
   it('locks the complete full prompt including Windows, blacklist, adapters, memory and style order', async () => {
     const { buildSystemPrompt } = await import('../agent.js')
 

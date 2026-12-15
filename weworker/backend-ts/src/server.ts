@@ -71,6 +71,8 @@ import {
   type UserDirectoryBlacklistEntry,
 } from './user-directory-blacklist.js'
 import { isAllowedHost, isAllowedOrigin, isAuthorizedHttpRequest, LOCAL_HTTP_PORT, redactSensitive } from './http-security.js'
+import { createToolCenterRouter } from './tool-center-routes.js'
+import * as toolCenter from '../../../webcli/tool-center.js'
 import { isLlmProtocol, isOpenAiProtocol, normalizeLlmUrlInput, resolveAnthropicEndpoint } from './llm-egress.js'
 import {
   ALLOWED_PROVIDER_IDS,
@@ -329,6 +331,10 @@ const adapterUpdates = createAdapterUpdates({
 
 const app = express()
 const HTTP_AUTH_TOKEN = process.env.WEWORKER_HTTP_TOKEN || ''
+// Host development commands use the HTTP token too. Never give them the
+// separate, per-launch desktop management capability.
+const managementToken = process.env.WEWORKER_TOOL_CENTER_CHANNEL || ''
+delete process.env.WEWORKER_TOOL_CENTER_CHANNEL
 const chatRequestStorage = createChatRequestStorage(HTTP_AUTH_TOKEN)
 const BACKEND_INSTANCE_ID = process.env.WEWORKER_BACKEND_INSTANCE_ID || ''
 const MODEL_CONFIG_TOKEN = process.env.WEWORKER_MODEL_CONFIG_TOKEN || ''
@@ -396,6 +402,7 @@ app.get('/internal/webwright/model-config', (req, res) => {
   }
 })
 app.use(requireHttpAuth)
+app.use('/tool-center', createToolCenterRouter(managementToken, toolCenter))
 app.use(express.json({ limit: '50mb' }))
 app.use('/api/website-exploration', createWebsiteExplorationAdapterRouter({
   onListDevelopmentChats: () => listExplorationConversations(),
@@ -3448,6 +3455,7 @@ async function prewarmChatSession(input: {
     }
     const styleId = resolveStyleId(input.zcf, settings)
     for await (const event of streamChat(input.messages, settings, undefined, {
+      desktopChat: !input.dedicatedAgentOptions,
       ...(input.workId ? { workId: input.workId } : {}),
       styleId,
       thinkingEffort: resolveThinkingEffort(settings.active_provider, settings.model, selection.thinking_effort ?? input.thinkingEffort),
@@ -4063,6 +4071,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
       chatLog.info(`${tag} tier4: skip reason=${settings.webcli_route_enabled !== false ? 'webcli_route_to_agent' : exploration.reason}`)
     }
     for await (const ev of tier4Source ?? streamChat(modelMessages, settings, abortController, {
+      desktopChat: !dedicatedAgent && !generationWork,
       ...(generationWork ? {} : { directRoute }),
       enabledAdapterIds,
       ...(precomputedWebcliRoute ? { precomputedWebcliRoute } : {}),

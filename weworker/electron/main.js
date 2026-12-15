@@ -28,7 +28,9 @@ import {
   syncLaunchAtLogin,
 } from './background-mode.js'
 import { createTrayManager } from './tray-manager.js'
-import { BrowserControlClient, normalizeBrowserMode } from './dedicated-browser.js'
+import { BrowserControlClient } from './dedicated-browser.js'
+import electron from 'electron'
+import { desktopBrowserMode, saveDesktopBrowserMode, startDesktopBrowser } from './browser-service.js'
 import { sanitizeSiteAuthRequest, siteAuthNotification } from './site-auth-ipc.js'
 import { packagedMetricsEnvironment } from './metrics-environment.js'
 import { TemplateSkillWriteError, writeTemplateSkillLocally } from './template-skill-writer.js'
@@ -272,6 +274,10 @@ const webwrightHome = resolveWebwrightHome()
 const userFilesDir = readConfiguredUserFilesDir()
 const bridgeManager = new BridgeManager(log, path.dirname(logFile), servicePorts)
 // WeWorker 浏览器 is owned by the Bridge; the desktop attaches as a client and only sends fixed actions.
+let desktopBrowser
+let browserMode = desktopBrowserMode({ userData: app.getPath('userData') })
+const embedded = () => browserMode === 'embedded'
+const browserStatus = () => embedded() ? { mode: 'embedded', status: desktopBrowser ? 'running' : 'error', browser: 'Chromium', extensionConnected: false } : browserClient.getStatus()
 const browserClient = new BrowserControlClient({ log, url: () => `ws://127.0.0.1:${servicePorts.bridge}` })
 const pythonManager = new NodeManager(log, logFile, httpAuthToken, webwrightHome, webwrightModelToken, explorationInstanceId, servicePorts)
 // Optional build-time deployment configuration; the normal public build uses device authorization.
@@ -332,6 +338,7 @@ const updateManager = new UpdateManager({
  * detaching lets it stop the browser on its own once unused.
  */
 async function stopBridgeAndBrowser() {
+  desktopBrowser?.close()
   if (bridgeManager.getStatus() === 'running' && browserClient.connected) {
     await browserClient.request('stop', {}, { timeoutMs: 10_000 }).catch((error) => log(`[browser] stop failed: ${error.message}`))
   }
@@ -387,7 +394,7 @@ const trayManager = createTrayManager({
   nativeImage,
   getAgentSummary,
   getLaunchAtLogin: () => launchAtLoginState,
-  getBrowser: () => (browserClient.getStatus().mode === 'dedicated'
+  getBrowser: () => (!embedded() && browserClient.getStatus().mode === 'dedicated'
     ? {
         available: browserClient.getStatus().status === 'running',
         onShow: () => { void browserClient.request('show').catch((error) => log(`[browser] show failed: ${error.message}`)) },
@@ -414,8 +421,7 @@ function getAppSettings() {
     closeToTraySupported: process.platform === 'win32',
     launchAtLogin: launchAtLoginState.enabled,
     launchAtLoginSupported: launchAtLoginState.supported,
-    // The mode lives with the Bridge (~/.weworker/browser/config.json), shared with webcli.
-    browserMode: browserClient.getStatus().mode,
+    browserMode: embedded() ? 'embedded' : browserClient.getStatus().mode,
   }
 }
 
@@ -435,6 +441,10 @@ browserClient.onStatus((status) => {
 
 /** IPC results keep their shape when the Bridge is unreachable. */
 async function browserAction(action, extra = {}) {
+  if (embedded()) {
+    if (action === 'hide' && !extra.soft) desktopBrowser?.hide()
+    return browserStatus()
+  }
   try {
     if (action === 'restart') keepFocusWhileBrowserStarts()
     return await browserClient.request(action, extra)
@@ -490,11 +500,21 @@ ipcMain.handle('app-settings:set', async (_event, patch = {}) => {
   preferences.update(next)
   if ('launchAtLogin' in next) applyLaunchAtLogin()
   if (typeof patch.browserMode === 'string') {
-    const mode = normalizeBrowserMode(patch.browserMode)
-    if (mode !== browserClient.getStatus().mode) {
+    assertMainWindow(_event)
+    const mode = patch.browserMode
+    if (!['system', 'dedicated', 'embedded'].includes(mode) || process.env.WEWORKER_BROWSER_MODE) throw new Error('此浏览器模式不可用。')
+    if (desktopBrowser?.busy()) throw new Error('网站任务仍在进行中，请稍后切换。')
+    if (mode !== browserStatus().mode) {
       if (mode === 'dedicated') keepFocusWhileBrowserStarts()
-      // No Bridge restart: the Bridge switches modes itself.
-      await browserClient.request('set_mode', { mode })
+      if (mode === 'embedded') {
+        saveDesktopBrowserMode(app.getPath('userData'), mode)
+        browserClient.stop()
+      } else {
+        if (embedded()) await browserClient.connectMode(mode)
+        else await browserClient.request('set_mode', { mode })
+        saveDesktopBrowserMode(app.getPath('userData'), mode)
+      }
+      browserMode = mode
     }
   }
   trayManager.render()
@@ -502,7 +522,26 @@ ipcMain.handle('app-settings:set', async (_event, patch = {}) => {
 })
 
 // Fixed actions only: the Renderer never passes URLs or paths to the browser.
-ipcMain.handle('dedicated-browser:get-status', () => browserClient.getStatus())
+function assertMainWindow(event) {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('不允许的窗口请求。')
+}
+ipcMain.handle('tool-center:request', (event, request) => {
+  assertMainWindow(event)
+  return pythonManager.requestToolCenter(request)
+})
+ipcMain.handle('browser:tasks', event => {
+  assertMainWindow(event)
+  return desktopBrowser?.tasks() || []
+})
+ipcMain.handle('browser:select', (event, id) => {
+  assertMainWindow(event)
+  desktopBrowser?.select(id)
+})
+ipcMain.handle('browser:action', async (event, id, action) => {
+  assertMainWindow(event)
+  return { ok: !!desktopBrowser && await desktopBrowser.action(id, action) !== false }
+})
+ipcMain.handle('dedicated-browser:get-status', () => browserStatus())
 ipcMain.handle('dedicated-browser:show', () => browserAction('show'))
 // `soft`: the per-turn hide, which leaves a login page that waits for the user on screen.
 ipcMain.handle('dedicated-browser:hide', (_event, options) => browserAction('hide', options?.soft === true ? { soft: true } : {}))
@@ -510,7 +549,10 @@ ipcMain.handle('dedicated-browser:restart', () => browserAction('restart'))
 
 // Website login: fixed actions for the Bridge's login flow; events go to the Renderer.
 ipcMain.handle('site-auth:control', async (_event, action, payload) => {
+  assertMainWindow(_event)
   const request = sanitizeSiteAuthRequest(action, payload)
+  if (embedded()) return desktopBrowser.siteAuth(request.action, request.extra)
+  if (['add_account', 'select_account', 'disconnect'].includes(action)) throw new Error('仅内置浏览器支持管理网站账号。')
   return browserClient.authRequest(request.action, request.extra, { timeoutMs: 60_000 })
 })
 let lastAuthNotification = null
@@ -590,7 +632,10 @@ async function createWindow({ show = true } = {}) {
   })
 
   // Closing the window keeps WeWorker running in the background (see background-mode.js).
+  mainWindow.on('hide', () => desktopBrowser?.hide())
+  mainWindow.on('minimize', () => desktopBrowser?.hide())
   mainWindow.on('close', (event) => {
+    desktopBrowser?.hide()
     if (isInstallingUpdate) return
     background.handleWindowClose(event)
   })
@@ -639,6 +684,7 @@ const startup = app.whenReady().then(async () => {
   registerIpcHandlers(bridgeManager, pythonManager, webwrightManager, httpAuthToken, updateManager, {
     // "Open Chrome" in dedicated mode means showing WeWorker 浏览器, not the user's Chrome.
     openBrowser: async () => {
+      if (embedded()) throw new Error('请在对应的网站任务中查看网页。')
       if (browserClient.getStatus().mode !== 'dedicated') return false
       await browserClient.request('show')
       return true
@@ -653,6 +699,12 @@ const startup = app.whenReady().then(async () => {
   } catch {
     log('[main] model account service unavailable')
   }
+  desktopBrowser = await startDesktopBrowser({
+    electron, userFilesDir, repoRoot: path.resolve(__dirname, '../..'), mode: () => browserMode,
+    notify: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('site-auth:event', event) },
+  })
+  pythonManager.desktopBrowserEnv = desktopBrowser.backendEnv
+  webwrightManager.browserModeEnv = desktopBrowser.explorationEnv
   registerLocalFileProtocol()
 
   // Webwright health checks must not delay the main window. Its status remains
@@ -663,7 +715,7 @@ const startup = app.whenReady().then(async () => {
   await Promise.allSettled([bridgeManager.start(), pythonManager.start()])
   if (takeoverRequested) return
   // Attaching keeps WeWorker 浏览器 running while the app runs (also with a Bridge started by webcli).
-  browserClient.start()
+  if (!embedded()) browserClient.start()
 
   // Launched by the OS at login: stay in the tray / background.
   const startHidden = isHiddenLaunch({
@@ -675,7 +727,7 @@ const startup = app.whenReady().then(async () => {
   await createWindow({ show: !startHidden })
   if (takeoverRequested) return
   if (startHidden) log('[main] started hidden (launched at login)')
-  if (browserClient.getStatus().status !== 'running') keepFocusWhileBrowserStarts()
+  if (!embedded() && browserClient.getStatus().status !== 'running') keepFocusWhileBrowserStarts()
   trayManager.create()
   updateManager.start()
 

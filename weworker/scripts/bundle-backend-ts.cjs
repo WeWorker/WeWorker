@@ -129,7 +129,8 @@ function bundleBackend(options = {}) {
   const platformPackage = KEYRING_PLATFORM_PACKAGES[`${process.platform}-${process.arch}`]
   if (platformPackage) keyringExternals.push(platformPackage)
 
-  esbuild.buildSync({
+  const plugins = require('./host-cli-provider-build.cjs').hostCliProviderPlugins(path.resolve(BACKEND_TS_ROOT, '../..'))
+  const config = {
     ...(profileEntry
       ? {
           stdin: {
@@ -156,8 +157,13 @@ function bundleBackend(options = {}) {
     banner: {
       js: 'const __importMetaUrl = require("url").pathToFileURL(__filename).href;',
     },
-  })
+  }
+  if (plugins.length) return esbuild.build({ ...config, plugins }).then(() => finishBundle(outDir, outFile, profileEntry))
+  esbuild.buildSync(config)
+  finishBundle(outDir, outFile, profileEntry)
+}
 
+function finishBundle(outDir, outFile, profileEntry) {
   copyKeyringNativeDeps(outDir)
 
   // An incremental build can leave a legacy query-routes.json in outDir. Do not
@@ -189,4 +195,7 @@ function bundleBackend(options = {}) {
 
 module.exports = { bundleBackend, createEsbuildDefines, loadBuildPrompts }
 
-if (require.main === module) bundleBackend()
+if (require.main === module) Promise.resolve(bundleBackend()).catch(error => {
+  console.error(error.message)
+  process.exitCode = 1
+})

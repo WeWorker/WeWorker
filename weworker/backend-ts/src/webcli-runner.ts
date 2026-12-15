@@ -1,3 +1,4 @@
+import { withDesktopHost } from './desktop-host.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { resolveWebcliEntry } from './webcli-path.js'
@@ -59,6 +60,9 @@ export function buildCliCallArgs(toolName: string, argsJson?: string): string[] 
 
 /** `webcli call` 的调用选项。目前只有超时：不传 = 不设预算（与历史行为逐字一致）。 */
 export type WebcliCallOptions = {
+  signal?: AbortSignal
+  writeAuthorized?: boolean
+  requireEmbedded?: boolean
   /** 子进程时限（毫秒）；超时即 SIGTERM 并抛 `WebcliTimeoutError` */
   timeoutMs?: number
 }
@@ -126,12 +130,13 @@ export function parseWebcliContextReceipt(stderr: string): WebcliContextReceipt 
   }
 }
 
-async function spawnWebcli(cliArgs: string[], timeoutMs?: number, signal?: AbortSignal): Promise<{ stdout: string; stderr: string }> {
+async function spawnWebcli(cliArgs: string[], timeoutMs?: number, signal?: AbortSignal, env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
   const isPackaged = !!process.env.WEWORKER_PACKAGED
   const nodeBin = isPackaged ? (process.env.WEWORKER_EXEC_PATH || process.execPath) : 'node'
   const { stdout, stderr } = await execFileAsync(nodeBin, [resolveWebcliEntry(), ...cliArgs], {
     env: {
       ...process.env,
+      ...env,
       ...(isPackaged ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
       WEWORKER_ALLOWED_OPEN_BROWSER_ORIGINS: getOpenBrowserAllowedOrigins().join(','),
       WEBCLI_EMBEDDED: '1', // 桌面端内嵌 webcli:关闭版本自检与 npm 升级(随应用更新)
@@ -165,7 +170,8 @@ export async function runWebcliCallEx(
   if (argsJson !== undefined && argsJson !== '') cliArgs.push('--args', argsJson)
   let result: { stdout: string; stderr: string }
   try {
-    result = await spawnWebcli(cliArgs, options.timeoutMs, options.signal)
+    result = await withDesktopHost({ name: toolName, argsJson, workId, signal: options.signal, writeAuthorized: options.writeAuthorized, requireEmbedded: options.requireEmbedded },
+      env => spawnWebcli(cliArgs, options.timeoutMs, options.signal, env))
   } catch (error) {
     throwIfTimeout(toolName, options.timeoutMs, error)
     // 业务失败（exitCode 1 等）仍会带完整 stdout/stderr；缓冲溢出与信号终止才是真不可信。
@@ -208,7 +214,9 @@ export async function runWebcliCall(
 
   let output: string
   try {
-    const { stdout, stderr } = await spawnWebcli(cliArgs, timeoutMs)
+    const { stdout, stderr } = await withDesktopHost({ name: toolName, argsJson, workId, signal: options.signal, writeAuthorized: options.writeAuthorized, requireEmbedded: options.requireEmbedded },
+      env => spawnWebcli(env.WEBCLI_HOST_ENDPOINT ? ['call', toolName, '--output-format=json', '--args', argsJson || '{}'] : cliArgs,
+        timeoutMs, options.signal, env))
     output = (stdout || stderr || '').trim()
   } catch (e: any) {
     // 超时被 SIGTERM 杀掉：半截 stdout 不可信，直接抛超时，别把残缺输出当结果缓存/渲染。

@@ -57,6 +57,8 @@ import { createAskPreToolUseHook } from './tool-permission-approval.js'
 import { createLogger } from './logger.js'
 import { recordWorkLogStream } from './work-log-file.js'
 import { resolveWebcliDir } from './webcli-path.js'
+import { DesktopToolTurn, DESKTOP_TOOL, isWebcliCall, useDesktopTool } from './desktop-tool-turn.js'
+import { desktopEmbedded, desktopHostConfigured } from './desktop-host.js'
 import { prepareAgentRouting, withRoutingContext, type AgentRoutingContext, type DirectRouteOutcome } from './webcli-route.js'
 import { syncBundledWebcliSkills } from './webcli-skills.js'
 import { composeSystemPromptWithStyle } from './style-settings.js'
@@ -333,6 +335,7 @@ export interface UsageEvent {
 const CHAT_CODE_FILENAME_RULE = '在聊天回复中输出可单独保存的代码时，请使用带语言和文件名的 Markdown 代码围栏，例如 ```python filename=binary_sort.py。每个文件一个代码块，提供完整文件名（包含原有后缀，无后缀的文件保留原名），不含目录，代码块正文只放文件内容。'
 
 export function buildSystemPrompt(opts?: {
+  embeddedTools?: boolean
   channelPermissionMode?: ChannelPermissionMode
   workspaceDirectory?: string
   platform?: NodeJS.Platform
@@ -373,14 +376,19 @@ ${blacklistEntries.map((entry) => `- ${formatBlacklistEntry(entry)}`).join('\n')
   const commandToolDescription = adapterExecutionEnabled
     ? `Claude Code 内置 ${nativeCommandTool}（必须使用；仅在其不可用时用 WeWorker Shell 兜底）`
     : 'WeWorker Shell'
-  const nativeCommandPreference = adapterExecutionEnabled
+  const nativeCommandPreference = opts?.embeddedTools
+    ? '站点工具使用 weworker_call_tool（name 与 args）。从 Skill 读取工具名及参数，把 webcli call 的业务输入作为 args 传入，不使用 Shell 执行网站操作。'
+    : adapterExecutionEnabled
     ? `单步查询现有已启用的只读直调 Adapter 工具时，优先使用结构化 weworker_read_query（name 与 args），由后端校验并执行真实 WebCLI；不适用或失败时仍可按 Skill 用原生命令工具执行 webcli call。必须使用 Claude Code 内置 ${nativeCommandTool} 执行本地命令、构建、测试、git、npm 和其他 webcli call。WeWorker Shell（weworker_powershell）只是兜底：只有在原生命令工具不存在、调用被平台拒绝或执行报错时，才允许对失败的那条命令改用 WeWorker Shell，并在下一次调用时回到原生工具。不得因为习惯、方便、参数复杂、输出较长或不确定而直接使用 weworker_powershell。`
     : ''
   const webcliInvokeDesc = `${commandToolDescription}执行 \`webcli call <完整工具名> --参数名=参数值\``
   const openBrowserDesc = `使用${commandToolDescription}执行 \`webcli call open_browser --url=<url> [--adapter=<adapter-id>]\``
-  const webcliStep2 = `2. 使用${commandToolDescription}执行 \`webcli call <完整工具名> --参数名=参数值\``
+  const webcliStep2 = opts?.embeddedTools ? '2. 用 weworker_call_tool 调用完整工具名和参数。'
+    : `2. 使用${commandToolDescription}执行 \`webcli call <完整工具名> --参数名=参数值\``
   const openBrowserRule = `用${commandToolDescription}执行 \`webcli call open_browser --url=... [--adapter=<adapter-id>]\``
-  const bashCapabilityNotice = channelPermissionMode === 'full'
+  const bashCapabilityNotice = opts?.embeddedTools
+    ? nativeCommandPreference
+    : channelPermissionMode === 'full'
     ? `
 ## Skill、Adapter 与 ${nativeCommandTool}
 
@@ -426,7 +434,9 @@ WeWorker Shell 的 stdout/stderr 会实时显示在右侧终端面板中，用�
 ` : ''
   // Login is handled by WeWorker itself (webcli/site-login.js): no pre-checks by the model.
   const browserLabel = opts?.browserInstance === 'dedicated' ? '「WeWorker 浏览器」' : '浏览器'
-  const loginDetectionRules = adapterExecutionEnabled ? `
+  const loginDetectionRules = opts?.embeddedTools
+    ? '网站登录由桌面宿主负责。请用户在对应对话的真实网页中登录，等待身份核验后恢复只读查询。不得索取密码、验证码、二维码或登录截图。写入只有在已有逐次授权流程明确批准后才能执行，结果不明时先核实业务状态，不可自动重试。'
+    : adapterExecutionEnabled ? `
 ## 网站登录
 
 网站工具会自动处理登录：遇到未登录时，WeWorker 会在${browserLabel}中打开该网站的登录页，等待用户完成（扫码、短信验证码或账号密码均可），然后自动重试原命令。
@@ -436,16 +446,40 @@ WeWorker Shell 的 stdout/stderr 会实时显示在右侧终端面板中，用�
 - \`AUTH_CANCELLED\` 表示用户取消了登录；\`AUTH_RETRY_REQUIRED\` 表示写操作因登录中断、登录已完成，需向用户确认后再执行。
 ` : ''
   const base = `${renderPrompt('agent', {
-    adapter_capability: adapterExecutionEnabled
+    adapter_invocation_title: opts?.embeddedTools ? '调用网站工具的规则' : '使用 webcli call 的规则',
+    adapter_argument_rule: opts?.embeddedTools
+      ? '将业务字段作为 JSON 对象传入 args，字段必须匹配 Skill 中的参数定义。不要传入 CLI 标志、授权标记或会话标识。'
+      : '参数直接使用 `--key=value`；数组和对象可使用 JSON 字面量，字段必须匹配 Skill 文档中的参数定义。',
+    browser_usage_title: opts?.embeddedTools ? '内置网页' : '使用 open_browser 的规则',
+    browser_wait_reason: opts?.embeddedTools
+      ? '页面由宿主绑定到当前对话。后台执行的工具无需打开网页。'
+      : '原因：网站 adapter 需要时间注入并注册工具，过早调用会导致工具不存在而报错。',
+    manual_command_guidance: opts?.embeddedTools
+      ? '仅在需要用户自己执行本地命令时，将命令写成以 `!` 开头的代码块。不要用这种方式转交网站操作。'
+      : '当你需要用户自己执行某条本地命令或 webcli 命令时，请把命令写成以 `!` 开头的代码块，例如：',
+    manual_command_example: opts?.embeddedTools ? '!git status' : '!webcli call open_browser --url=http://jd.com --adapter=jd.com',
+    tool_retry_rule: opts?.embeddedTools
+      ? '仅当只读操作明确允许重试时才可再次调用。写入不得自动重试，也不能切换账号或执行路径。写入结果不明时先核实目标状态。'
+      : '当某个工具调用返回错误时，最多重试 2 次（即总共调用不超过 3 次）。',
+    body_file_rule: opts?.embeddedTools
+      ? '如无法由工具按原始文件读取正文，请明确说明限制并停止提交。'
+      : '使用当前实际附件路径，通过 `webcli call <tool> --args-file "<path>"` 读取原文件；目标和其他参数另行提供。',
+    adapter_capability: opts?.embeddedTools
+      ? '你通过桌面宿主提供的结构化工具调用已启用的 Adapter。'
+      : adapterExecutionEnabled
       ? '你通过 webcli 命令行工具调用 Extension Adapter 与 Toolkit Adapter，能够在网页上执行操作。'
       : '当前权限模式允许使用标准 Skill 和受控文件／Shell 工具，但不能执行 Extension Adapter 或 Toolkit Adapter。',
-    adapter_execution_guidance: adapterExecutionEnabled
+    adapter_execution_guidance: opts?.embeddedTools
+      ? '使用 weworker_call_tool 传入 name 和 args。' + (channelPermissionMode === 'ask' ? '写入需用户逐次批准。' : '仅限读取，已启用的只读直调也可用 weworker_read_query。') + '不要预先开页，不要用 Shell 改道。'
+      : adapterExecutionEnabled
       ? `所有网站工具通过${webcliInvokeDesc}调用。
 只截链接初始页面时，直接用 webcli call screenshot --url=<URL>。截当前页面或操作后的结果（点击标签、筛选、展开等）时，在操作使用的同一 --session 下核对目标已选中、结果已加载，再用 webcli call browser.screenshot --session=<原会话> --fullPage=true --path=<工作区内新的绝对PNG路径>；按 URL 重开会丢失页面状态。用 send_image_to_user 交付这次截图。
 以命令的 runtime/execution 与当前 Adapter Skill 为准：\`type=api, runtime=background\` 或标为 background API 的命令直接调用，无需先打开业务页或检测页面登录；不要求同时具有 \`mode=direct\` 标记。旧 Skill 仅有 \`mode=direct\` 时仍兼容。缺登录或缓存时按具体错误完成显式准备，不能把后台命令改成页面调用。
 Host-managed Extension Adapter（包括页面/DOM 命令）必须直接调用业务工具；宿主会自动选择、复用或创建匹配标签页，并处理 \`AUTH_REQUIRED\` 登录流程。调用前不要${openBrowserDesc}，也不要做登录预检。只有用户明确要求打开页面、通用浏览器／探索流程，或当前 Adapter Skill 明确要求手工页面准备时，才使用 \`open_browser\`。Toolkit 命令按其 Skill 的运行时说明执行。`
       : 'Skill 可用于阅读说明，但不要执行其中的 Adapter 命令。',
-    new_adapter_guidance: adapterExecutionEnabled
+    new_adapter_guidance: opts?.embeddedTools
+      ? '需要新工具时使用 Adapter工坊。当前宿主缺少能力时明确说明，不要另开浏览器。'
+      : adapterExecutionEnabled
       ? `用户要求探索接口、封装查询或生成/修复 Adapter 时，读取共享 Skill：\`webcli skills read webcli-api-exploration\`，按需读取 \`webcli\` 和 \`webcli-browser\`。没有现成网站 Skill 也可探索；由当前聊天 Agent 理解、观察和编写，通过${commandToolDescription}调用 \`webcli call exploration.<command>\`，不启动另一套模型协调流程。
 先用 \`exploration.help\`、\`exploration.capabilities\` 和 \`profile.list\` 核对实际契约与选定浏览器。使用 PATH 中的桌面内置 WebCLI，不安装全局 npm 版替换它。能力缺失时说明需要更新匹配的客户端/Bridge/扩展，不退回旧流程。旧聊天中的 start_api_exploration/start_adapter_generation 等入口已停用；历史任务在独立探索页面查看，不将旧 taskId 交给新流程。
 客户端模型凭据仅用于模型连接，不得读取环境变量或客户端配置来获取、打印或复用模型 Key 作为网站凭据，也不得为注入凭据而重启 Bridge。当前成员的查询先观察目标网站的登录态和真实请求，不凭品牌相同猜接口或账号口径；准备后无业务页允许首次观察与显式准备。
@@ -456,10 +490,10 @@ Host-managed Extension Adapter（包括页面/DOM 命令）必须直接调用业
       ? webcliStep2
       : '2. 当前权限模式不能执行 Adapter；需要执行时明确说明需要 full 权限。',
     native_command_capability: bashCapabilityNotice,
-    open_browser_guidance: adapterExecutionEnabled
+    open_browser_guidance: opts?.embeddedTools ? '内置浏览器按任务打开页面。不要调用 open_browser。' : adapterExecutionEnabled
       ? '不要在 Host-managed Extension Adapter（包括页面/DOM 命令）之前调用 open_browser 或登录检查；宿主会自动处理匹配标签页与登录。open_browser 只用于用户明确要求显示网站、通用浏览器／探索流程，或当前 Adapter Skill 明确要求手工准备页面。打开已知 Adapter 的网站时传 `--adapter=<adapter-id>` 以接入该站登录 flow；探索未知网页时省略该参数。后台 API 不要预先打开网站；HTTP 与 Toolkit 按各自运行时执行。'
       : '本节仅在 full 权限可执行；当前不要打开网站或调用 Adapter。',
-    open_browser_wait_rule: adapterExecutionEnabled
+    open_browser_wait_rule: opts?.embeddedTools ? '等待宿主返回结果。' : adapterExecutionEnabled
       ? `${openBrowserRule} 仅在确实需要手工页面准备时使用；使用后必须等待至少 5 秒再执行依赖该页面的后续页面/DOM 操作。`
       : '当前权限模式不能调用 open_browser。',
     file_access_scope: channelPermissionMode === 'workspace'
@@ -495,7 +529,7 @@ Host-managed Extension Adapter（包括页面/DOM 命令）必须直接调用业
       ? `${nativeCommandPreference} 权限边界由当前模式决定。`
       : '当需要执行本地命令、Shell 命令、构建、测试、git、npm 或查看命令输出时，必须调用 `weworker_powershell` 工具，不要调用 Claude Code 内置 Bash 或 PowerShell。',
     default_shell: defaultShell,
-    adapter_shell_rule: adapterExecutionEnabled
+    adapter_shell_rule: opts?.embeddedTools ? nativeCommandPreference : adapterExecutionEnabled
       ? `优先通过 Claude Code 内置 ${nativeCommandTool} 调用 WebCLI；只有原生工具不可用时，才使用 WeWorker Shell。workspace 模式须遵守站点白名单。`
       : '当前权限模式不能执行 Adapter；严禁用 `weworker_powershell` 调用 webcli。',
     windows_encryption_rules: windowsEncryptionRules,
@@ -1382,6 +1416,8 @@ async function* streamChatWithBaseUrl(
   opts: {
     /** Status from the direct router. Absent for internal non-user requests. */
     directRoute?: DirectRouteOutcome;
+    /** Set by the desktop chat route only, never inferred from model input. */
+    desktopChat?: boolean;
     streaming?: boolean;
     enabledAdapterIds?: Set<string>;
     workId?: string;
@@ -1452,6 +1488,9 @@ async function* streamChatWithBaseUrl(
   const enabledAdapterIds = opts.enabledAdapterIds
   const channelPermissionMode = opts.channelPermissionMode ?? 'full'
   const workspaceDirectory = resolveAgentWorkspaceDirectory(opts.workId, channelPermissionMode)
+  const requiresHost = desktopHostConfigured() && await desktopEmbedded()
+  const embeddedTools = requiresHost && opts.desktopChat === true && !opts.mcpServerOverride && !opts.restrictBuiltInTools
+    && !opts.isolatedClaudeConfigDir && !opts.channelAskUserHandler && allowsNativeCommands(channelPermissionMode)
   const internal = opts[STREAM_CHAT_INTERNAL]
   // Desktop turns need streaming input for steering. Guarded sessions live for
   // one turn so workspace and approval callbacks cannot leak into later turns.
@@ -1471,6 +1510,7 @@ async function* streamChatWithBaseUrl(
   const readQueryScope = { current: opts.workId && !opts.mcpServerOverride && !opts.systemPromptOverride && !opts.isolatedClaudeConfigDir
     && (channelPermissionMode === 'full' || channelPermissionMode === 'workspace') ? readQueryTurnId : null }
   const turnBindings: ChatTurnBindings = {
+    desktopTurn: embeddedTools ? new DesktopToolTurn(opts.workId ?? null, channelPermissionMode, workspaceDirectory, abortController?.signal) : undefined,
     workIdRef: { current: opts.workId ?? null },
     fileChangeTurnId: messages.at(-1)?.id ?? readQueryTurnId,
     onAskUser: opts.onAskUser ?? null,
@@ -1482,6 +1522,7 @@ async function* streamChatWithBaseUrl(
 
   ;(turnBindings as ChatTurnBindings & { readQueryTurnId?: string | null }).readQueryTurnId = readQueryScope.current
   const mcpServer = _buildMcpServer({
+    ...(turnBindings.desktopTurn ? { desktopTurn: () => turnBindings.desktopTurn } : {}),
     channelPermissionMode,
     workspaceDirectory,
     workId: opts.workId ?? null,
@@ -1560,6 +1601,7 @@ async function* streamChatWithBaseUrl(
   const claudeTemp = ensureClaudeTempEnv(queryEnv, { log: (message) => log.warn(message) })
   const envWithWebcli = {
     ...claudeTemp.env,
+    ...(requiresHost ? { WEBCLI_DESKTOP_REQUIRED: '1' } : {}),
     CLAUDE_CODE_EXTRA_BODY: buildThinkingExtraBody(thinkingEffort, queryEnv.CLAUDE_CODE_EXTRA_BODY),
     PATH: `${pathPrefix}${path.delimiter}${queryEnv.PATH || process.env.PATH || ''}`,
     WEWORKER_ALLOWED_OPEN_BROWSER_ORIGINS: channelPermissionMode === 'workspace' ? getOpenBrowserAllowedOrigins().join(',') : '',
@@ -1721,6 +1763,7 @@ async function* streamChatWithBaseUrl(
     })
     : ''
   const baseSystemPrompt = opts.systemPromptOverride ?? buildSystemPrompt({
+    embeddedTools,
     channelPermissionMode,
     workspaceDirectory,
     styleId: opts.styleId,
@@ -2008,6 +2051,20 @@ async function* streamChatWithBaseUrl(
     ? createAskPreToolUseHook({ workId: () => activeBindings.workIdRef.current, onAskUser: () => activeBindings.onAskUser, checkAccess: canUseTool, signal: abortController?.signal })
     : channelPermissionMode === 'workspace' ? createWorkspacePreToolUseHook(agentCwd) : null
   const recordingPreHook: HookCallback = async (input, id, context) => {
+    const deny = (reason: string) => ({ hookSpecificOutput: {
+      hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: reason,
+    } })
+    const turn = activeBindings.desktopTurn
+    let accept: Awaited<ReturnType<DesktopToolTurn['prepare']>> = null
+    if (input.hook_event_name === 'PreToolUse') {
+      if (requiresHost && isWebcliCall(input.tool_name, input.tool_input as Record<string, unknown>)) {
+        return deny(turn ? useDesktopTool : '当前环境没有已绑定的网站工具，未发起请求。')
+      }
+      if (input.tool_name === DESKTOP_TOOL) {
+        try { accept = await turn?.prepare(input.tool_input, input.tool_use_id) ?? null } catch { /* fail closed */ }
+        if (!accept) return deny('未获得对应工具权限。请检查账号、工具和当前模式。写入需逐次明确批准。')
+      }
+    }
     // Permission checks must finish before snapshots; never weaken an existing denial.
     const permission = permissionPreHook ? await permissionPreHook(input, id, context) : {}
     if ('hookSpecificOutput' in permission && permission.hookSpecificOutput?.hookEventName === 'PreToolUse'
@@ -2015,7 +2072,16 @@ async function* streamChatWithBaseUrl(
     if (input.hook_event_name !== 'PreToolUse' || channelPermissionMode === 'qa_only') return permission
     const args = input.tool_input as Record<string, unknown>
     if (activeBindings.extraToolGuard?.(input.tool_name, args).behavior === 'deny'
-      || (await filesystemToolGuard(input.tool_name, args)).behavior === 'deny') return permission
+      || (await filesystemToolGuard(input.tool_name, args)).behavior === 'deny') return accept ? deny('当前对话无权执行该操作。') : permission
+    if (accept) {
+      const output = 'hookSpecificOutput' in permission ? permission.hookSpecificOutput : null
+      const approval = output?.hookEventName === 'PreToolUse' ? output : null
+      if (turn !== activeBindings.desktopTurn || context.signal.aborted
+        || !accept(approval?.updatedInput ?? args, approval?.permissionDecision === 'allow')) {
+        return deny('请求已失效，请核对当前工具与参数。')
+      }
+      return permission
+    }
     const recorded = await changeHooks.preToolUse(input, id, context)
     return { ...permission, ...recorded,
       hookSpecificOutput: { ...('hookSpecificOutput' in permission ? permission.hookSpecificOutput : {}),
@@ -2099,6 +2165,8 @@ async function* streamChatWithBaseUrl(
       configDir: queryEnv.CLAUDE_CONFIG_DIR,
       executable: claudeSetup.pathToClaudeCodeExecutable ?? null,
       openBrowserOrigins: envWithWebcli.WEWORKER_ALLOWED_OPEN_BROWSER_ORIGINS,
+      desktop: Boolean(turnBindings.desktopTurn),
+      requiresDesktop: envWithWebcli.WEBCLI_DESKTOP_REQUIRED,
       path: envWithWebcli.PATH,
     }))
     const startSession = (): ChatSession => {
@@ -2106,6 +2174,7 @@ async function* streamChatWithBaseUrl(
       const queue = new PromptQueue()
       const bindings = turnBindings
       const sessionMcp = _buildMcpServer({
+        ...(bindings.desktopTurn ? { desktopTurn: () => bindings.desktopTurn } : {}),
         channelPermissionMode,
         workspaceDirectory,
         abortSignal: sessionAbort.signal,
@@ -2160,6 +2229,7 @@ async function* streamChatWithBaseUrl(
       reusable.bindings.workIdRef.current = turnWorkId
       reusable.bindings.fileChangeTurnId = turnBindings.fileChangeTurnId
       reusable.bindings.desktopWebcliContext = opts.desktopWebcliContext
+      reusable.bindings.desktopTurn = turnBindings.desktopTurn
       ;(reusable.bindings as ChatTurnBindings & { readQueryTurnId?: string | null }).readQueryTurnId = readQueryScope.current
       reusable.bindings.onAskUser = turnBindings.onAskUser
       reusable.bindings.userMedia = turnBindings.userMedia
@@ -2350,6 +2420,8 @@ async function* streamChatWithBaseUrl(
     queryRunning = false
     if (opts.workId && readQueryScope.current) discardReadQueryTurn(opts.workId, readQueryScope.current)
     readQueryScope.current = null
+    activeBindings.desktopTurn?.close()
+    activeBindings.desktopTurn = undefined
     ;(activeBindings as ChatTurnBindings & { readQueryTurnId?: string | null }).readQueryTurnId = null
     if (abortController) {
       abortController.signal.removeEventListener('abort', onAbort)

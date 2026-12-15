@@ -1,0 +1,105 @@
+import { randomUUID } from 'node:crypto'
+import { desktopInvocation } from '../../../webcli/desktop-invocation.js'
+
+// Keep the issuing capability in this module. Shell, model and CLI children
+// may only receive the limited environment of one allocated invocation.
+const endpoint = process.env.WEBCLI_DESKTOP_ENDPOINT
+const token = process.env.WEBCLI_DESKTOP_TOKEN
+delete process.env.WEBCLI_DESKTOP_ENDPOINT
+delete process.env.WEBCLI_DESKTOP_TOKEN
+export const desktopHostConfigured = () => endpoint !== undefined || token !== undefined
+const denied = (code: string) => Object.assign(new Error(code), { code })
+
+interface ResponseData {
+  id?: string
+  env?: Record<string, string>
+  mode?: string
+  legacy?: boolean
+  verified?: boolean
+  ok?: boolean
+  error?: {code?: string}
+}
+
+async function broker(body: object, signal?: AbortSignal, timeoutMs = 5000): Promise<ResponseData> {
+  if (!endpoint || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/webcli\/desktop\/v1$/.test(endpoint)
+      || !/^[a-f0-9]{64}$/.test(token || '')) throw denied('HOST_CONFIG_INVALID')
+  const deadline = AbortSignal.timeout(timeoutMs)
+  const response = await fetch(endpoint, {
+    method: 'POST', redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw denied('HOST_UNAVAILABLE')
+  const result = await response.json() as ResponseData
+  if (result?.ok === false) throw denied(result.error?.code || 'HOST_UNAVAILABLE')
+  return result
+}
+
+export async function desktopEmbedded() {
+  if (!desktopHostConfigured()) return false
+  const { mode } = await broker({ status: true })
+  if (!mode || !['embedded', 'dedicated', 'system'].includes(mode)) throw denied('HOST_PROTOCOL_ERROR')
+  return mode === 'embedded'
+}
+
+function loginNeeded(stdout?: string) {
+  try {
+    const result = JSON.parse(stdout || '')
+    return (result?.error?.code ?? result?.code ?? result?.result?.code) === 'AUTH_REQUIRED'
+  } catch { return false }
+}
+
+interface Request {
+  name: string
+  argsJson?: string
+  workId?: string | null
+  signal?: AbortSignal
+  writeAuthorized?: boolean
+  requireEmbedded?: boolean
+  screenshotDirectory?: string
+}
+
+type Run<T> = (env: Record<string, string>) => Promise<T>
+export async function withDesktopHost<T extends { stdout: string }>(request: Request, run: Run<T>): Promise<T> {
+  const { name, argsJson, workId, signal, writeAuthorized, screenshotDirectory } = request
+  if (!desktopHostConfigured() || !(await desktopEmbedded())) {
+    if (request.requireEmbedded) throw denied('HOST_BINDING_CHANGED')
+    return run({})
+  }
+  signal?.throwIfAborted()
+  const args = argsJson ? JSON.parse(argsJson) : {}
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw denied('INVALID_ARGS')
+  const grant = name === 'screenshot' && screenshotDirectory
+    ? { ...(await import('../../../webcli/desktop-grant.js')).desktopScreenshotGrant(args), trustedDirectory: screenshotDirectory }
+    : desktopInvocation(name, args, writeAuthorized === true)
+  if (!grant) return run({ WEBCLI_DESKTOP_REQUIRED: '1' })
+  const sessionId = workId || randomUUID()
+  for (let attempt = 0; ; attempt++) {
+    const lease = await broker({ ...grant, sessionId, taskId: randomUUID() }, signal)
+    if (!lease.id || !lease.env?.WEBCLI_HOST_ENDPOINT || !lease.env.WEBCLI_HOST_TOKEN) throw denied('HOST_BINDING_CHANGED')
+    const env: Record<string, string> = { WEBCLI_HOST_ENDPOINT: lease.env.WEBCLI_HOST_ENDPOINT,
+      WEBCLI_HOST_TOKEN: lease.env.WEBCLI_HOST_TOKEN, WEBCLI_HOST_CONTEXT_V1: '1' }
+    if (lease.env.WEBCLI_HOST_STATE_DIR) env.WEBCLI_HOST_STATE_DIR = lease.env.WEBCLI_HOST_STATE_DIR
+    try {
+      let output: T
+      try {
+        signal?.throwIfAborted()
+        output = await run(env)
+      } catch (cause) {
+        const e = cause as {stdout?: string; signal?: string; code?: string}
+        if (grant.write && (e.signal || signal?.aborted || e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')) {
+          throw denied('OUTCOME_UNKNOWN')
+        }
+        if (attempt || grant.write || !loginNeeded(e.stdout)) throw cause
+        if (!(await broker({ login: lease.id }, signal, 300000)).verified) throw denied('AUTH_REQUIRED')
+        continue
+      }
+      if (attempt || grant.write || !loginNeeded(output.stdout)) return output
+      if (!(await broker({ login: lease.id }, signal, 300000)).verified) throw denied('AUTH_REQUIRED')
+    } finally {
+      // A cleanup channel failure may never turn success into a retry.
+      await broker({ release: lease.id }).catch(() => undefined)
+    }
+  }
+}

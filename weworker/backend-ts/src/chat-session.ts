@@ -44,6 +44,7 @@ type ToolGuard = (toolName: string, input: Record<string, unknown>) => { behavio
 
 /** Callbacks owned by the current turn. A reused session rebinds them before every turn. */
 export interface ChatTurnBindings {
+  desktopTurn?: import('./desktop-tool-turn.js').DesktopToolTurn
   /** Work used by the session's MCP tools; set when a spare session is bound to a work. */
   workIdRef: { current: string | null }
   fileChangeTurnId?: string

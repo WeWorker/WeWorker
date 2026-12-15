@@ -1,0 +1,317 @@
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { bindSession, digest, downloadGrantedFile, fail, guardWebsite, readCookies, readGrantedFile, sessionFetch } from './browser-session.js'
+import { captureWebsite } from './browser-screenshot.js'
+import { runAdapterPage } from './browser-page.js'
+
+const helpers = ['backend_fetch', 'browser_fetch', 'cookies_get', 'main_world_eval', 'storage_get',
+  'network_capture_start', 'network_capture_read', 'set_file_input', 'backend_file_read', 'download']
+const commands = ['doctor', 'help', 'open', 'state', 'extract', 'screenshot']
+const loginPath = /(?:^|\/)(?:login|sign[-_]?in|passport|oauth\/authorize)(?:[/.]|$)/i
+const account = grant => [grant.profile || 'public', grant.accountId || 'default']
+const originOf = url => { try { return new URL(url).origin } catch { return '' } }
+
+export class EmbeddedTask {
+  constructor({ electron, scope, grant, isCurrent, verify }) {
+    this.electron = electron
+    this.scope = scope
+    this.grant = grant
+    this.isCurrent = isCurrent
+    this.verify = verify
+    this.id = randomUUID()
+    this.phase = 'running'
+    this.bindings = account(grant)
+    this.revision = 0
+    this.released = false
+  }
+
+  get session() {
+    return this._session ??= bindSession(this.electron.session, this.bindings)
+  }
+
+  get contents() { return this.view?.webContents }
+  get visible() { return this.window?.isVisible() === true }
+  status() {
+    const { sessionId, siteName, toolId, tool } = this.grant
+    return { id: this.id, sessionId, phase: this.phase, visible: this.visible, message: this.message,
+      siteName: siteName || toolId || tool, accountLabel: this.grant.accountLabel,
+      origin: originOf(this.contents?.getURL()) || originOf(this.grant.loginUrl),
+      hasPage: !!this.contents && !this.offscreen }
+  }
+
+  show() {
+    if (!this.isCurrent()) fail('HOST_SESSION_CHANGED', '请切换到任务所属的对话。')
+    if (!this.window) fail('HOST_NO_PAGE', '此任务未打开网页。')
+    if (this.offscreen) fail('HOST_NO_PAGE', '截图不支持人工控制。')
+    this.window.setEnabled(this.phase === 'manual' || this.phase === 'login')
+    this.window.show()
+  }
+
+  hide() { this.window?.hide() }
+
+  closePage() {
+    const win = this.window
+    const contents = this.contents
+    this.window = this.view = undefined
+    if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: false })
+    if (win && !win.isDestroyed()) win.destroy()
+  }
+
+  release() {
+    if (this.released) return
+    this.released = true
+    this.closePage()
+    this.resolveLogin?.(false)
+    this.continue?.()
+  }
+
+  validate(value) {
+    const patterns = this.phase === 'login' ? this.grant.loginHosts || this.grant.origins
+      : this.grant.pageHosts || this.grant.origins
+    const loginUrl = this.phase !== 'login' && this.grant.loginUrl ? new URL(this.grant.loginUrl) : null
+    const isLogin = loginUrl && value.split(/[?#]/)[0] === loginUrl.href.split(/[?#]/)[0]
+    let url
+    try { url = this.scope(value, patterns) } catch (error) {
+      if (isLogin) fail('AUTH_REQUIRED', '请在真实网站完成登录。')
+      throw error
+    }
+    // A number of sites use the same root URL before and after login.
+    if (this.phase !== 'login' && (loginPath.test(url.pathname) || (isLogin && loginUrl.pathname !== '/'))) {
+      fail('AUTH_REQUIRED', '请在真实网站完成登录。')
+    }
+    return url
+  }
+
+  createPage() {
+    if (this.released) fail('HOST_CANCELLED', 'Task closed.')
+    if (this.view) return this.contents
+    const { BaseWindow, WebContentsView, BrowserWindow } = this.electron
+    const options = { show: false, width: 1050, height: 760, autoHideMenuBar: true }
+    const webPreferences = {
+      session: this.session, nodeIntegration: false, nodeIntegrationInSubFrames: false, sandbox: true,
+      contextIsolation: true, webSecurity: true, webviewTag: false, disableDialogs: true,
+      allowRunningInsecureContent: false, devTools: false, backgroundThrottling: false,
+    }
+    // A hidden WebContentsView has no compositor surface on some Windows hosts.
+    // Offscreen rendering provides frames without ever showing an operator window.
+    const offscreen = this.offscreen = ['browser.screenshot', 'screenshot'].includes(this.grant.tool)
+    const win = this.window = offscreen ? new BrowserWindow({ ...options, useContentSize: true, width: 1440, height: 900, webPreferences: { ...webPreferences, offscreen: true } })
+      : new BaseWindow(options)
+    const view = this.view = offscreen ? win : new WebContentsView({ webPreferences })
+    const contents = view.webContents
+    if (!offscreen) {
+      win.contentView.addChildView(view)
+      const resize = () => {
+        const [width, height] = win.getContentSize()
+        view.setBounds({ x: 0, y: 0, width, height })
+      }
+      resize()
+      win.on('resize', resize)
+    }
+    win.on('close', event => {
+      if (this.window !== win) return
+      event.preventDefault()
+      this.close()
+    })
+    guardWebsite(contents, value => this.validate(value), error => {
+      this.violation ||= error?.code === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'HOST_SCOPE_DENIED'
+      contents.stop()
+    })
+    contents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
+      if (!inPlace && isMainFrame) this.revision++
+    })
+    contents.on('did-navigate', (_event, url) => {
+      if (win.isDestroyed()) return
+      const label = this.phase === 'login' ? '网站登录' : '当前任务'
+      win.setTitle(label + ' · ' + originOf(url) + ' · WeWorker')
+    })
+    contents.on('render-process-gone', () => this.close())
+    return contents
+  }
+
+  async navigate(value) {
+    const url = this.validate(value)
+    const page = this.createPage()
+    const deadline = Date.now() + 15000
+    try {
+      await page.loadURL(url.href)
+      let revision
+      do {
+        revision = this.revision
+        await delay(180, undefined, { signal: this.signal })
+        if (Date.now() > deadline) fail('HOST_PAGE_NOT_READY', 'Page kept navigating.')
+      } while (page.isLoadingMainFrame() || revision !== this.revision)
+    } catch (error) {
+      if (this.violation) fail(this.violation, 'Navigation declined.')
+      if (error?.code === 'HOST_PAGE_NOT_READY') throw error
+      fail('HOST_NAVIGATION_FAILED', '无法在内置浏览器打开该网站，请检查登录方式或手动切换浏览器模式。')
+    }
+    this.assertPage()
+  }
+
+  assertPage() {
+    const page = this.contents
+    const revision = this.revision
+    const check = () => {
+      this.signal.throwIfAborted()
+      if (this.violation) fail(this.violation, 'Navigation declined.')
+      if (this.released || !page || page !== this.contents || page.isDestroyed() || this.revision !== revision) {
+        fail('HOST_DOCUMENT_CHANGED', 'The active document changed.')
+      }
+      if (this.phase !== 'running') fail('HOST_BUSY', 'The page is under manual control.')
+      this.validate(page.getURL())
+    }
+    check()
+    return check
+  }
+
+  async helper(action, payload, grant, check = () => this.assertPage()()) {
+    if (action === 'backend_fetch' || (action === 'browser_fetch' && !this.contents)) return sessionFetch(this.session, payload, this.scope, grant, this.signal)
+    if (action === 'cookies_get') return readCookies(this.session, payload, this.scope, grant)
+    if (action === 'download') return downloadGrantedFile(this.session, payload, this.scope, grant, this.signal)
+    if (action === 'backend_file_read') return readGrantedFile(payload, grant)
+    check()
+    if (action === 'main_world_eval') {
+      if (typeof payload.expression !== 'string' || payload.expression.length > 256 * 1024) fail('INVALID_ARGS', 'Invalid expression.')
+      const value = await this.contents.executeJavaScript(payload.expression)
+      check()
+      return { value }
+    }
+    if (action === 'storage_get') {
+      if (!payload.key || typeof payload.key !== 'string' || payload.key.length > 256) fail('INVALID_ARGS', 'Invalid key.')
+      const origin = new URL(this.contents.getURL())
+      if ((payload.url && originOf(payload.url) !== origin.origin)
+        || (payload.host && payload.host !== origin.hostname)) fail('HOST_SCOPE_DENIED', 'Storage origin mismatch.')
+      const store = payload.area === 'session' ? 'sessionStorage' : 'localStorage'
+      const value = await this.contents.executeJavaScriptInIsolatedWorld(101, [{ code: store + '.getItem(' + JSON.stringify(payload.key) + ')' }])
+      check()
+      return { value }
+    }
+    if (action === 'browser_fetch') {
+      const url = this.scope(payload.url, grant.origins)
+      const method = String(payload.options?.method || 'GET').toUpperCase()
+      if (url.origin !== originOf(this.contents.getURL()) || !['GET', 'HEAD'].includes(method)) fail('HOST_SCOPE_DENIED', 'Cross-origin page fetch denied.')
+      const code = '(async()=>{const r=await fetch(' + JSON.stringify(url.href) + ',{method:' + JSON.stringify(method)
+        + ',credentials:"same-origin",redirect:"error"});const body=await r.text();if(body.length>4000000)throw Error();return {ok:r.ok,status:r.status,body,url:r.url}})()'
+      const result = await this.contents.executeJavaScriptInIsolatedWorld(101, [{ code }])
+      check()
+      return result
+    }
+    fail('HOST_UNSUPPORTED_HELPER', 'Helper unsupported.')
+  }
+
+  async browser(command, args, grant) {
+    if (command === 'doctor' || command === 'help') {
+      return { protocol: 1, commands, adapterCapabilities: { helpers, page: true, background: true, siteValidation: 'unverified' } }
+    }
+    if (!commands.includes(command)) fail('HOST_UNSUPPORTED_COMMAND', 'Browser command unavailable.')
+    const started = Date.now()
+    if (args.url) await this.navigate(this.scope(args.url, grant.pageHosts || grant.origins).href)
+    const check = this.assertPage()
+    let result
+    if (command === 'screenshot') {
+      result = await captureWebsite({ contents: this.contents, args, check, signal: this.signal, started,
+        destination: grant.tool === 'screenshot' ? grant.destination : undefined })
+    } else {
+      const max = Math.min(100000, Math.max(1, Number(args.maxChars) || 12000))
+      const code = '({title:document.title,text:document.body.innerText.slice(0,' + max + ')})'
+      result = await this.contents.executeJavaScriptInIsolatedWorld(101, [{ code }])
+    }
+    check()
+    return result
+  }
+
+  async invoke(message, grant, signal) {
+    signal.throwIfAborted()
+    if (this.released || this.phase !== 'running') fail('HOST_BUSY', 'This task is not ready.')
+    this.signal = signal
+    const dispatch = () => {
+      if (message.operation === 'browser') return this.browser(message.command, message.args || {}, grant)
+      if (message.operation === 'adapter.fetch') return sessionFetch(this.session, message, this.scope, grant, signal)
+      if (message.operation === 'adapter.helper') return this.helper(message.action, message.payload || {}, grant)
+      this.scope(message.initialUrl, grant.pageHosts)
+      return runAdapterPage({
+        contents: this.createPage(), request: message, grant, signal, scope: this.scope,
+        navigate: url => this.navigate(this.scope(url, grant.pageHosts).href),
+        assertPage: () => this.assertPage(), helper: (action, payload, check) => this.helper(action, payload, grant, check),
+      })
+    }
+    this.pending = dispatch()
+    try {
+      const result = await this.pending
+      if (this.pause) await this.pause
+      signal.throwIfAborted()
+      if (this.released) fail('HOST_CANCELLED', 'Task closed.')
+      return result
+    } finally { this.pending = undefined }
+  }
+
+  async fingerprint() {
+    const url = this.validate(this.contents.getURL())
+    const cookies = await this.session.cookies.get({ url: url.href })
+    return digest([url.href, this.revision, cookies.map(row => [row.name, row.value]).sort()])
+  }
+
+  async action(action) {
+    if (action === 'stop') return this.close()
+    if (action === 'hide') return this.hide()
+    if (action === 'show') return this.show()
+    if (action === 'verify' && this.phase === 'login') {
+      if (!this.contents || !(await this.verify(this))) {
+        this.message = '仍未核实当前账号，请在网站完成登录后再试。'
+        return false
+      }
+      this.resolveLogin(true)
+      return true
+    }
+    if (action === 'takeover' && this.phase === 'running' && this.contents && !this.offscreen && !this.pause) {
+      this.pause = new Promise(resolve => { this.continue = resolve })
+      try {
+        await this.pending
+        const check = this.assertPage()
+        this.snapshot = await this.fingerprint()
+        check()
+        this.phase = 'manual'
+        this.show()
+        return true
+      } catch (error) {
+        this.phase = 'running'
+        this.continue()
+        this.pause = null
+        throw error
+      }
+    }
+    if (action === 'resume' && this.phase === 'manual') {
+      this.window.setEnabled(false)
+      if (this.violation || this.snapshot !== await this.fingerprint()) {
+        this.phase = 'paused'
+        this.message = '网页或登录状态发生变化，已暂停。请停止该任务并重新检查目标。'
+        return false
+      }
+      this.phase = 'running'
+      this.continue()
+      this.pause = null
+      return true
+    }
+    fail('HOST_INVALID_TASK', '当前操作不可用。')
+  }
+
+  async login() {
+    if (this.grant.write || !this.grant.loginUrl || this.pending || this.phase !== 'running' || this.released) fail('HOST_LOGIN_UNAVAILABLE', 'No login flow available.')
+    this.closePage()
+    this.violation = undefined
+    this.phase = 'login'
+    const finished = new Promise(resolve => { this.resolveLogin = resolve })
+    const url = this.validate(this.grant.loginUrl)
+    try {
+      await this.createPage().loadURL(url.href)
+      if (this.violation || !this.contents) return false
+      this.validate(this.contents.getURL())
+      if (this.isCurrent()) this.show()
+      return await finished
+    } finally {
+      this.closePage()
+      this.phase = 'paused'
+    }
+  }
+}

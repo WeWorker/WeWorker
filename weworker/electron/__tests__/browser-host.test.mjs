@@ -1,0 +1,223 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { Readable, Writable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
+import * as sdk from '../../../webcli/browser-host.js'
+import { businessDigest } from '../../../webcli/call-identity.js'
+import { requestHost, readHostConfiguration } from '../../../webcli/host-client.js'
+import { runBrowserControlStdio } from '../../../webcli/shared-browser-client.js'
+import { desktopBrowserMode, saveDesktopBrowserMode, createDesktopBrowserService } from '../browser-service.js'
+import { cookieStatus, downloadGrantedFile, readGrantedFile, sessionFetch, uploadFiles } from '../browser-session.js'
+import { screenshotDestination } from '../browser-screenshot.js'
+import { desktopScreenshotGrant } from '../../../webcli/desktop-grant.js'
+
+const invocation = () => ({
+  sessionId: 'one', taskId: randomUUID(), args: { id: '0042', nested: { __confirmed: 'business' } },
+  origins: ['example.com', 'api.example.com'], pageHosts: ['example.com'], tool: 'example.com.read',
+})
+const prepare = grant => ({
+  operation: 'adapter.prepare', name: 'example.com', commandId: 'read', argsDigest: businessDigest(grant.args),
+  hosts: ['example.com', 'api.example.com'], pageHosts: ['example.com'], invokedCommand: grant.tool, write: false,
+})
+const deny = { code: 'HOST_AUTHORIZATION_DENIED' }
+const scopeDenied = { code: 'HOST_SCOPE_DENIED' }
+
+test('plain Node can bind two clients, with no Electron import or global browser', async t => {
+  const context = invocation()
+  const driver = { invoke: async (message, grant) => ({ origins: grant.origins, pageHosts: grant.pageHosts, args: grant.args }) }
+  const one = await sdk.createBrowserHost({ invocation: context, driver })
+  const two = await sdk.createBrowserHost({ invocation: invocation(), driver })
+  t.after(() => { one.close(); two.close() })
+  const config = readHostConfiguration(one.env)
+  const other = readHostConfiguration(two.env)
+  const send = message => requestHost(message, { config })
+  assert.notEqual(config.endpoint, other.endpoint)
+  await assert.rejects(requestHost(prepare(context), { config: { endpoint: config.endpoint, token: other.token } }))
+  const web = await fetch(config.endpoint, { method: 'POST', headers: { 'content-type': 'application/json',
+    authorization: 'Bearer ' + config.token, origin: 'https://example.com' }, body: '{}' })
+  assert.equal(web.status, 403)
+  await assert.rejects(send({ operation: 'adapter.helper' }), scopeDenied)
+  await assert.rejects(send({ ...prepare(context), invokedCommand: 'example.com.write' }), deny)
+  await assert.rejects(send({ ...prepare(context), argsDigest: businessDigest({ id: 42 }) }), deny)
+  await send({ ...prepare(context), hosts: ['example.com', 'example.org'], pageHosts: ['example.com', 'api.example.com'] })
+  context.args.id = 'changed'
+  const result = await send({ operation: 'adapter.page' })
+  assert.deepEqual(result.origins, ['example.com'])
+  assert.deepEqual(result.pageHosts, ['example.com'])
+  assert.equal(result.args.id, '0042')
+  await assert.rejects(send(prepare(context)), { code: 'HOST_ALREADY_DISPATCHED' })
+  await assert.rejects(send({ operation: 'adapter.page' }), { code: 'HOST_ALREADY_DISPATCHED' })
+  one.close()
+  await assert.rejects(send({ operation: 'adapter.page' }), { code: 'HOST_UNAVAILABLE' })
+  assert.equal(two.signal.aborted, false)
+})
+
+test('a package or profile change invalidates a trusted discovery and a login binding', async t => {
+  const grant = { ...invocation(), profile: 'public', digest: 'a'.repeat(64) }
+  const task = await sdk.createBrowserHost({ invocation: grant, driver: {} })
+  t.after(task.close)
+  const config = readHostConfiguration(task.env)
+  const request = { ...prepare(grant), digest: grant.digest, profile: grant.profile }
+  await assert.rejects(requestHost(prepare(grant), { config }), deny)
+  await assert.rejects(requestHost({ ...request, digest: 'b'.repeat(64) }, { config }), deny)
+  await assert.rejects(requestHost({ ...request, profile: 'other' }, { config }), deny)
+  assert.equal((await requestHost(request, { config })).ready, true)
+  const site = { name: 'example.com', profile: 'public', digest: 'b'.repeat(64), commands: [{ id: 'read' }],
+    match: ['example.com'], auth: { login_url: 'https://example.com/login' } }
+  const host = await createDesktopBrowserService({ sdk, mode: () => 'embedded', profile: 'public', sites: new Map([[site.name, site]]) })
+  t.after(() => host.close())
+  const issue = body => fetch(host.backendEnv.WEBCLI_DESKTOP_ENDPOINT, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + host.backendEnv.WEBCLI_DESKTOP_TOKEN },
+    body: JSON.stringify(body),
+  }).then(response => response.json())
+  const lease = await issue(grant)
+  assert.equal((await issue({ login: lease.id })).error.code, 'HOST_LOGIN_UNAVAILABLE')
+  assert.equal((await issue({ ...grant, taskId: randomUUID(), profile: 'other' })).error.code, 'HOST_BINDING_CHANGED')
+})
+
+test('confirmation markers cannot authorize writes, alter nested business data or change the bound identity', async () => {
+  for (const marker of [undefined, false, true]) {
+    const grant = { ...invocation(), write: true }
+    const request = { ...prepare(grant), write: true, confirmed: marker }
+    const task = await sdk.createBrowserHost({ invocation: grant, driver: {} })
+    try {
+      await assert.rejects(requestHost(request, { config: readHostConfiguration(task.env) }), deny)
+    } finally { task.close() }
+    grant.writeAuthorized = true
+    const allowed = await sdk.createBrowserHost({ invocation: grant, driver: {} })
+    const config = readHostConfiguration(allowed.env)
+    try {
+      await assert.rejects(requestHost({ ...request, argsDigest: businessDigest({ id: '0042', nested: {} }) }, { config }), deny)
+      const result = await requestHost(request, { config })
+      assert.equal(result.writeAuthorized, true)
+      assert.equal(result.argsDigest, businessDigest({ ...grant.args, __confirmed: marker }))
+    } finally { allowed.close() }
+  }
+})
+
+test('timeout and cancellation dispose only the task that owns the channel', async () => {
+  const controller = new AbortController()
+  let releases = 0
+  const driver = { release() { releases++ } }
+  const one = await sdk.createBrowserHost({ invocation: invocation(), driver, signal: controller.signal })
+  const two = await sdk.createBrowserHost({ invocation: invocation(), driver, timeoutMs: 20 })
+  controller.abort()
+  one.close()
+  assert.equal(releases, 1)
+  await delay(50)
+  assert.equal(releases, 2)
+  assert.equal(two.signal.aborted, true)
+})
+
+test('only exact origins grant HTTP and nonstandard ports, without mixed-origin redirect or ambient headers', async () => {
+  const grant = invocation()
+  const scope = sdk.scopedBrowserUrl
+  for (const url of ['http://example.com/', 'https://badexample.com/', 'https://example.com:8766/', 'file:///tmp/', 'https://guest@example.com/']) {
+    assert.throws(() => scope(url, grant.origins), scopeDenied)
+  }
+  assert.equal(scope('http://localhost:3333/page', ['http://localhost:3333']).port, '3333')
+  assert.throws(() => scope('http://localhost:3334/page', ['http://localhost:3333']), scopeDenied)
+  const profile = { fetch: async (_url, options) => {
+    assert.equal(options.redirect, 'manual')
+    assert.equal(options.credentials, 'include')
+    return new Response('', { headers: { 'set-cookie': 'example=fixture', 'content-type': 'text/plain' } })
+  } }
+  const read = extra => sessionFetch(profile, { url: 'https://example.com/', ...extra }, scope, grant, new AbortController().signal)
+  await assert.rejects(read({ options: { method: 'POST' } }), { code: 'HOST_UNSUPPORTED_METHOD' })
+  await assert.rejects(read({ method: 'DELETE' }), { code: 'HOST_UNSUPPORTED_METHOD' })
+  await assert.rejects(read({ options: { headers: { cookie: 'example=fixture' } } }), { code: 'HOST_HEADER_DENIED' })
+  const response = await read({})
+  assert.equal(response.body, '')
+  assert.equal(Object.hasOwn(response.headers, 'set-cookie'), false)
+  grant.allowQueryPost = true
+  assert.equal((await read({ method: 'POST', body: '{}' })).ok, true)
+})
+
+test('login evidence and upload files require matching declarations and exact original input', () => {
+  const check = { all: ['example'], any: ['active', 'ready'], not: { status: 'old' } }
+  const rows = [{ name: 'example', value: 'fixture' }, { name: 'active', value: 'yes' }]
+  assert.equal(cookieStatus(check, []), false)
+  assert.equal(cookieStatus(check, rows), true)
+  assert.equal(cookieStatus(check, [...rows, { name: 'status', value: 'old' }]), false)
+  assert.equal(cookieStatus({}, rows), null)
+  const file = fs.realpathSync.native(import.meta.filename)
+  const grant = { args: { file }, write: true, writeAuthorized: true, files: [file] }
+  assert.deepEqual(uploadFiles([file], grant), [file])
+  for (const change of [{ files: [] }, { args: {} }, { write: false }, { writeAuthorized: false }]) {
+    assert.throws(() => uploadFiles([file], { ...grant, ...change }), { code: 'HOST_FILE_DENIED' })
+  }
+})
+
+test('downloads and screenshots require an exact local target and never overwrite files', async () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'website-files-')))
+  const entry = { path: path.join(dir, 'result.txt'), filename: 'result.txt', url: 'https://example.com/result' }
+  const grant = { ...invocation(), args: { path: entry.path }, downloads: [entry], write: true, writeAuthorized: true }
+  const profile = { fetch: async () => new Response('data') }
+  const save = (change, inputs = entry) => downloadGrantedFile(profile, inputs, sdk.scopedBrowserUrl, { ...grant, ...change }, new AbortController().signal)
+  const denied = { code: 'HOST_FILE_DENIED' }
+  for (const change of [{ downloads: [] }, { write: false }, { args: {} }, { writeAuthorized: false }]) {
+    await assert.rejects(save(change), denied)
+  }
+  await assert.rejects(save({}, { ...entry, url: 'https://example.com/other' }), denied)
+  assert.equal((await save({})).size, 4)
+  await assert.rejects(save({}), denied)
+  await assert.rejects(readGrantedFile(entry, grant), denied)
+  assert.equal((await readGrantedFile(entry, { ...grant, files: [entry.path] })).content, 'data')
+  const file = path.join(dir, 'shot.png')
+  assert.equal(await screenshotDestination(dir, file), file)
+  for (const pathName of [entry.path, path.join(dir, '..', 'elsewhere.png'), path.join(dir, 'con.png')]) {
+    await assert.rejects(screenshotDestination(dir, pathName), denied)
+  }
+  assert.deepEqual(desktopScreenshotGrant({ url: entry.url, path: file }).origins, ['https://example.com'])
+  for (const url of ['file:///tmp/private', 'https://user@example.com', 'data:text/html,hello']) {
+    assert.throws(() => desktopScreenshotGrant({ url }), { code: 'INVALID_ARGS' })
+  }
+})
+
+test('new desktop defaults to embedded, existing profiles and explicit choices stay intact', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'website-mode-fixture-'))
+  const arg = { userData: root, browserHome: root, override: '' }
+  assert.equal(desktopBrowserMode(arg), 'embedded')
+  fs.mkdirSync(path.join(root, 'profile'))
+  assert.equal(desktopBrowserMode(arg), 'dedicated')
+  const file = path.join(root, 'config.json')
+  const raw = JSON.stringify({ mode: 'system' })
+  fs.writeFileSync(file, raw)
+  assert.equal(desktopBrowserMode(arg), 'system')
+  saveDesktopBrowserMode(root, 'embedded')
+  assert.equal(desktopBrowserMode(arg), 'embedded')
+  assert.equal(fs.readFileSync(file, 'utf8'), raw)
+  assert.equal(desktopBrowserMode({ ...arg, override: 'system' }), 'system')
+})
+
+test('exploration has a mode-only capability and cannot auto-launch a second browser', async t => {
+  const host = await createDesktopBrowserService({ sdk, mode: () => 'embedded', sites: new Map() })
+  t.after(() => host.close())
+  const response = await fetch(host.backendEnv.WEBCLI_DESKTOP_ENDPOINT, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + host.explorationEnv.WEBCLI_MODE_TOKEN },
+    body: JSON.stringify(invocation()),
+  })
+  assert.equal(response.status, 403)
+  const old = { ...process.env }
+  Object.assign(process.env, host.explorationEnv)
+  t.after(() => {
+    for (const key of Object.keys(host.explorationEnv)) {
+      if (key in old) process.env[key] = old[key]
+      else delete process.env[key]
+    }
+  })
+  const outputs = []
+  let attempts = 0
+  const input = ['status', 'acquire'].map((action, id) => JSON.stringify({ action, id }) + '\n')
+  await runBrowserControlStdio({
+    stdin: Readable.from(input), stdout: new Writable({ write(chunk, _, cb) { outputs.push(JSON.parse(chunk)); cb() } }),
+    checkRunning() { attempts++; return false }, ensureBridgeRunning() { attempts++ }, connect() { attempts++ },
+  })
+  assert.equal(outputs[0].data.cdpReady, false)
+  assert.equal(outputs[1].error.code, 'HOST_UNSUPPORTED_RUNTIME')
+  assert.equal(attempts, 0)
+})

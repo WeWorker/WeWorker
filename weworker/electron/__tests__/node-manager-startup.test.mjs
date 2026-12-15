@@ -19,7 +19,8 @@ test('each app launch shares one fresh exploration identity between managers', (
     let serviceId
     vm.runInNewContext(body, {
       randomBytes, randomUUID, path, __dirname: path.resolve('electron'),
-      log() {}, logFile: 'fixture.log', app: { isPackaged: false }, process: {},
+      log() {}, logFile: 'fixture.log', app: { isPackaged: false, getPath: () => 'fixture-data' }, process: {},
+      desktopBrowserMode: () => 'embedded',
       resolveWebwrightHome: () => 'fixture-home', readConfiguredUserFilesDir: () => 'fixture-files',
       BridgeManager: class {}, BrowserControlClient: class {},
       NodeManager: class { constructor(...args) { backendId = args[5] } },
@@ -32,7 +33,7 @@ test('each app launch shares one fresh exploration identity between managers', (
   assert.notEqual(launch(), launch())
 })
 
-function loadManager(spawn, isPackaged = false, env = {}) {
+function loadManager(spawn, isPackaged = false, env = {}, helpers = {}) {
   const source = fs.readFileSync(new URL('../managers.js', import.meta.url), 'utf8')
   const body = source.slice(source.indexOf('export class NodeManager'), source.indexOf('\nfunction waitForPort(')).replace('export class', 'class')
   return vm.runInNewContext(`${body}; NodeManager`, {
@@ -42,7 +43,7 @@ function loadManager(spawn, isPackaged = false, env = {}) {
     resolveClaudeCodePath: () => '/weworker-fixtures/claude',
     adapterEnvironment: () => ({ WEWORKER_BUILD_PROFILE: 'fixture' }),
     resolveBackendAvailability: async () => 'free', isPortOccupied: async () => false,
-    waitForHttpInstance: async () => {}, spawn, clearTimeout,
+    waitForHttpInstance: async () => {}, spawn, clearTimeout, AbortSignal, ...helpers,
   })
 }
 
@@ -119,5 +120,47 @@ test('development backend trusts the actual renderer origin, including alternate
       return child
     }, false, env)
     await new Manager(() => {}).start()
+  }
+})
+
+test('management is available only on a managed backend and never follows a redirect or retries', async () => {
+  for (const packaged of [false, true]) {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
+    const calls = []
+    let channel
+    const Manager = loadManager((_cmd, _args, { env }) => {
+      channel = env.WEWORKER_TOOL_CENTER_CHANNEL
+      assert.ok(channel)
+      assert.notEqual(channel, env.WEWORKER_HTTP_TOKEN)
+      assert.equal(env.WEBCLI_DESKTOP_ENDPOINT, 'fixture-endpoint')
+      return child
+    }, packaged, {}, {
+      resolveBackendAvailability: async ({ allowExternal }) => {
+        assert.equal(allowExternal, false)
+        return 'free'
+      },
+      fetch: async (url, options) => {
+        calls.push({ url, options })
+        if (options.method === 'POST') throw new Error('fixture-private-error')
+        return { ok: true, json: async () => ({ revision: 'v1' }) }
+      },
+    })
+    const manager = new Manager(() => {}, '', 'fixture-http')
+    manager.desktopBrowserEnv = { WEBCLI_DESKTOP_ENDPOINT: 'fixture-endpoint' }
+    assert.equal((await manager.requestToolCenter()).ok, false)
+    await manager.start()
+    assert.equal((await manager.requestToolCenter()).data.revision, 'v1')
+    const error = await manager.requestToolCenter({ action: 'disable' })
+    assert.equal(error.ok, false)
+    assert.doesNotMatch(error.error, /fixture-private-error/)
+    child.emit('exit', 0)
+    assert.equal((await manager.requestToolCenter()).ok, false)
+    assert.equal(calls.length, 2)
+    for (const { url, options } of calls) {
+      assert.equal(url, 'http://127.0.0.1:8765/tool-center')
+      assert.equal(options.redirect, 'error')
+      assert.equal(options.headers['X-WeWorker-Management'], channel)
+      assert.equal(options.headers['X-WeWorker-Auth'], 'fixture-http')
+    }
   }
 })

@@ -71,6 +71,20 @@ export class BrowserControlClient {
     return this._ws?.readyState === OPEN
   }
 
+  /** A user switching from embedded may select their own browser. Set that
+   * choice before attaching, so attach cannot launch the old dedicated one. */
+  async connectMode(mode) {
+    if (!this._stopped || !BROWSER_MODES.includes(mode)) throw new Error('无法切换浏览器模式。')
+    const ready = Promise.withResolvers()
+    this._initial = { mode, ready }
+    const timer = setTimeout(() => ready.reject(new Error('连接浏览器超时。')), this._requestTimeoutMs)
+    try {
+      this.start()
+      await ready.promise
+    } catch (error) { this.stop(); throw error }
+    finally { clearTimeout(timer); this._initial = null }
+  }
+
   start() {
     if (!this._stopped) return
     this._stopped = false
@@ -126,7 +140,11 @@ export class BrowserControlClient {
     this._ws = ws
     ws.addEventListener('open', () => {
       if (this._ws !== ws) return
-      this.request('attach', {}, { timeoutMs: this._attachTimeoutMs })
+      const initial = this._initial
+      const attach = () => this.request('attach', {}, { timeoutMs: this._attachTimeoutMs })
+      const result = initial ? this.request('set_mode', { mode: initial.mode }).then(attach) : attach()
+      if (initial) result.then(initial.ready.resolve, initial.ready.reject)
+      result
         .catch((error) => {
           if (this._ws !== ws) return
           // An older Bridge (for example a standalone webcli daemon) ignores browser_control.

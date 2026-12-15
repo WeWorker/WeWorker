@@ -30,6 +30,7 @@ import { projectResult } from './webcli-result-project.js'
 import { checkFileEncryptionCached } from './encryption-check-cache.js'
 import { createLogger } from './logger.js'
 import { runWeWorkerPowerShell } from './powershell-runner.js'
+import { isWebcliCall, useDesktopTool, type DesktopToolTurn } from './desktop-tool-turn.js'
 import { getCatalog } from './api-query-router/tool-catalog.js'
 import { approvedRows } from './api-query-router/local-approved-routes.js'
 import { classifyDispatchPayload } from './api-query-router/route-dispatch.js'
@@ -224,6 +225,7 @@ function buildExplorationChatTools(coordinator: ExplorationCoordinatorToolTarget
 }
 
 interface McpServerContext {
+  desktopTurn?: () => DesktopToolTurn | undefined
   workspaceDirectory?: string
   platform?: NodeJS.Platform
   channelPermissionMode?: ChannelPermissionMode
@@ -363,7 +365,7 @@ export function buildMcpServer(opts?: McpServerContext) {
     && !dedicatedAgent && opts?.readQueryScope
     ? [tool(
       'weworker_read_query',
-      '执行已启用 Adapter 的只读直调查询（非 Shell）。只传完整工具名及符合当前工具 JSON Schema 的 args；查询成功会返回可信回执供后端学习。其他 WebCLI 命令仍使用原生命令工具。',
+      '执行已启用 Adapter 的只读直调查询（非 Shell）。只传完整工具名及符合当前工具 JSON Schema 的 args；查询成功会返回可信回执供后端学习。',
       {
         name: z.string().min(3).max(200).describe('当前已启用 Adapter 的完整工具名，例如 public.example.list'),
         args: z.record(z.string(), z.unknown()).describe('工具的 JSON 对象参数，不接受命令行字符串'),
@@ -417,10 +419,15 @@ export function buildMcpServer(opts?: McpServerContext) {
                 }
               })()
             : null
-          const raw = contextControl
-            ? await runWebcliCallEx(name, JSON.stringify(args), scope.workId, { timeoutMs: 30_000, ...contextControl })
-            : await runWebcliCall(name, JSON.stringify(args), scope.workId, { timeoutMs: 30_000 })
-          if (abortSignal?.aborted || opts.readQueryScope?.()?.turnId !== scope.turnId || currentWorkId() !== scope.workId) {
+          const desktop = opts.desktopTurn?.()
+          if (opts.desktopTurn && !await desktop?.canRead({ name, args }, currentWorkId())) return toolText({ error: 'Read query turn expired' })
+          const signal = desktop && abortSignal ? AbortSignal.any([desktop.signal, abortSignal]) : desktop?.signal ?? abortSignal
+          const raw = contextControl || desktop
+            ? await runWebcliCallEx(name, JSON.stringify(args), scope.workId, {
+                ...(desktop ? { requireEmbedded: true } : { timeoutMs: 30_000 }), ...contextControl, ...(signal ? { signal } : {}),
+              })
+            : await runWebcliCall(name, JSON.stringify(args), scope.workId, { timeoutMs: 30_000, ...(signal ? { signal } : {}) })
+          if (signal?.aborted || opts.readQueryScope?.()?.turnId !== scope.turnId || currentWorkId() !== scope.workId) {
             return toolText({ error: 'Read query turn expired' })
           }
           // Shell exit code is not business success. Reject any uncertain shape,
@@ -454,6 +461,20 @@ export function buildMcpServer(opts?: McpServerContext) {
 
   const systemTools = [
     ...readQueryTool,
+    ...(opts?.desktopTurn && !dedicatedAgent && ['full', 'workspace', 'ask'].includes(channelPermissionMode) ? [tool(
+      'weworker_call_tool',
+      '在当前对话的内置浏览器中执行已启用的 Adapter。只传完整工具名和业务参数，等待用户完成网站登录。写入须经本次明确批准，结果不明时禁止重放。',
+      { name: z.string().min(3).max(200), args: z.record(z.string(), z.unknown()) },
+      async request => {
+        const turn = opts.desktopTurn?.()
+        if (turn && !abortSignal?.aborted) {
+          try {
+            return toolText(await turn.call(request, currentWorkId()))
+          } catch { /* Never forward host internals to the model. */ }
+        }
+        return toolText({ error: '该请求无法核实，请检查会话和工具状态。' })
+      },
+    )] : []),
     tool(
       'get_file_changes',
       '只读查询当前对话的文件修改记录。省略 change_id 列出记录；指定后分页读取某个文件的修改前后内容。用户要求恢复时先查看记录并重新读取当前文件，再由你反向修改；本工具不会直接撤回。',
@@ -536,6 +557,7 @@ export function buildMcpServer(opts?: McpServerContext) {
         outputEncoding: z.string().optional().describe('Terminal stdout/stderr decoding label. Defaults to utf-8, and Windows native commands such as xcopy/copy/dir are auto-decoded as gbk unless explicitly set.'),
       },
       async ({ command, cwd, shell, outputEncoding }) => {
+        if (opts?.desktopTurn && isWebcliCall('weworker_powershell', { command })) return toolText({ error: useDesktopTool })
         try {
           const result = await runWeWorkerPowerShell({
             command,

@@ -347,7 +347,7 @@ export class NodeManager {
         timeout,
         this._httpAuthToken,
       ),
-      allowExternal: !app.isPackaged,
+      allowExternal: !app.isPackaged && !this.desktopBrowserEnv?.WEBCLI_DESKTOP_ENDPOINT,
     })
     if (availability === 'external') {
       this._status = 'external_running'
@@ -359,12 +359,13 @@ export class NodeManager {
     if (availability === 'port_in_use') {
       this._status = 'port_in_use'
       this._log(`[node] port ${this._ports.backend} already in use by another process — skipping backend spawn`)
-      this._monitorPortInUse(!app.isPackaged)
+      this._monitorPortInUse(!app.isPackaged && !this.desktopBrowserEnv?.WEBCLI_DESKTOP_ENDPOINT)
       return
     }
 
     const backendDir = path.resolve(__dirname, '../backend-ts')
     const backendInstanceId = randomUUID()
+    this._managementChannel = randomUUID()
     const claudeCodePath = resolveClaudeCodePath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appRoot: path.resolve(__dirname, '..') })
     if (app.isPackaged) {
       // Packaged: use utilityProcess (Electron's embedded Node.js) — NOT process.execPath
@@ -376,6 +377,8 @@ export class NodeManager {
         env: {
           ...buildWebwrightEnvironment(adapterEnvironment(), this._webwrightHome),
           ...this.modelAccountEnv,
+          ...this.desktopBrowserEnv,
+          WEWORKER_TOOL_CENTER_CHANNEL: this._managementChannel,
           WEWORK_PORT: String(this._ports.backend),
           WEWORKER_WEBWRIGHT_URL: `http://127.0.0.1:${this._ports.exploration}`,
           WEBCLI_BRIDGE_PORT: String(this._ports.bridge),
@@ -415,6 +418,8 @@ export class NodeManager {
         env: {
           ...buildWebwrightEnvironment(adapterEnvironment(), this._webwrightHome),
           ...this.modelAccountEnv,
+          ...this.desktopBrowserEnv,
+          WEWORKER_TOOL_CENTER_CHANNEL: this._managementChannel,
           ELECTRON_RUN_AS_NODE: '1',
           WEWORK_PORT: String(this._ports.backend),
           WEWORKER_WEBWRIGHT_URL: `http://127.0.0.1:${this._ports.exploration}`,
@@ -498,6 +503,7 @@ export class NodeManager {
   _handleBackendExit(code) {
     const wasStopping = this._stopping
     this._process = null
+    this._managementChannel = null
     this._status = code === 0 ? 'stopped' : 'error'
     this._log(`[node] exited with code ${code}`)
     if (!wasStopping && code !== 0) this._scheduleRestart()
@@ -505,6 +511,35 @@ export class NodeManager {
 
   getUrl() {
     return `http://127.0.0.1:${this._ports.backend}`
+  }
+
+  // Never forward management capabilities to a renderer, an external dev server
+  // or a redirect. Only the fixed, managed backend accepts this channel.
+  async requestToolCenter(request) {
+    if (this._status !== 'running' || !this._process || !this._managementChannel || !this._httpAuthToken) {
+      return { ok: false, error: '请在桌面客户端启动的服务中管理工具。' }
+    }
+    const channel = this._managementChannel
+    try {
+      const response = await fetch(this.getUrl() + '/tool-center', {
+        method: request === undefined ? 'GET' : 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WeWorker-Auth': this._httpAuthToken,
+          'X-WeWorker-Management': channel,
+        },
+        body: request === undefined ? undefined : JSON.stringify(request),
+        signal: AbortSignal.timeout(30000),
+      })
+      if (response.ok) {
+        const data = await response.json()
+        if (this._process && channel === this._managementChannel) return { ok: true, data }
+      }
+    } catch {
+      // No implicit retry after a possible grant change or preview.
+    }
+    return { ok: false, error: '未能确认操作结果，请刷新工具目录并核实当前状态。' }
   }
 
   _scheduleRestart() {
