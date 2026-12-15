@@ -16,6 +16,7 @@
  * the login page over CDP; see credential-vault.js and site-autologin.js.
  */
 import fs from 'fs';
+import { createHash } from 'node:crypto';
 import os from 'os';
 import path from 'path';
 import { autofillLogin } from './site-autologin.js';
@@ -128,15 +129,27 @@ export class SiteLoginCoordinator {
     const manifest = this._manifestFor(site);
     if (!manifest) throw new Error(`Adapter "${site}" is not available.`);
     const flow = this._flows.get(site);
-    if (!flow || flow.status !== 'waiting_user') return { site, refreshed: false, reason: 'NO_WAITING_LOGIN' };
-    const qr = await this._prepareQrLogin(manifest, flow);
-    if (qr?.available) flow.qr = qr;
-    await this._refreshScreenshot(manifest, flow);
-    this._emit(manifest, flow, 'waiting_user', {
-      ...(flow.qr?.available ? { qr: flow.qr } : {}),
-      ...(flow.screenshot ? { screenshot: flow.screenshot, screenshotVersion: flow.screenshotVersion, screenshotUpdated: true } : {}),
-    });
-    return { site, refreshed: qr?.available === true, ...(qr?.available ? {} : { reason: 'QR_UNAVAILABLE' }) };
+    const waiting = () => flow && !flow.cancelled && flow.status === 'waiting_user' && this._flows.get(site) === flow;
+    const ended = { site, refreshed: false, reason: 'NO_WAITING_LOGIN' };
+    if (!waiting()) return ended;
+    if (flow.refreshingQr) return flow.refreshingQr;
+    flow.refreshingQr = (async () => {
+      const previous = flow.qr?.image ? flow.qrDigest : flow.screenshotDigest;
+      const qr = await this._prepareQrLogin(manifest, flow, true);
+      if (!waiting()) return ended;
+      if (!qr?.available) return { site, refreshed: false, reason: 'QR_UNAVAILABLE' };
+      const captured = await this._refreshScreenshot(manifest, flow);
+      if (!waiting()) return ended;
+      if (!qr.image && !captured) return { site, refreshed: false, reason: 'QR_UNAVAILABLE' };
+      const next = qr.image ? flow.qrDigest : flow.screenshotDigest;
+      flow.qr = qr;
+      this._emit(manifest, flow, 'waiting_user', {
+        qr, screenshotUpdated: true,
+        ...(captured ? { screenshot: flow.screenshot, screenshotVersion: flow.screenshotVersion } : {}),
+      });
+      return next === previous ? { site, refreshed: false, reason: 'QR_UNCHANGED' } : { site, refreshed: true };
+    })();
+    try { return await flow.refreshingQr; } finally { flow.refreshingQr = null; }
   }
 
   // ── Called by the Bridge for a failed command ─────────────────────────────
@@ -347,6 +360,7 @@ export class SiteLoginCoordinator {
       ...(Number.isInteger(targetTabId) ? { tabId: targetTabId } : {}),
     }, 20_000);
     flow.url = opened?.url || '';
+    flow.tabId = opened?.tabId;
     const finish = async (outcome, extra = {}) => {
       if (flow.shown && outcome !== 'timeout') await this._browser.hideWindows().catch(() => {});
       if (outcome === 'logged_in') this._setState(site, 'logged_in');
@@ -389,13 +403,15 @@ export class SiteLoginCoordinator {
         return finish('logged_in', this._offerAutologin(manifest));
       }
       if (state === 'closed') return finish('cancelled');
-      if (this._now() - lastShot >= SCREENSHOT_REFRESH_MS) {
+      if (!flow.refreshingQr && this._now() - lastShot >= SCREENSHOT_REFRESH_MS) {
         // QR codes expire and refresh on the page; keep the copy for remote users current.
         await this._refreshScreenshot(manifest, flow);
+        if (flow.cancelled || flow.refreshingQr) continue;
         const refreshedQr = flow.qr?.available ? await this._prepareQrLogin(manifest, flow) : null;
+        if (flow.cancelled || flow.refreshingQr) continue;
         if (refreshedQr?.available) flow.qr = refreshedQr;
         lastShot = this._now();
-        if (flow.qr?.available && flow.screenshot) {
+        if (flow.qr?.available && (flow.qr.image || flow.screenshot)) {
           this._emit(manifest, flow, 'waiting_user', {
             screenshot: flow.screenshot, screenshotVersion: flow.screenshotVersion, screenshotUpdated: true,
             ...(flow.qr ? { qr: flow.qr } : {}),
@@ -441,14 +457,17 @@ export class SiteLoginCoordinator {
     return tabOpen ? 'done' : 'closed';
   }
 
-  async _prepareQrLogin(manifest, flow) {
+  async _prepareQrLogin(manifest, flow, refresh = false) {
     // QR discovery is a host default. Adapters only opt out when the site has no
     // QR login or automatic probing is inappropriate.
     if (manifest.auth?.qr?.mode === 'off') return null;
     try {
       // Cold SPA login pages (e.g. goofish.com's embedded login iframe) can mount
       // their QR well after the tab settles; the declared command waits it out.
-      const result = await this._extension('auth_prepare_qr', { site: manifest.name }, 30_000);
+      const result = refresh
+        ? await this._extension('auth_prepare_qr', { site: manifest.name, refresh: true, tabId: flow.tabId }, 45_000)
+        : await this._extension('auth_prepare_qr', { site: manifest.name }, 30_000);
+      if (flow.cancelled || this._flows.get(manifest.name) !== flow || flow.status !== 'waiting_user') return null;
       if (!result || typeof result !== 'object') return { available: false, method: 'heuristic' };
       this._log(`[login] ${manifest.name} QR preparation: available=${result.available === true} clicked=${result.clicked === true} image=${typeof result.imageDataUrl === 'string' && result.imageDataUrl.length > 0} reason=${result.reason || 'none'}${result.commandReason ? ` command=${result.commandReason}` : ''}`);
       const qr = {
@@ -462,6 +481,7 @@ export class SiteLoginCoordinator {
         this._fs.mkdirSync(this._screenshotDir, { recursive: true });
         const file = path.join(this._screenshotDir, `${manifest.name}.qr.${image.ext}`);
         this._fs.writeFileSync(file, image.bytes);
+        flow.qrDigest = createHash('sha256').update(image.bytes).digest('hex');
         qr.image = file;
         qr.imageVersion = (flow?.qr?.imageVersion || 0) + 1;
       }
@@ -470,10 +490,13 @@ export class SiteLoginCoordinator {
       // the command reported, so the user still gets a close-up of the live code.
       if (!qr.image && result.rect && flow?.url && this._browser.mode() === 'dedicated') {
         const data = await this._browser.screenshot(flow.url, { clip: result.rect }).catch(() => null);
+        if (flow.cancelled || this._flows.get(manifest.name) !== flow || flow.status !== 'waiting_user') return null;
         if (data) {
           this._fs.mkdirSync(this._screenshotDir, { recursive: true });
           const file = path.join(this._screenshotDir, `${manifest.name}.qr.jpg`);
-          this._fs.writeFileSync(file, Buffer.from(data, 'base64'));
+          const bytes = Buffer.from(data, 'base64');
+          this._fs.writeFileSync(file, bytes);
+          flow.qrDigest = createHash('sha256').update(bytes).digest('hex');
           qr.image = file;
           qr.imageVersion = (flow?.qr?.imageVersion || 0) + 1;
         }
@@ -489,10 +512,12 @@ export class SiteLoginCoordinator {
     if (this._browser.mode() !== 'dedicated' || !flow.url) return false;
     try {
       const data = await this._browser.screenshot(flow.url);
-      if (!data) return false;
+      if (!data || flow.cancelled || this._flows.get(manifest.name) !== flow || flow.status !== 'waiting_user') return false;
       this._fs.mkdirSync(this._screenshotDir, { recursive: true });
       const file = path.join(this._screenshotDir, `${manifest.name}.jpg`);
-      this._fs.writeFileSync(file, Buffer.from(data, 'base64'));
+      const bytes = Buffer.from(data, 'base64');
+      this._fs.writeFileSync(file, bytes);
+      flow.screenshotDigest = createHash('sha256').update(bytes).digest('hex');
       flow.screenshot = file;
       flow.screenshotVersion += 1;
       return true;
