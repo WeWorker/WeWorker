@@ -87,3 +87,12 @@ for (const platform of ['win', 'mac']) {
     assert.equal(fs.existsSync(path.join(fixture, 'packaged.txt')), false)
   })
 }
+
+test('production resources include the desktop driver and exclude its test fixtures', t => {
+  const { createElectronBuilderConfig } = require('../build-electron-current-arch.cjs')
+  const outputPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-inputs-')), 'inputs.json')
+  const filename = createElectronBuilderConfig({ root, outputPath })
+  const { files } = JSON.parse(fs.readFileSync(filename, 'utf8'))
+  assert.ok(files.includes('electron/**'))
+  assert.ok(files.indexOf('!electron/__tests__/**') > files.indexOf('electron/**'))
+})

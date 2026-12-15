@@ -42,6 +42,8 @@ function createElectronBuilderConfig({ root = WEWORKER_ROOT, outputPath, platfor
   const deployment = normalizeDeploymentConfig(JSON.parse(fs.readFileSync(deploymentPath, 'utf8')))
   const config = {
     ...packageJson.build,
+    // Runtime bundles must not include test runners, sample sites or Python fixtures.
+    files: [...packageJson.build.files, '!electron/__tests__/**'],
     publish: [{ provider: 'generic', url: deployment.updateSources[0].url }],
   }
   if (platform === 'win32') {
