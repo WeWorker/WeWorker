@@ -93,7 +93,7 @@ describe('explicit browser host transport', () => {
     const invalid = await server((_req, res) => res.end('<html>unexpected</html>'));
     await expect(requestHost({}, { config: invalid })).rejects.toMatchObject({ code: 'HOST_PROTOCOL_ERROR' });
   });
-  it('executes verified background sources with host fetch and preserves confirmation/type checks', async () => {
+  it('executes verified background sources with host fetch and requires host grants and preserves type checks', async () => {
     const root = mkdtempSync(join(tmpdir(), 'webcli-host-adapter-'));
     cleanup.push(() => rmSync(root, { recursive: true, force: true }));
     for (const [name, value] of Object.entries({ WEWORKER_BUILD_PROFILE: 'public', WEWORKER_BUILTIN_ADAPTERS_DIR: join(root, 'builtin'), WEWORKER_USER_ADAPTERS_DIR: join(root, 'user'), WEBCLI_ADAPTERS_DIR: join(root, 'user'), WEWORKER_ADAPTER_DATA_DIR: join(root, 'data') })) vi.stubEnv(name, value);
@@ -118,7 +118,14 @@ describe('explicit browser host transport', () => {
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(send).toHaveBeenCalledTimes(2);
     await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.read'), { limit: '1' }, send)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
-    await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.write'), {}, send)).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+    const write = resolveAdapterCall('example.com.write');
+    for (const args of [{}, { __confirmed: false }, { __confirmed: true }]) {
+      await expect(runHostBackgroundAdapter(write, args, send)).rejects.toMatchObject({ code: 'HOST_WRITE_AUTHORIZATION_REQUIRED' });
+      await expect(runHostBackgroundAdapter(write, args, async () => ({ writeAuthorized: true, argsDigest: 'wrong' })))
+        .rejects.toMatchObject({ code: 'HOST_WRITE_AUTHORIZATION_REQUIRED' });
+      expect(await runHostBackgroundAdapter(write, args, async ({ argsDigest }) => ({ writeAuthorized: true, argsDigest })))
+        .toEqual({ written: true });
+    }
     await expect(runHostBackgroundAdapter(resolveAdapterCall('example.com.page'), {}, send)).rejects.toMatchObject({ code: 'HOST_UNSUPPORTED_RUNTIME' });
     const pageSend = vi.fn(async request => {
       if (request.operation !== 'adapter.page') return { ready: true };

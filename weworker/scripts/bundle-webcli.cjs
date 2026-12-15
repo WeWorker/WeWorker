@@ -44,6 +44,12 @@ function copyDirRecursive(srcDir, destDir) {
 }
 
 async function main() {
+// The Electron host imports this standalone, Node-only module.
+await esbuild.build({
+  entryPoints: [path.resolve(projectRoot, 'webcli/browser-host.js')],
+  bundle: true, platform: 'node', format: 'esm',
+  outfile: path.join(outDir, 'browser-host.mjs'),
+})
 // 1. Bundle webcli/index.js
 await esbuild.build({
   plugins: require('./host-cli-provider-build.cjs').hostCliProviderPlugins(projectRoot),

@@ -251,6 +251,8 @@ async function printGlobalHelp({ json = false, outputFormat } = {}) {
       usage: "webcli <command> [options]",
       description: "WeWorker 网站工具 CLI：调用浏览器站点自动化工具，管理适配器与统计",
       commands: [
+        { name: "tools", usage: "webcli tools search|describe|status|call", description: "授权宿主接入，单行 JSON 标准输入" },
+        { name: "serve-mcp", usage: "webcli serve-mcp", description: "授权宿主的本地 MCP 标准输入输出接口" },
         { name: "call <tool>", usage: "webcli call <tool_name> [--key=value ...] [--new-context|--context <id>]", description: "调用站点工具，可关联会话并采集结果" },
         { name: "completion", usage: "webcli completion bash|zsh|fish", description: "输出 shell 补全脚本" },
         { name: "skills", usage: "webcli skills list | read <skill[/path]>", description: "读取随包 Skill 和参考文件" },
@@ -994,14 +996,29 @@ async function cmdCall(toolName, argsStr, options = {}) {
   catch (error) { console.error(`Error: ${error.message}`); process.exit(1); }
   // 合并 --key=value 标志参数（优先级低于 --args 中的同名字段）
   args = { ...flagArgs, ...args };
+  if (process.env.WEBCLI_DESKTOP_REQUIRED === '1' && !hasHostConfiguration()
+      && /^(?:screenshot$|open_browser$|browser\.|exploration\.|profile\.)/.test(toolName)) {
+    throw new Error('HOST_TASK_REQUIRED: Use the desktop task entry.');
+  }
   if (hasHostConfiguration()) {
-    if (returnResult || options.executionSnapshot) throw new Error('context_host_unsupported');
+    if ((returnResult || options.executionSnapshot) && process.env.WEBCLI_HOST_CONTEXT_V1 !== '1') throw new Error('context_host_unsupported');
+    if (options.executionSnapshot) {
+      const { resolveAdapterCall } = await import('./adapter-host.js');
+      const current = resolveAdapterCall(toolName);
+      if (!current || ['name', 'digest', 'profile'].some(key => current.snapshot[key] !== options.executionSnapshot[key])) {
+        throw new Error('context_tool_profile_unavailable');
+      }
+    }
     try {
       const { callHost } = await import('./host-call.js');
       if (options.profile) throw Object.assign(new Error('Browser profiles are owned by the embedding host.'), { code: 'HOST_UNSUPPORTED_PROFILE' });
-      const result = await callHost(toolName, args);
-      console.log(formatCallOutput({ schemaVersion: 1, ok: true, result: result ?? null }, options.outputFormat ?? 'json'));
+      const result = await callHost(toolName, businessArgs(args));
+      if (returnResult) return { raw: result, exitCode: 0 };
+      const envelope = toolName === 'screenshot' ? { schemaVersion: 1, ok: true, command: toolName, data: result }
+        : { schemaVersion: 1, ok: true, result: result ?? null };
+      console.log(formatCallOutput(envelope, options.outputFormat ?? 'json'));
     } catch (error) {
+      if (returnResult) return { raw: { error: error.message, code: error.code || 'HOST_CALL_FAILED' }, exitCode: 1 };
       console.log(formatCallOutput({ schemaVersion: 1, ok: false, error: { code: error.code || 'HOST_CALL_FAILED', message: error.message } }, options.outputFormat ?? 'json'));
       process.exitCode = 1;
     }
@@ -1100,6 +1117,26 @@ async function cmdCall(toolName, argsStr, options = {}) {
   }
   if (v2Match) {
     args = businessArgs(args);
+    const { planTool, assertToolEnabled, runOfficial } = await import('./tool-center.js');
+    const id = v2Match.adapter.name + '.' + v2Match.command.id;
+    const plan = planTool(v2Match.adapter, v2Match.command, args);
+    assertToolEnabled(id);
+    if (plan.runner === 'provider' && !plan.needsBrowserSession) {
+      try {
+        const result = await runOfficial(v2Match, args);
+        if (returnResult) return { raw: result, exitCode: 0 };
+        console.log(formatCallOutput(result, outputFormat, { mapping: columnMapping }));
+      } catch (error) {
+        const raw = { error: 'Official tool unavailable or authorization required.', code: error.code || 'HOST_CLI_FAILED' };
+        if (returnResult) return { raw, exitCode: 1 };
+        console.log(formatCallOutput(raw, outputFormat));
+        process.exitCode = 1;
+      }
+      return;
+    }
+    if (process.env.WEBCLI_DESKTOP_REQUIRED === '1' && plan.needsBrowserSession) {
+      throw new Error('HOST_TASK_REQUIRED: Use the desktop task entry.');
+    }
     if (v2Match.command.runtime === 'http' && !v2Match.command.http.cookies) {
       try {
         const { runHttpTool } = await import('./http-runner.js');
@@ -1141,6 +1178,7 @@ async function cmdCall(toolName, argsStr, options = {}) {
     }
     // v2 extension 命令：走 Bridge 转发，toolName = <name>.<command-id>（extension loader v2 负责注入）
   }
+  if (process.env.WEBCLI_DESKTOP_REQUIRED === '1' && !v2Match) throw new Error('HOST_TASK_REQUIRED');
   const toolkitMatch = v2Match ? null : resolveToolkitTool(toolName);
   if (toolkitMatch) {
     args = businessArgs(args);
@@ -1670,6 +1708,11 @@ async function runProgressiveHelp(args, outputFormat) {
 }
 
 async function main() {
+  if (['tools', 'serve-mcp'].includes(process.argv[2])) {
+    if (hasHostConfiguration()) throw new Error('An explicit browser host cannot be replaced by an Agent channel.');
+    const { runAgentEntry } = await import('./agent-transport.js');
+    return runAgentEntry(process.argv.slice(2));
+  }
   // ── 版本自检(内嵌/协议命令豁免;stderr 提示,stdout 永不污染) ────────────
   // 必须在所有命令分派(含 route/skills/context 等早期分派与 host 委托)之前,
   // 否则 skill 主路径的 route 永远不提示更新。
@@ -1716,7 +1759,7 @@ async function main() {
   if (controls.context || controls.args[0] === 'context') {
     const { ContextError, fail } = await import('./context-model.js');
     try {
-      if (hasHostConfiguration()) fail('context_host_unsupported', 2);
+      if (hasHostConfiguration() && (controls.args[0] !== 'call' || process.env.WEBCLI_HOST_CONTEXT_V1 !== '1')) fail('context_host_unsupported', 2);
       const { runContextRoute, runContextCall, runContextMaintenance } = await import('./context-command.js');
       const { args, verbose, outputFormat, profile, loginWaitSeconds } = extractRuntimeFlags(controls.args);
       if (args[0] === 'context') {

@@ -1,3 +1,5 @@
+import { businessArgs } from './business-args.js';
+import { prepareHostCall } from './call-identity.js';
 import { readAdapterBundle } from './adapter-host.js';
 import { buildV2Bootstrap, v2InjectionFiles, v2CommandDefs } from './adapter-extension-loader.js';
 import { adapterHelperPatterns, adapterPagePatterns, adapterPrimaryHost } from './host-scope.js';
@@ -35,9 +37,7 @@ export async function completePageUpload(result, handlers, adapterName, helper) 
 
 export async function runHostPageAdapter({ adapter, command, snapshot }, args, send) {
   if (!isPageCommand(command, args)) throw hostError('HOST_UNSUPPORTED_RUNTIME', 'Expected a page Adapter command.');
-  if ((command.requires_confirmation ?? command.safety === 'write') && args.__confirmed !== true) {
-    throw hostError('CONFIRMATION_REQUIRED', 'Explicit confirmation is required for this command.');
-  }
+  args = businessArgs(args);
   const bundle = readAdapterBundle(snapshot);
   const route = command.routeDomain || command.tabDomain || adapterPrimaryHost(bundle.manifest);
   const validated = createHostRuntime(adapter.name, route).validateArgs(args, command.schema);
@@ -49,7 +49,7 @@ export async function runHostPageAdapter({ adapter, command, snapshot }, args, s
         async (action, payload = {}) => {
           if (typeof window.__webcliHostHelper !== 'function') throw Object.assign(new Error('Page host helper is unsupported: ' + action), {code:'HOST_UNSUPPORTED_HELPER'});
           return window.__webcliHostHelper(action, payload);
-        });
+        }, ${command.safety === 'write'});
       window.__webmcpRegister = definition => {
         for (const tool of definition.tools || []) handlers.set(tool.handlerName || tool.name, tool.handler);
       };
@@ -77,8 +77,8 @@ export async function runHostPageAdapter({ adapter, command, snapshot }, args, s
     const homepage = new URL(bundle.manifest.homepage_url);
     if (homepage.hostname === route && ['http:', 'https:'].includes(homepage.protocol)) initialUrl = homepage.href;
   }
-  await send({ operation: 'adapter.prepare', name: adapter.name, commandId: command.id,
+  await prepareHostCall(send, { operation: 'adapter.prepare', name: adapter.name, commandId: command.id, digest: snapshot.digest, profile: snapshot.profile,
     hosts: adapterHelperPatterns(bundle.manifest), pageHosts: adapterPagePatterns(bundle.manifest), initialUrl,
-    write: command.safety === 'write', confirmed: args.__confirmed === true });
+    write: command.safety === 'write' }, args);
   return send({ operation: 'adapter.page', initialUrl, script });
 }

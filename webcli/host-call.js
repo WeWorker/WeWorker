@@ -1,3 +1,5 @@
+import { businessArgs } from './business-args.js';
+import { prepareHostCall } from './call-identity.js';
 import vm from 'node:vm';
 import { createHostRuntime } from './host-runtime.js';
 import { runHostPageAdapter, isPageCommand } from './host-page.js';
@@ -14,16 +16,14 @@ export async function runHostBackgroundAdapter(match, args, send) {
   if (command.runtime !== 'extension' || !usesBackgroundExecution(command, args)) {
     throw hostError('HOST_UNSUPPORTED_RUNTIME', 'This Adapter runtime is unsupported. The host supports extension page commands and background API commands.');
   }
-  if ((command.requires_confirmation ?? command.safety === 'write') && args.__confirmed !== true) {
-    throw hostError('CONFIRMATION_REQUIRED', 'Explicit confirmation is required for this command.');
-  }
+  args = businessArgs(args);
   const bundle = readAdapterBundle(snapshot);
   const route = command.routeDomain || adapterPrimaryHost(bundle.manifest);
   const validated = createHostRuntime(adapter.name, route).validateArgs(args, command.schema);
   const initialUrl = bundle.manifest.homepage_url || `https://${route}/`;
-  await send({ operation: 'adapter.prepare', name: adapter.name, commandId: command.id,
+  const authorized = await prepareHostCall(send, { operation: 'adapter.prepare', name: adapter.name, commandId: command.id, digest: snapshot.digest, profile: snapshot.profile,
     hosts: adapterHelperPatterns(bundle.manifest), pageHosts: adapterPagePatterns(bundle.manifest), initialUrl,
-    write: command.safety === 'write', confirmed: args.__confirmed === true });
+    write: command.safety === 'write' }, args);
   const handlers = new Map();
   const helpers = createHostHelpers(match, validated, send);
   const timers = new Set();
@@ -33,7 +33,7 @@ export async function runHostBackgroundAdapter(match, args, send) {
     return timer;
   };
   try {
-    const runtime = createHostRuntime(adapter.name, route, helpers.request);
+    const runtime = createHostRuntime(adapter.name, route, helpers.request, authorized);
     const context = vm.createContext({ location: new URL(initialUrl), URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, Blob, FormData,
       setTimeout: schedule, clearTimeout: timer => { timers.delete(timer); clearTimeout(timer); },
       __webmcpWecliRuntime: runtime,
@@ -69,6 +69,7 @@ export async function callHost(toolName, args = {}, options = {}) {
     queued = result.catch(() => {});
     return result;
   };
+  if (toolName === 'screenshot') return send({ operation: 'browser', command: 'screenshot', args });
   if (toolName.startsWith('browser.')) return send({ operation: 'browser', command: toolName.slice(8), args });
   if (toolName === 'host.catalog') {
     // Establish protocol compatibility even for discovery; a broken host must not look healthy.
@@ -89,5 +90,7 @@ export async function callHost(toolName, args = {}, options = {}) {
   if (/^(profile|exploration|host)\./.test(toolName)) throw hostError('HOST_UNSUPPORTED_COMMAND', 'This command is not available through a browser host.');
   const match = resolveAdapterCall(toolName);
   if (!match) throw hostError('ADAPTER_COMMAND_UNAVAILABLE', 'Installed Adapter command was not found.');
+  const { assertToolEnabled } = await import('./tool-center.js');
+  assertToolEnabled(match.adapter.name + '.' + match.command.id);
   return isPageCommand(match.command, args) ? runHostPageAdapter(match, args, send) : runHostBackgroundAdapter(match, args, send);
 }

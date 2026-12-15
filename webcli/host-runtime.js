@@ -1,12 +1,12 @@
 /** Serializable compatibility runtime shared by trusted background and page Adapters. */
-export function createHostRuntime(adapterId, routeDomain, requestPrivileged) {
+export function createHostRuntime(adapterId, routeDomain, requestPrivileged, writeAuthorized = false) {
   const hostError = (code, message, details = {}) => Object.assign(new Error(message), { code, details });
   return {
     createRuntimeError: hostError,
     getContext: () => ({ adapterId, routeDomain }),
     authRequired(message = 'Login required in the host browser.') { throw hostError('AUTH_REQUIRED', message); },
-    requireConfirmation(value = {}) {
-      if (value.__confirmed !== true) throw hostError('CONFIRMATION_REQUIRED', 'Explicit confirmation is required.');
+    requireConfirmation() {
+      if (writeAuthorized !== true) throw hostError('HOST_WRITE_AUTHORIZATION_REQUIRED', 'This task has no write grant.');
       return true;
     },
     requestPrivileged,

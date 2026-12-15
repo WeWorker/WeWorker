@@ -85,6 +85,7 @@
         "filter": [
           "webcli",
           "webcli.cjs",
+          "browser-host.mjs",
           "webcli.cmd",
           "webcli.ps1",
           "context-acl-windows.exe",

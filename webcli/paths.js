@@ -55,6 +55,11 @@ export function resolveBuiltinAdaptersDir({ env = process.env, baseDir = moduleD
   if (env.WEWORKER_BUILTIN_ADAPTERS_DIR) return resolve(env.WEWORKER_BUILTIN_ADAPTERS_DIR);
   // A packaged host has a fixed resource root, even if the installation is broken.
   if (env.WEWORKER_RESOURCES_PATH) return resolve(env.WEWORKER_RESOURCES_PATH, "adapters");
+  // Bundled developer entries share the prepared desktop output.
+  if (['backend-ts-dist', 'webcli-dist', 'bridge-dist'].includes(basename(baseDir))
+      && basename(dirname(baseDir)) === 'build' && existsSync(resolve(baseDir, '../../build-profile.json'))) {
+    return resolve(baseDir, '../builtin-adapters');
+  }
   const prepared = resolve(baseDir, "../weworker/build/builtin-adapters");
   const checkoutMarker = resolve(baseDir, "../weworker/build-profile.json");
   if (existsSync(checkoutMarker)) {

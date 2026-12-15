@@ -9,3 +9,7 @@
 export async function executeHostCli() {
   throw Object.assign(new Error('Host CLI is unavailable in this build.'), { code: 'HOST_CLI_UNAVAILABLE' });
 }
+
+// Explicitly absent in a distribution without reviewed bindings.
+export function describeHostCli() { return null; }
+export function listHostCliTools() { return []; }

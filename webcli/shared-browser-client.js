@@ -50,6 +50,18 @@ export async function connectSharedBrowser({ url = bridgeUrl(resolveBridgeInstan
   };
 }
 
+export async function desktopControlMode(env = process.env) {
+  if (env.WEBCLI_MODE_ENDPOINT === undefined && env.WEBCLI_MODE_TOKEN === undefined) return null;
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/webcli\/mode\/v1$/.test(env.WEBCLI_MODE_ENDPOINT) || !/^[a-f0-9]{64}$/.test(env.WEBCLI_MODE_TOKEN)) throw new Error('无效的桌面浏览器模式查询通道');
+  const result = await fetch(env.WEBCLI_MODE_ENDPOINT, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.WEBCLI_MODE_TOKEN },
+    body: '{}', redirect: 'error', signal: AbortSignal.timeout(3000),
+  });
+  const data = result.ok ? await result.json() : null;
+  if (!['embedded', 'dedicated', 'system'].includes(data?.mode)) throw new Error('无法核实桌面浏览器模式');
+  return data.mode;
+}
+
 export async function runBrowserControlStdio({
   ensureBridgeRunning,
   checkRunning,
@@ -89,6 +101,12 @@ export async function runBrowserControlStdio({
         message = JSON.parse(line);
         if (!['status', 'acquire', 'claim', 'release'].includes(message.action)) throw new Error('Invalid browser control action');
         if (!client) {
+          if (await desktopControlMode() === 'embedded') {
+            if (message.action === 'status') {
+              write({ id: message.id, ok: true, data: { mode: 'embedded', status: 'stopped', cdpReady: false } }); return;
+            }
+            throw Object.assign(new Error('此操作需要浏览器级调试接口。请在设置中选择独立的 WeWorker 浏览器后重新发起。'), { code: 'HOST_UNSUPPORTED_RUNTIME' });
+          }
           if (message.action === 'status') {
             if (!await checkRunning()) {
               write({ id: message.id, ok: true, data: { status: 'stopped', cdpReady: false } }); return;
