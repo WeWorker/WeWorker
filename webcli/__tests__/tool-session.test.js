@@ -253,3 +253,19 @@ test('the same signed client discovers a newly installed adapter and rejects a f
   expect((await once(unknown, 'close'))[0]).toBe(1);
   expect(JSON.parse(error).code).toBe('CALLER_REQUIRED');
 }, 45000);
+
+test('a new session rejecting an already claimed write preserves the unknown audit result', async () => {
+  const claimed = new Set();
+  const audit = vi.fn();
+  const reserveWrite = ({ requestId }) => {
+    if (claimed.has(requestId)) throw Object.assign(new Error(), { code: 'ALREADY_DISPATCHED' });
+    claimed.add(requestId);
+  };
+  const invoke = vi.fn(({ markWriteDispatched }) => { markWriteDispatched(); throw new Error('connection lost'); });
+  for (const code of ['OUTCOME_UNKNOWN', 'ALREADY_DISPATCHED']) {
+    const { input, host } = fixture(invoke, { audit, reserveWrite, authorizeWrite: () => true });
+    await expect(host.call(input)).rejects.toMatchObject({ code });
+  }
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(audit.mock.calls).toEqual([['grant', 'unknown']]);
+});

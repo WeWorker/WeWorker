@@ -151,7 +151,9 @@ export function createToolSession({ snapshot, agentId, accountId, sessionId = ra
         return { id, source: tool.source, version: tool.version, status, data };
       } catch (error) {
         const code = dispatched ? 'OUTCOME_UNKNOWN' : error?.code;
-        record(grant.id, dispatched ? 'unknown' : 'failed');
+        // Rejecting a duplicate is not a new business result. In particular,
+        // do not replace an uncertain dispatch with an apparent failure.
+        if (code !== 'ALREADY_DISPATCHED') record(grant.id, code === 'OUTCOME_UNKNOWN' ? 'unknown' : 'failed');
         throw failure(/^(?:TOOL_UNAVAILABLE|REDISCOVER_REQUIRED|WRITE_NOT_AUTHORIZED|ALREADY_DISPATCHED|TIMEOUT|CANCELLED|OUTCOME_UNKNOWN|AUTH_REQUIRED|HOST_CLI_[A-Z_]+)$/.test(code) ? code : 'TOOL_FAILED');
       } finally {
         clearTimeout(timer);
