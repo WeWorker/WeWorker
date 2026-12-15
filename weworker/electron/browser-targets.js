@@ -64,7 +64,7 @@ export async function createBrowserTargets({ electron, sdk, mode, authorize, idl
     const task = new EmbeddedTask({
       electron, scope: sdk.scopedBrowserUrl, isCurrent: () => !closed,
       grant: { tool: 'website.target', taskId: id, sessionId: id, args: {},
-        profile: grant?.profile, accountId: grant?.accountId || id, origins: [url.origin], pageHosts: [url.origin] },
+        profile: grant?.profile, accountId: grant?.accountId, origins: [url.origin], pageHosts: [url.origin] },
     })
     const entry = { id, task, controller, key, siteName: grant?.siteName, origin: url.origin, opened: true,
       permitted(value) { try { return task.validate(value).origin === url.origin } catch { return false } },

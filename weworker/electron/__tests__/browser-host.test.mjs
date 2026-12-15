@@ -27,6 +27,23 @@ const prepare = grant => ({
 const deny = { code: 'HOST_AUTHORIZATION_DENIED' }
 const scopeDenied = { code: 'HOST_SCOPE_DENIED' }
 
+test('only tasks bound to the same account and build profile reuse a persistent partition', () => {
+  const electron = { session: { fromPartition: partition => ({
+    partition, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+    webRequest: { onBeforeRequest() {} },
+  }) } }
+  const partition = (accountId, profile) =>
+    new EmbeddedTask({ electron, grant: { ...invocation(), accountId, profile } }).session.partition
+  const anonymous = partition()
+  assert.match(anonymous, /^website-[a-f0-9]{64}$/)
+  assert.notEqual(partition(), anonymous)
+  const known = partition('a')
+  assert.match(known, /^persist:website-[a-f0-9]{64}$/)
+  assert.equal(partition('a', 'public'), known)
+  assert.notEqual(partition('b'), known)
+  assert.notEqual(partition('a', 'test'), known)
+})
+
 test('plain Node can bind two clients, with no Electron import or global browser', async t => {
   const context = invocation()
   const driver = { invoke: async (message, grant) => ({ origins: grant.origins, pageHosts: grant.pageHosts, args: grant.args }) }

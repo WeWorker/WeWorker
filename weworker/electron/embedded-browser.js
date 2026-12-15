@@ -8,7 +8,6 @@ const helpers = ['backend_fetch', 'browser_fetch', 'cookies_get', 'main_world_ev
   'network_capture_start', 'network_capture_read', 'set_file_input', 'backend_file_read', 'download']
 const commands = ['doctor', 'help', 'open', 'state', 'extract', 'screenshot']
 const loginPath = /(?:^|\/)(?:login|sign[-_]?in|passport|oauth\/authorize)(?:[/.]|$)/i
-const account = grant => [grant.profile || 'public', grant.accountId || 'default']
 const originOf = url => { try { return new URL(url).origin } catch { return '' } }
 
 export class EmbeddedTask {
@@ -20,13 +19,15 @@ export class EmbeddedTask {
     this.verify = verify
     this.id = randomUUID()
     this.phase = 'running'
-    this.bindings = account(grant)
+    // Anonymous pages must neither share the previous task's identity nor
+    // create an orphaned persistent partition for every exploration.
+    this.bindings = [grant.profile || 'public', grant.accountId || this.id]
     this.revision = 0
     this.released = false
   }
 
   get session() {
-    return this._session ??= bindSession(this.electron.session, this.bindings)
+    return this._session ??= bindSession(this.electron.session, this.bindings, Boolean(this.grant.accountId))
   }
 
   get contents() { return this.view?.webContents }

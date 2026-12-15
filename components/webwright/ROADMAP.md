@@ -5,6 +5,9 @@
 
 ## 当前阶段
 
+- 2026-12-15 内置浏览器接入网站探索与 Toolkit。托管模式通过宿主 WebCLI 申请单页占用，续期和释放限定于当前连接。状态检查不启动浏览器，实例变更拒绝旧目标。原显式浏览器模式保留。范围及复验步骤见[内置浏览器与网站探索](../../docs/embedded-browser-host.md)。
+  - Windows x64 开发态下，Electron、Python Playwright 和 CLI 子进程使用本机合成站点，完成目标授权、匹配、同页继续、截图、接口证据、生成代码校验、回放、普通 Toolkit 调用、互斥与取消。仅模拟模型回复。Python 聚焦测试 67 项通过、1 项跳过。真实模型、正式网站、其他桌面平台与最终安装包待独立验证。
+
 - 2026-10-28：共享浏览器 PR 在官方 `dev-1.1.0` 上复验，Python 聚焦 66 项通过、1 项既有完整 URL 测试失败。启动时显示浏览器窗口的原因及完整桌面验收待确认，PR 保持 Draft。
 
 推进 Python harness 的 `local_browser` + `local_cdp` 产品升级。Toolkit 阶段一至阶段七均已完成；下一阶段为阶段八「多 Tool 组合与系统验收」。总进度见 [`docs/toolkit_roadmap.md`](docs/toolkit_roadmap.md)。

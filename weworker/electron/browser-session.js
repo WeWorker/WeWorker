@@ -9,8 +9,8 @@ const owners = new WeakMap()
 const MAX_RESPONSE = 4 * 1024 * 1024
 const MAX_FILE = 25 * 1024 * 1024
 
-export function bindSession(session, accountId) {
-  const partition = 'persist:website-' + digest(accountId)
+export function bindSession(session, accountId, persistent) {
+  const partition = (persistent ? 'persist:' : '') + 'website-' + digest(accountId)
   const profile = session.fromPartition(partition)
   if (!configured.has(profile)) {
     configured.add(profile)

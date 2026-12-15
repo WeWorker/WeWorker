@@ -66,6 +66,9 @@ async function main() {
   try {
     await check('exploration', host.explorationEnv)
     assert.equal(host.busy(), false)
+    const retained = webContents.getAllWebContents().filter(item => item !== decoy.webContents)
+    assert.equal(retained.length, 1)
+    assert.equal(retained[0].session.isPersistent(), false)
     host.invalidateTargets()
     assert.equal(decoy.isDestroyed(), false)
     assert.equal(decoy.webContents.getTitle(), 'Unrelated')
