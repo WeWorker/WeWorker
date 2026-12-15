@@ -94,5 +94,7 @@ test('production resources include the desktop driver and exclude its test fixtu
   const filename = createElectronBuilderConfig({ root, outputPath })
   const { files } = JSON.parse(fs.readFileSync(filename, 'utf8'))
   assert.ok(files.includes('electron/**'))
-  assert.ok(files.indexOf('!electron/__tests__/**') > files.indexOf('electron/**'))
+  for (const folder of ['__tests__', 'test']) {
+    assert.ok(files.indexOf(`!electron/${folder}/**`) > files.indexOf('electron/**'), folder)
+  }
 })
