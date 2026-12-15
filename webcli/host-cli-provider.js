@@ -13,3 +13,4 @@ export async function executeHostCli() {
 // Explicitly absent in a distribution without reviewed bindings.
 export function describeHostCli() { return null; }
 export function listHostCliTools() { return []; }
+export function reviewedHelperOrigins() { return []; }

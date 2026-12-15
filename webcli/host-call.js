@@ -92,5 +92,26 @@ export async function callHost(toolName, args = {}, options = {}) {
   if (!match) throw hostError('ADAPTER_COMMAND_UNAVAILABLE', 'Installed Adapter command was not found.');
   const { assertToolEnabled } = await import('./tool-center.js');
   assertToolEnabled(match.adapter.name + '.' + match.command.id);
+  if (match.command.runtime === 'wewright') {
+    const { adapter, command, snapshot } = match;
+    if (!process.env.WEBCLI_TARGET_ENDPOINT || !process.env.WEBCLI_TARGET_TOKEN ||
+        !process.env.WEBCLI_MODE_ENDPOINT || !process.env.WEBCLI_MODE_TOKEN) {
+      throw hostError('HOST_UNSUPPORTED_RUNTIME', 'This command needs a managed target lease.');
+    }
+    const clean = businessArgs(args);
+    await prepareHostCall(send, { operation: 'adapter.prepare', name: adapter.name,
+      commandId: command.id, digest: snapshot.digest, profile: snapshot.profile,
+      hosts: adapterHelperPatterns(adapter.manifest), pageHosts: adapterPagePatterns(adapter.manifest),
+      initialUrl: adapter.manifest.homepage_url, write: command.safety === 'write' }, clean);
+    const { runToolkitTool } = await import('./toolkit-runner.js');
+    const { join } = await import('node:path');
+    const completed = await runToolkitTool({
+      adapter: { root: adapter.root, entryPath: join(adapter.root, command.module) },
+      tool: { id: command.id, name: toolName },
+    }, clean);
+    if (completed.exitCode) throw hostError(command.safety === 'write' ? 'OUTCOME_UNKNOWN' : 'HOST_TOOLKIT_FAILED',
+      'The managed task failed. Check the target before continuing.');
+    return completed.result;
+  }
   return isPageCommand(match.command, args) ? runHostPageAdapter(match, args, send) : runHostBackgroundAdapter(match, args, send);
 }

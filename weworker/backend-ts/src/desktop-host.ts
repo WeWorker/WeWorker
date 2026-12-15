@@ -77,11 +77,25 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
   const sessionId = workId || randomUUID()
   for (let attempt = 0; ; attempt++) {
     const lease = await broker({ ...grant, sessionId, taskId: randomUUID() }, signal)
-    if (!lease.id || !lease.env?.WEBCLI_HOST_ENDPOINT || !lease.env.WEBCLI_HOST_TOKEN) throw denied('HOST_BINDING_CHANGED')
-    const env: Record<string, string> = { WEBCLI_HOST_ENDPOINT: lease.env.WEBCLI_HOST_ENDPOINT,
-      WEBCLI_HOST_TOKEN: lease.env.WEBCLI_HOST_TOKEN, WEBCLI_HOST_CONTEXT_V1: '1' }
-    if (lease.env.WEBCLI_HOST_STATE_DIR) env.WEBCLI_HOST_STATE_DIR = lease.env.WEBCLI_HOST_STATE_DIR
+    if (!lease.id) throw denied('HOST_BINDING_CHANGED')
     try {
+      if (!lease.env?.WEBCLI_HOST_ENDPOINT || !lease.env.WEBCLI_HOST_TOKEN) throw denied('HOST_BINDING_CHANGED')
+      const env: Record<string, string> = { WEBCLI_HOST_ENDPOINT: lease.env.WEBCLI_HOST_ENDPOINT,
+        WEBCLI_HOST_TOKEN: lease.env.WEBCLI_HOST_TOKEN, WEBCLI_HOST_CONTEXT_V1: '1' }
+      if (lease.env.WEBCLI_HOST_STATE_DIR) env.WEBCLI_HOST_STATE_DIR = lease.env.WEBCLI_HOST_STATE_DIR
+      if (grant.runner === 'toolkit') {
+        for (const channel of ['TARGET', 'MODE']) {
+          const urlKey = 'WEBCLI_' + channel + '_ENDPOINT'
+          const key = 'WEBCLI_' + channel + '_TOKEN'
+          const url = lease.env[urlKey]
+          if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/webcli\/(?:target|mode)\/v1$/.test(url)
+            || !url.endsWith('/' + channel.toLowerCase() + '/v1') || !/^[a-f0-9]{64}$/.test(lease.env[key])) {
+            throw denied('HOST_UNSUPPORTED_RUNTIME')
+          }
+          env[urlKey] = url
+          env[key] = lease.env[key]
+        }
+      }
       let output: T
       try {
         signal?.throwIfAborted()

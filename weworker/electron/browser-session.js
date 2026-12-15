@@ -53,6 +53,36 @@ export function guardWebsite(contents, validate, onViolation) {
   contents.on('did-navigate', (_event, url) => { try { validate(url) } catch (error) { onViolation(error) } })
 }
 
+// Some built-in background readers echo cookies they just obtained from this
+// session. Verify the exact URL and each pair, then discard the supplied header.
+// Chromium alone decides which cookies are sent, including path and SameSite.
+async function checkSessionCookieEcho(profile, url, value, grant, signal) {
+  const deny = () => fail('HOST_HEADER_DENIED', 'Header is managed by the host.')
+  if (grant.allowQueryPost !== true || grant.write !== false || !grant.toolId
+    || !/^[a-f0-9]{64}$/.test(grant.digest || '') || value.length > 32768) deny()
+  const pairs = value.split(';')
+  if (pairs.length > 128) deny()
+  const expected = new Map()
+  for (const pair of pairs) {
+    // Only a single cookie name and its unquoted value are accepted here.
+    const match = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+)=([\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*)$/.exec(pair.trim())
+    if (!match || expected.has(match[1])) deny()
+    expected.set(match[1], match[2])
+  }
+  signal.throwIfAborted()
+  let current
+  try { current = await profile.cookies.get({ url: url.href }) } catch { deny() }
+  signal.throwIfAborted()
+  if (!Array.isArray(current)) deny()
+  const matched = new Set()
+  for (const row of current) {
+    if (!expected.has(row?.name)) continue
+    if (matched.has(row.name) || expected.get(row.name) !== row.value) deny()
+    matched.add(row.name)
+  }
+  if (matched.size !== expected.size) deny()
+}
+
 /** Both flat requests and nested fetchJson options go through the same checks. */
 export async function sessionFetch(profile, input, scope, grant, signal, bytes = false) {
   const url = scope(input.url, grant.origins)
@@ -62,7 +92,16 @@ export async function sessionFetch(profile, input, scope, grant, signal, bytes =
   if (!(grant.write && grant.writeAuthorized ? ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] : readMethods).includes(method)) {
     fail('HOST_UNSUPPORTED_METHOD', 'Request method not permitted.')
   }
-  const headers = new Headers(options.headers || {})
+  let headers
+  try { headers = new Headers(options.headers || {}) } catch { fail('HOST_HEADER_DENIED', 'Invalid request headers.') }
+  if (headers.has('cookie')) {
+    // Headers may silently join duplicate fields with a semicolon. Inspect
+    // the original JSON header list before accepting even a valid subset.
+    const names = Array.isArray(options.headers) ? options.headers.map(pair => pair[0]) : Object.keys(options.headers)
+    if (names.filter(name => typeof name === 'string' && name.toLowerCase() === 'cookie').length !== 1) {
+      fail('HOST_HEADER_DENIED', 'Header is managed by the host.')
+    }
+  }
   for (const [name, value] of [...headers]) {
     // Reviewed adapters use the site root as a referrer. Only that exact
     // origin is eligible; a command cannot inject a different URL or path.
@@ -70,7 +109,11 @@ export async function sessionFetch(profile, input, scope, grant, signal, bytes =
       headers.delete(name)
       continue
     }
-    if (name === 'cookie' && !value) { headers.delete(name); continue }
+    if (name === 'cookie') {
+      if (value) await checkSessionCookieEcho(profile, url, value, grant, signal)
+      headers.delete(name)
+      continue
+    }
     if (/^(?:cookie2?|host|origin|referer|authorization|connection|content-length|transfer-encoding|upgrade|x-http-method-override)$/i.test(name)
       || /^(?:sec-|proxy-)/i.test(name)) fail('HOST_HEADER_DENIED', 'Header is managed by the host.')
   }
