@@ -2,13 +2,12 @@ import { expect, test, vi, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fork } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createServer } from 'node:http';
 import { sign, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { createToolSession, toolIdentity } from '../tool-session.js';
-import { sessionProof } from '../agent-transport.js';
+import { launchToolClient } from '../examples/trusted-launcher.mjs';
 import { registerToolAgent, changeToolCenter, readToolCenter, openToolSession } from '../tool-center.js';
 
 const cleanups = [];
@@ -80,9 +79,10 @@ test('mutation, expiry, invalid fields and revocation while queued block dispatc
   expect(other.host.search().items).toEqual([]);
 });
 
-async function setup() {
+async function setup(onRead) {
   const root = mkdtempSync(join(tmpdir(), 'tool-channel-'));
   const server = createServer((_req, res) => {
+    if (onRead) return onRead(res);
     res.setHeader('Content-Type', 'application/json');
     res.end('{"items":[{"id":"0042"}]}');
   });
@@ -107,13 +107,12 @@ async function setup() {
   const grant = toolId => update({ ...caller, action: 'grant', toolId, safety: 'read', expiresAt: expiry() });
   await grant('example-http.first');
   const start = (args, identity = caller) => {
-    const child = fork(resolve('index.js'), args, { silent: true, windowsHide: true, execArgv: [] });
+    const child = launchToolClient({ entry: resolve('index.js'), action: args.at(-1),
+      principal: identity, sign: bytes => sign(null, bytes, privateKey) });
     cleanups.push(() => { if (child.exitCode === null) child.stdin.end(); });
-    child.once('message', ({ challenge }) => child.send({ ...identity,
-      signature: sign(null, sessionProof({ ...identity, challenge }), privateKey).toString('base64') }));
     return child;
   };
-  return { start, grant, update };
+  return { start, grant, update, dir, origin };
 }
 
 test('actual CLI, independent host and stdio client use one signed session and revalidate live grants', async () => {
@@ -167,4 +166,90 @@ test('actual CLI, independent host and stdio client use one signed session and r
   await expect(host.call(second)).rejects.toMatchObject({ code: 'TOOL_UNAVAILABLE' });
   child.stdin.end();
   expect((await once(child, 'exit'))[0]).toBe(0);
+}, 45000);
+
+test('real stdio session cancels, bounds deadlines, and releases HTTP work on pipe and identity loss', async () => {
+  let observed;
+  let calls = 0;
+  const { start } = await setup(response => {
+    calls++;
+    observed(once(response, 'close'));
+  });
+  const { id, ref } = openToolSession(caller).search().items[0];
+  for (const stop of ['timeout', 'cancel', 'stdin', 'ipc']) {
+    const child = start(['serve-mcp']);
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const send = request => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...request }) + '\n');
+    const read = async () => JSON.parse((await lines.next()).value);
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+    expect((await read()).result.capabilities.tools).toBeTruthy();
+    send({ method: 'notifications/initialized' });
+    const requested = Promise.withResolvers();
+    observed = closed => requested.resolve({ closed });
+    send({ id: 2, method: 'tools/call', params: { name: 'call_tool', arguments: {
+      id, ref, args: {}, timeoutMs: stop === 'timeout' ? 2500 : 15000,
+    } } });
+    const { closed } = await Promise.race([
+      requested.promise, new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('HTTP request not received: ' + stop)), 8000);
+        requested.promise.then(() => clearTimeout(timer));
+      }),
+    ]);
+    const exit = once(child, 'exit');
+    let diagnostic = '';
+    child.stderr.on('data', chunk => { diagnostic += chunk; });
+    if (stop === 'ipc') child.disconnect();
+    else if (stop === 'stdin') child.stdin.end();
+    else {
+      if (stop === 'cancel') send({ method: 'notifications/cancelled', params: { requestId: 2 } });
+      const { result } = await read();
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).code).toBe(stop === 'cancel' ? 'CANCELLED' : 'TIMEOUT');
+      send({ id: 3, method: 'ping' });
+      expect((await read()).id).toBe(3);
+      child.stdin.end();
+    }
+    await closed;
+    expect((await exit)[0], stop + ' ' + diagnostic).toBe(0);
+  }
+  expect(calls).toBe(4);
+}, 45000);
+
+test('the same signed client discovers a newly installed adapter and rejects a forged principal', async () => {
+  const { start, grant, dir, origin, update } = await setup();
+  const child = start(['serve-mcp']);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let sequence = 0;
+  const rpc = async (method, params, notify = false) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...notify ? {} : { id: ++sequence }, method, params }) + '\n');
+    if (!notify) return JSON.parse((await lines.next()).value).result;
+  };
+  const invoke = (name, args) => rpc('tools/call', { name, arguments: args });
+  await rpc('initialize', { protocolVersion: '2025-06-18' });
+  await rpc('notifications/initialized', {}, true);
+  expect((await invoke('search_tools', {})).structuredContent.total).toBe(1);
+  const added = resolve(dir, '../example-new');
+  mkdirSync(join(added, 'http/commands'), { recursive: true });
+  writeFileSync(join(added, 'http/commands/list.js'),
+    'module.exports = async (args, ctx) => ctx.request({url: ' + JSON.stringify(origin + '/added') + '});');
+  writeFileSync(join(added, 'manifest.json'), JSON.stringify({
+    schema_version: 2, name: 'example-new', version: '1.0.0', description: 'Example',
+    commands: [{ id: 'list', description: 'New items', runtime: 'http', safety: 'read', module: 'http/commands/list.js',
+      schema: { type: 'object', properties: {} }, http: { version: 1, strategy: 'PUBLIC_API', origins: [origin] } }],
+  }));
+  expect((await invoke('search_tools', {})).structuredContent.total).toBe(1);
+  const granted = await grant('example-new.list');
+  const { id, ref } = (await invoke('search_tools', { query: 'New items' })).structuredContent.items[0];
+  expect((await invoke('get_auth_status', { id, ref })).structuredContent.authorized).toBe(true);
+  expect((await invoke('call_tool', { id, ref, args: {} })).structuredContent.data.items[0].id).toBe('0042');
+  await update({ action: 'revoke', grantId: granted.grants.find(g => g.toolId === id).id });
+  expect((await invoke('call_tool', { id, ref, args: {} })).isError).toBe(true);
+  child.stdin.end();
+  expect((await once(child, 'exit'))[0]).toBe(0);
+  const unknown = start(['tools', 'search'], { ...caller, agentId: 'unregistered' });
+  let error = '';
+  unknown.stderr.on('data', chunk => { error += chunk; });
+  unknown.stdin.end('{}\n');
+  expect((await once(unknown, 'close'))[0]).toBe(1);
+  expect(JSON.parse(error).code).toBe('CALLER_REQUIRED');
 }, 45000);

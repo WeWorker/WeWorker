@@ -2,6 +2,8 @@
 
 连接 AI 工具与网站 Adapter 的统一命令行入口。
 
+桌面网站任务默认使用内置 Chromium。显式选择旧浏览器模式的用户仍可通过 Bridge 操作。独立 npm 入口沿用自身的浏览器和配置。受权的外部应用可参考 [接入示例](examples/agent-access.md)，使用受信 CLI 启动器、Host SDK 或本地 stdio MCP 连接同一工具目录。
+
 静态验证与历史证据使用 `adapter verify`；legacy/Toolkit 用 `--runtime` 明确选择，固定 Git 子包用 `adapter source` 审阅后显式安装。普通验证不执行工具、不产生真实写，完整契约见 [U01 验证与诊断](../docs/opencli_u01_verification.md)。
 
 上传前加密检测、解密复查及 PowerShell URL 参数传递见 [上传准备说明](../docs/upload-preparation.md)。
@@ -10,7 +12,7 @@
 
 声明式写控件、frame 表单、有限写序列和实际结果回查见 [W01–W04 写工作流](../docs/opencli_write_workflows.md)。
 
-Extension Adapter 通过本地 WebSocket Bridge 连接 Chrome 扩展；Toolkit Adapter 通过 WeWorker 内嵌 Toolkit Runtime 执行。CLI 和桌面端统一使用 `webcli call` 调用网站工具。
+兼容模式的 Extension Adapter 通过本地 WebSocket Bridge 连接 Chrome 扩展。Toolkit Adapter 通过独立的 Toolkit Runtime 执行。CLI 和桌面端统一使用 `webcli call` 调用网站工具。
 
 **两类入口使用独立的 Bridge**：WeWorker 桌面端默认使用 `ws://localhost:3711`，端口被占用时自动选择可用端口，宿主启动的 CLI 与内置浏览器扩展同步使用实际端口。系统浏览器中手动安装的扩展仍默认连接 `3711`。npm 安装的独立 `webcli` 固定使用 `ws://127.0.0.1:3712`，并拥有独立的 PID/日志、浏览器 Profile 和 Adapter 数据目录。两者可以同时运行，登录态和浏览器实例不共享；如果 3712 被其他进程占用，npm CLI 会明确失败，不会连接桌面端的 Bridge。
 

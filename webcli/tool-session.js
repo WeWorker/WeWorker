@@ -112,7 +112,9 @@ export function createToolSession({ snapshot, agentId, accountId, sessionId = ra
       const signals = [signal, cancel].filter(Boolean);
       if (signals.some(s => s.aborted)) deny('CANCELLED');
       for (const s of signals) s.addEventListener('abort', abort, { once: true });
-      const timer = setTimeout(() => controller.abort(failure('TIMEOUT')), timeoutMs);
+      const deadline = Number.isSafeInteger(input.timeoutMs) && input.timeoutMs > 0
+        ? Math.min(input.timeoutMs, timeoutMs) : timeoutMs;
+      const timer = setTimeout(() => controller.abort(failure('TIMEOUT')), deadline);
       let dispatched = false;
       const check = () => {
         controller.signal.throwIfAborted();
@@ -129,7 +131,7 @@ export function createToolSession({ snapshot, agentId, accountId, sessionId = ra
           if (typeof requestId !== 'string' || !idPattern.test(requestId) || !authorizeWrite) deny('WRITE_NOT_AUTHORIZED');
           if (writes.has(requestId)) deny('ALREADY_DISPATCHED');
           writes.add(requestId);
-          if (await authorizeWrite({ id, accountId, requestId, argsDigest: digest, args: structuredClone(original) }) !== true)
+          if (await authorizeWrite({ id, accountId, requestId, argsDigest: digest, args: structuredClone(original) }, controller.signal) !== true)
             deny('WRITE_NOT_AUTHORIZED');
           check();
           reserveWrite?.({ agentId, accountId, requestId, digest, id });

@@ -14,7 +14,7 @@ const tools = [
   operation('describe_tool', 'Inspect the current input schema and requirements.', reference, ['id', 'ref']),
   operation('get_auth_status', 'Check the current grant. This does not sign in.', reference, ['id', 'ref']),
   operation('call_tool', 'Run a reviewed tool once. Never repeat an uncertain write.', {
-    ...reference, args: { type: 'object' }, requestId: str,
+    ...reference, args: { type: 'object' }, requestId: str, timeoutMs: { type: 'integer', minimum: 1, maximum: 45000 },
   }, ['id', 'ref', 'args']),
 ];
 const methods = { search_tools: 'search', describe_tool: 'describe', call_tool: 'call', get_auth_status: 'authStatus' };
@@ -23,6 +23,12 @@ function checkInput(name, args) {
   const schema = tools.find(tool => tool.name === name)?.inputSchema;
   if (!schema || !record(args) || schema.required.some(key => !Object.hasOwn(args, key))
       || Object.keys(args).some(key => !Object.hasOwn(schema.properties, key))) throw failure('INVALID_ARGS');
+  for (const [key, value] of Object.entries(args)) {
+    const spec = schema.properties[key];
+    if ((spec.type === 'string' && (typeof value !== 'string' || value.length < spec.minLength))
+      || (spec.type === 'integer' && (!Number.isSafeInteger(value) || value < spec.minimum || value > spec.maximum))
+      || (spec.type === 'object' && !record(value))) throw failure('INVALID_ARGS');
+  }
 }
 const safeError = error => ({ code: /^[A-Z][A-Z_]{1,64}$/.test(error?.code) ? error.code : 'TOOL_FAILED',
   message: error?.code === 'OUTCOME_UNKNOWN' ? 'Check the target. Do not retry.' : 'The tool request failed.' });
@@ -36,12 +42,14 @@ export function approvalProof({ challenge, agentId, accountId, sessionId, id, re
   return Buffer.from(JSON.stringify(['webcli/approval/1', challenge, agentId, accountId, sessionId, id, requestId, argsDigest]));
 }
 
-function confirmIntent(principal, publicKey, input) {
+function confirmIntent(principal, publicKey, input, signal) {
+  if (!process.connected || signal?.aborted) return false;
   const challenge = randomBytes(32).toString('hex');
   const request = { ...principal, ...input, challenge };
   return new Promise(resolve => {
     const finish = approved => {
       process.off('message', receive);
+      signal?.removeEventListener('abort', cancel);
       clearTimeout(timer);
       resolve(approved);
     };
@@ -51,7 +59,9 @@ function confirmIntent(principal, publicKey, input) {
       finish(typeof signature === 'string' && signature.length <= 256 &&
         verify(null, approvalProof(request), publicKey, Buffer.from(signature, 'base64')));
     };
-    const timer = setTimeout(() => finish(false), 30000);
+    const cancel = () => finish(false);
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, 30000);
     timer.unref?.();
     process.on('message', receive);
     process.send({ type: 'webcli:confirm', ...request }, error => { if (error) finish(false); });
@@ -72,14 +82,19 @@ export async function connectLauncher() {
       || !verify(null, sessionProof({ challenge, agentId, accountId, sessionId }), publicKey, Buffer.from(signature, 'base64')))
     throw failure('CALLER_REQUIRED');
   const controller = new AbortController();
-  process.once('disconnect', () => controller.abort());
+  if (!process.connected) throw failure('CALLER_REQUIRED');
+  process.once('disconnect', () => {
+    controller.abort();
+    process.stdin.destroy();
+  });
   return openToolSession({ agentId, accountId, sessionId, signal: controller.signal,
-    authorizeWrite: input => confirmIntent({ agentId, accountId, sessionId }, publicKey, input) });
+    authorizeWrite: (input, signal) => confirmIntent({ agentId, accountId, sessionId }, publicKey, input, signal) });
 }
 
 export async function invokeAgent(session, name, args, signal) {
   checkInput(name, args);
   const data = await session[methods[name]](args, signal);
+  if (!data) throw failure('TOOL_FAILED');
   if (Buffer.byteLength(JSON.stringify(data)) > 2 * 1024 * 1024) throw failure('RESULT_TOO_LARGE');
   return data;
 }
@@ -112,7 +127,9 @@ export async function serveToolMcp(session, { input = process.stdin, output = pr
     closed = true;
     for (const { controller } of active.values()) controller.abort();
   }
-  output.once('close', disconnect);
+  const stop = () => { disconnect(); input.destroy(); };
+  output.once('close', stop);
+  output.on('error', stop);
   try {
     for await (const line of frames(input)) {
       let request;
@@ -148,8 +165,13 @@ export async function serveToolMcp(session, { input = process.stdin, output = pr
         active.set(id, { controller, task });
       }
     }
+  } catch (cause) {
+    // Closing inherited IPC destroys stdin, unblocking the frame reader.
+    // A malformed frame or a still-connected client's I/O error is distinct.
+    if (cause?.code !== 'ERR_STREAM_PREMATURE_CLOSE' || (process.connected && !closed)) throw cause;
   } finally {
-    output.off('close', disconnect);
+    output.off('close', stop);
+    output.off('error', stop);
     disconnect();
     await Promise.allSettled([...active.values()].map(({ task }) => task));
   }
@@ -157,6 +179,18 @@ export async function serveToolMcp(session, { input = process.stdin, output = pr
 
 export async function runAgentEntry(argv) {
   try {
+    if (argv[1] === '--help' || argv[1] === '-h') {
+      const { cliName } = await import('./cli-name.js');
+      const bin = cliName();
+      process.stdout.write([
+        bin + ' tools search|describe|status|call',
+        bin + ' serve-mcp',
+        'Use a trusted launcher with inherited IPC. Send one JSON request on stdin for tools, or JSON-RPC lines for serve-mcp.',
+        'Search returns permitted IDs and references. Describe before calling. Never retry an uncertain write.',
+      ].join('\n') + '\n');
+      return;
+    }
+    if (argv[0] === 'serve-mcp' && argv.length !== 1) throw failure('INVALID_ARGS');
     const session = await connectLauncher();
     if (argv[0] === 'serve-mcp') return await serveToolMcp(session);
     const action = { search: 'search_tools', describe: 'describe_tool', call: 'call_tool', status: 'get_auth_status' }[argv[1]];
