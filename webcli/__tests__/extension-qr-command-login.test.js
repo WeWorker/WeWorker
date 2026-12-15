@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
 const EXTENSION_DIR = resolve(process.cwd(), '../extension')
@@ -14,6 +15,48 @@ const JD_ADAPTER_DIR = resolve(process.cwd(), '../adapters/jd.com')
  * generic QR discovery instead of failing the login flow.
  */
 describe('extension host QR command execution', () => {
+  it('reloads only the original login tab on demand and rechecks its destination', async () => {
+    const source = readFileSync(resolve(EXTENSION_DIR, 'background', 'service-worker.js'), 'utf8')
+    const code = source.slice(source.indexOf('async function reloadQrLoginTab'), source.indexOf('// ─── 用户 adapter 目录访问'))
+    const manifest = { name: 'example.com', auth: { qr: { command: 'get-qr' } }, commands: [
+      { id: 'get-qr', runtime: 'extension', safety: 'read' },
+    ] }
+    const url = 'https://example.com/login'
+    const tab = { id: 7, url, status: 'complete' }
+    const listeners = new Set(), calls = []
+    let nextUrl = url
+    const tabs = {
+      get: async () => ({ ...tab }),
+      onUpdated: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) },
+      async reload(id, options) {
+        calls.push(['reload', id, options.bypassCache])
+        for (const listener of listeners) listener(id, { status: 'loading' })
+        tab.url = nextUrl
+        for (const listener of listeners) listener(id, { status: 'complete' })
+      },
+    }
+    const prepare = runInNewContext(`${code}\nprepareSiteQrLogin`, {
+      managedSiteManifest: async () => manifest, siteLoginTabs: new Map([[manifest.name, tab.id]]),
+      chrome: { tabs }, isLoginPageUrl: (_, value) => value === url, loginTabUrl: (_, current) => current.url,
+      runManagedQrCommand: async (_, current) => { calls.push(['read', current.id]); return { available: true } },
+      setTimeout, clearTimeout,
+    })
+    const request = { site: manifest.name, refresh: true, tabId: 7 }
+    await prepare({ site: manifest.name })
+    expect(calls).toEqual([['read', 7]])
+    await prepare(request)
+    expect(calls.slice(1)).toEqual([['reload', 7, true], ['read', 7]])
+    expect(listeners.size).toBe(0)
+    await expect(prepare({ ...request, tabId: 8 })).resolves.toMatchObject({ available: false })
+    expect(calls).toHaveLength(3)
+    nextUrl = 'https://example.com/home'
+    await expect(prepare(request)).resolves.toMatchObject({ available: false })
+    expect(calls).toHaveLength(4)
+    expect(listeners.size).toBe(0)
+    await expect(prepare(request)).resolves.toMatchObject({ available: false })
+    expect(calls).toHaveLength(4)
+  })
+
   it('runs the declared qr.command before the generic discovery and falls back to it', () => {
     const source = readFileSync(resolve(EXTENSION_DIR, 'background', 'service-worker.js'), 'utf8')
 

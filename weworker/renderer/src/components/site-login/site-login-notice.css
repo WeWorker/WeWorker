@@ -1,0 +1,93 @@
+.site-login-notices {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(412px, 100vw);
+  max-height: calc(100dvh - 40px);
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: none;
+}
+
+.weworker-dialog.site-login-notice {
+  flex: none;
+  width: 100%;
+  pointer-events: auto;
+  box-shadow: var(--composer-shadow);
+}
+
+.site-login-notice header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.site-login-notice header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--font-size-subtitle);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.site-login-notice__icon { font-size: 18px; color: var(--accent); }
+.site-login-notice__icon.is-ok { color: var(--success-text); }
+.site-login-notice__icon.is-warn { color: var(--warning); }
+.site-login-notice__icon.is-error { color: var(--error); }
+.site-login-notice__icon.is-muted { color: var(--text-secondary); }
+
+.site-login-notice__close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin: -3px -5px -3px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.site-login-notice__close:hover { background: var(--bg-hover); color: var(--text-primary); }
+.site-login-notice__close:active { background: var(--bg-active); }
+.site-login-notice__close:focus-visible { outline: 2px solid var(--button-focus-ring); }
+
+.site-login-notice header + p {
+  margin-top: 8px;
+  color: color-mix(in srgb, var(--text-secondary) 85%, var(--text-primary));
+}
+
+.site-login-notice__image {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  margin: 16px auto 0;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.site-login-notice__image.is-qr {
+  width: min(208px, 100%);
+  aspect-ratio: 1;
+  padding: 10px;
+  background: white;
+}
+
+.site-login-notice p.site-login-notice__error {
+  margin-top: 12px;
+  color: color-mix(in srgb, var(--error) 72%, var(--text-primary));
+}
+
+.site-login-notice footer {
+  flex-wrap: wrap;
+}
+
+.site-login-notice footer button { white-space: nowrap; }

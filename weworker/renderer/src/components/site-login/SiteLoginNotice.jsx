@@ -1,19 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { CheckCircleOutlined, CloseOutlined, ExclamationCircleOutlined, LoginOutlined, QrcodeOutlined } from '@ant-design/icons'
 import { useChatInputFillStore } from '../../store/chat-input-fill.js'
 import { describeLoginEvent, LOGIN_ACTION_LABELS, loginContinueText } from '../../utils/site-login.js'
 import AutoLoginDialog from './AutoLoginDialog.jsx'
+import './site-login-notice.css'
 
-const TONES = {
-  ok: ['rgba(34,197,94,0.12)', 'rgba(34,197,94,0.35)'],
-  warn: ['rgba(245,158,11,0.12)', 'rgba(245,158,11,0.4)'],
-  error: ['rgba(248,113,113,0.12)', 'rgba(248,113,113,0.4)'],
-  pending: ['var(--bg-secondary)', 'var(--border)'],
-  muted: ['var(--bg-secondary)', 'var(--border)'],
-}
-
-const buttonStyle = {
-  background: 'var(--bg-primary)', border: '1px solid var(--border)', borderRadius: 6,
-  padding: '4px 10px', fontSize: 12, cursor: 'pointer', color: 'var(--text-primary)', fontFamily: 'inherit',
+function noticeIcon(event, tone) {
+  if (event.status === 'waiting_user') return event.qr?.available ? QrcodeOutlined : LoginOutlined
+  if (tone === 'ok') return CheckCircleOutlined
+  if (tone === 'warn' || tone === 'error') return ExclamationCircleOutlined
+  return LoginOutlined
 }
 
 function loginImageUrl(screenshot, version = 0) {
@@ -30,7 +26,6 @@ export default function SiteLoginNotice() {
   const [notices, setNotices] = useState([])
   const [dialog, setDialog] = useState(null)
   const [showing, setShowing] = useState('')
-  const [refreshing, setRefreshing] = useState('')
   const timers = useRef(new Map())
   const requestFill = useChatInputFillStore((state) => state.requestFill)
 
@@ -47,7 +42,12 @@ export default function SiteLoginNotice() {
       const view = describeLoginEvent(event)
       if (!view) return
       const key = noticeKey(event.site, event.contextId)
-      setNotices((current) => [{ key, site: event.site, name: event.name, event, view }, ...current.filter((entry) => entry.key !== key)].slice(0, 3))
+      setNotices((current) => {
+        const previous = current.find(entry => entry.key === key)
+        const refreshing = event.status === 'waiting_user' && previous?.refreshing
+        const next = { key, site: event.site, name: event.name, event, view, refreshing }
+        return [next, ...current.filter(entry => entry.key !== key)].slice(0, 3)
+      })
       clearTimeout(timers.current.get(key))
       if (view.autoDismissMs > 0) timers.current.set(key, setTimeout(() => dismiss(key), view.autoDismissMs))
     })
@@ -68,10 +68,16 @@ export default function SiteLoginNotice() {
     }
     if (action === 'cancel') { void control('cancel', scoped); dismiss(notice.key) }
     if (action === 'refresh_qr') {
-      setRefreshing(notice.key)
-      try { await control('refresh_qr', scoped) } finally {
-        setRefreshing((current) => (current === notice.key ? '' : current))
-      }
+      const request = Symbol('refresh_qr')
+      setNotices(current => current.map(entry => entry === notice
+        ? { ...entry, refreshing: request, refreshError: '' } : entry))
+      const result = await control('refresh_qr', scoped)
+      const refreshError = result?.refreshed ? ''
+        : result?.reason === 'NO_WAITING_LOGIN' ? '本次登录已结束，请重新发起登录。'
+          : result?.reason === 'QR_UNCHANGED' ? '二维码未变化，可在浏览器中查看登录页。'
+            : '未能获取新二维码，请重试或点击「显示浏览器」。'
+      setNotices(current => current.map(entry => entry.refreshing === request
+        ? { ...entry, refreshing: false, refreshError } : entry))
     }
     if ((action === 'update_password' || action === 'enable_autologin') && event.autologinMode !== 'off') {
       setDialog({ site, name, contextId: event.contextId, autologinMode: event.autologinMode })
@@ -84,43 +90,46 @@ export default function SiteLoginNotice() {
   if (!notices.length && !dialog) return null
   return (
     <>
-      <div aria-live="polite" style={{ position: 'fixed', right: 16, bottom: 16, zIndex: 1500, display: 'flex', flexDirection: 'column', gap: 8, width: 'min(360px, calc(100vw - 32px))' }}>
+      <div className="site-login-notices" aria-live="polite">
         {notices.map((notice) => {
-          const [background, border] = TONES[notice.view.tone] || TONES.pending
+          const Icon = noticeIcon(notice.event, notice.view.tone)
+          const tone = notice.event.status === 'waiting_user' ? 'pending' : notice.view.tone
           const loginImage = notice.event.qr?.image || notice.event.screenshot
           const loginImageVersion = notice.event.qr?.image ? notice.event.qr.imageVersion : notice.event.screenshotVersion
           const loginImageAlt = notice.event.qr?.image
             ? `${notice.name || notice.site} 登录二维码`
             : `${notice.name || notice.site} 登录页`
           return (
-            <div key={notice.key} role="status" style={{ background: 'var(--bg-primary)', backgroundImage: `linear-gradient(${background}, ${background})`, border: `1px solid ${border}`, borderRadius: 10, padding: '10px 12px', boxShadow: '0 6px 24px rgba(0,0,0,0.12)' }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{notice.view.title}</div>
-                  {notice.view.text && <div style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--text-secondary)', marginTop: 4 }}>{notice.view.text}</div>}
-                </div>
-                <button type="button" aria-label="关闭提示" onClick={() => dismiss(notice.key)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 16, lineHeight: 1, padding: 2 }}>×</button>
-              </div>
+            <div key={notice.key} role="status" className="weworker-dialog site-login-notice">
+              <header>
+                <Icon className={`site-login-notice__icon is-${tone}`} aria-hidden="true" />
+                <h2>{notice.view.title}</h2>
+                <button type="button" aria-label="关闭提示" onClick={() => dismiss(notice.key)} className="site-login-notice__close">
+                  <CloseOutlined aria-hidden="true" />
+                </button>
+              </header>
+              {notice.view.text && <p>{notice.view.text}</p>}
               {loginImage && (
                 <img
                   src={loginImageUrl(loginImage, loginImageVersion)}
                   alt={loginImageAlt}
-                  style={{ display: 'block', width: '100%', maxHeight: 280, objectFit: 'contain', marginTop: 10, borderRadius: 6, background: 'white' }}
+                  className={`site-login-notice__image${notice.event.qr?.image ? ' is-qr' : ''}`}
                 />
               )}
+              {notice.refreshError && <p role="alert" className="site-login-notice__error">{notice.refreshError}</p>}
               {notice.view.actions.length > 0 && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                <footer>
                   {notice.view.actions.map((action) => {
                     const opening = action === 'show' && showing === notice.key
-                    const refreshingNow = action === 'refresh_qr' && refreshing === notice.key
+                    const refreshingNow = action === 'refresh_qr' && Boolean(notice.refreshing)
                     return (
-                      <button data-app-button="action" key={action} type="button" style={buttonStyle} disabled={opening || refreshingNow}
+                      <button data-app-button="action" key={action} type="button" className="weworker-dialog__button" disabled={opening || refreshingNow}
                         onClick={() => { void run(notice, action) }}>
                         {opening ? '正在打开…' : refreshingNow ? '刷新中…' : LOGIN_ACTION_LABELS[action]}
                       </button>
                     )
                   })}
-                </div>
+                </footer>
               )}
             </div>
           )

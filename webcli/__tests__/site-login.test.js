@@ -82,19 +82,40 @@ describe('login flow for a failed command', () => {
   })
 
   it('refreshes the QR on demand without opening a second flow', async () => {
-    const { coordinator, events } = setup({
+    const { coordinator, events, calls } = setup({
       script: [{ cookies: false }],
-      prepareQr: async () => ({ available: true, method: 'heuristic', imageDataUrl: 'data:image/png;base64,AAAA' }),
+      prepareQr: async ({ refresh }) => ({ available: true, method: 'heuristic', imageDataUrl: `data:image/png;base64,${refresh ? 'iVBORw0KGgoB' : 'iVBORw0KGgoA'}` }),
     })
     coordinator.handleFailure(authError(), {
       site: manifest.name, command: { id: 'list', safety: 'read' }, retry: vi.fn(), loginWaitMs: 30,
     }).catch(() => {})
-    for (let i = 0; i < 200 && !events.some((event) => event.status === 'waiting_user'); i += 1) await tick()
+    for (let i = 0; i < 200 && !events.some((event) => event.qr?.image); i += 1) await tick()
     const before = events.length
     await expect(coordinator.refreshQr(manifest.name)).resolves.toMatchObject({ site: manifest.name, refreshed: true })
     const refreshed = events.slice(before).filter((event) => event.status === 'waiting_user')
     expect(refreshed.length).toBeGreaterThanOrEqual(1)
-    expect(refreshed.at(-1).qr).toMatchObject({ available: true })
+    expect(refreshed.at(-1).qr).toMatchObject({ available: true, imageVersion: 2 })
+    expect(calls.filter(([type]) => type === 'auth_prepare_qr').map(([, body]) => body)).toEqual([
+      { site: manifest.name }, { site: manifest.name, refresh: true, tabId: 1 },
+    ])
+    await expect(coordinator.refreshQr(manifest.name)).resolves.toMatchObject({ refreshed: false, reason: 'QR_UNCHANGED' })
+    coordinator.cancel(manifest.name)
+  })
+
+  it('coalesces manual refreshes and does not re-open a cancelled login', async () => {
+    let finish
+    const { coordinator, events, calls } = setup({
+      prepareQr: ({ refresh }) => refresh ? new Promise(resolve => { finish = resolve }) : { available: true },
+    })
+    const login = coordinator.login(manifest.name, { skipCheck: true, waitMs: 1000 })
+    for (let i = 0; i < 200 && !events.some(event => event.qr); i++) await tick()
+    const requests = [coordinator.refreshQr(manifest.name), coordinator.refreshQr(manifest.name)]
+    coordinator.cancel(manifest.name)
+    await login
+    finish({ available: true })
+    for (const request of requests) await expect(request).resolves.toMatchObject({ refreshed: false, reason: 'NO_WAITING_LOGIN' })
+    expect(calls.filter(([, body]) => body.refresh)).toHaveLength(1)
+    expect(events.at(-1).status).toBe('cancelled')
   })
 
   it('reports that a refresh is pointless when no login is waiting', async () => {

@@ -29,7 +29,7 @@ export function describeLoginEvent(event) {
       return {
         tone: 'warn', title: `需要登录 ${name}`,
         text: qrReady
-          ? '登录二维码已准备好，请用手机扫码。二维码会自动刷新；也可以显示浏览器切换其他登录方式。'
+          ? '请用手机扫码登录，二维码会自动刷新。'
           : autologinAllowed
             ? '已在 WeWorker 浏览器中打开登录页。可以扫码、输入短信验证码或账号密码，完成后任务会自动继续。'
             : '该网站不支持自动登录。请在 WeWorker 浏览器中使用动态密码或网站提供的其他方式完成登录。',

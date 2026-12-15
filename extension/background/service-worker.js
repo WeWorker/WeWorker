@@ -7629,6 +7629,35 @@ async function runManagedQrCommand(manifest, tab, command, notes = null) {
   }
 }
 
+// A manual refresh must wait for a new document, not the old tab's already
+// complete status. Never reload a discovered tab or a business-page redirect.
+async function reloadQrLoginTab(manifest, tab, expectedId) {
+  if (!Number.isInteger(expectedId)) return null;
+  const eligible = (current) => current?.id === expectedId && siteLoginTabs.get(manifest.name) === expectedId
+    && current.status === 'complete' && !current.pendingUrl && isLoginPageUrl(manifest, current.url, { root: true });
+  if (!eligible(tab)) return null;
+  let onUpdated, timer;
+  try {
+    const loaded = new Promise((resolve) => {
+      let started = false;
+      onUpdated = (id, change) => {
+        if (id !== expectedId) return;
+        if (change.status === 'loading') started = true;
+        if (started && change.status === 'complete') resolve(true);
+      };
+      chrome.tabs.onUpdated.addListener(onUpdated);
+      timer = setTimeout(() => resolve(false), 12_000);
+    });
+    await chrome.tabs.reload(expectedId, { bypassCache: true });
+    if (!await loaded) return null;
+    const current = await chrome.tabs.get(expectedId);
+    return eligible(current) ? current : null;
+  } finally {
+    clearTimeout(timer);
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+  }
+}
+
 /**
  * Prepare a declared login page for QR display without filling or submitting
  * credentials. This deliberately only clicks an explicit login-method switch
@@ -7638,9 +7667,10 @@ async function prepareSiteQrLogin(msg) {
   const manifest = await managedSiteManifest(msg.site);
   if (manifest.auth?.qr?.mode === 'off') return { available: false, skipped: true };
   const known = siteLoginTabs.get(manifest.name);
-  const tab = Number.isInteger(known)
+  let tab = Number.isInteger(known)
     ? await chrome.tabs.get(known).catch(() => null)
     : await findSiteLoginTab(manifest);
+  if (msg.refresh === true) tab = await reloadQrLoginTab(manifest, tab, msg.tabId);
   if (!tab?.id || !isLoginPageUrl(manifest, loginTabUrl(manifest, tab), { root: true })) {
     return { available: false, reason: 'LOGIN_TAB_UNAVAILABLE' };
   }
@@ -7656,7 +7686,8 @@ async function prepareSiteQrLogin(msg) {
   const [{ result } = {}] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     world: 'ISOLATED',
-    func: async () => {
+    args: [msg.refresh === true],
+    func: async (refresh) => {
       const visible = (element) => {
         const style = getComputedStyle(element);
         const rect = element.getBoundingClientRect();
@@ -7682,6 +7713,12 @@ async function prepareSiteQrLogin(msg) {
         } catch { /* A tainted canvas still has a visible page-screenshot fallback. */ }
         return { available: true, ...(imageDataUrl.length <= 2_800_000 ? { imageDataUrl } : {}) };
       };
+      // A reloaded SPA may render the login image after the document finishes.
+      if (refresh) {
+        for (let attempt = 0; attempt < 15 && !findQrElement(); attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+      }
       const currentQr = qrState();
       if (currentQr.available) return { ...currentQr, clicked: false };
       const commonSwitches = document.querySelectorAll('#switcher_qlogin, .qrcode_switch, [data-action*="qr" i], [data-testid*="qr" i]');
