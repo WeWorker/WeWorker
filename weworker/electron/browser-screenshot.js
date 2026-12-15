@@ -20,14 +20,16 @@ export async function screenshotDestination(directory, requested) {
   return path.join(dest, path.basename(file))
 }
 
-// Executed only in the isolated world of the authorized, offscreen website.
-function websiteState(selector) {
+// Executed in the website's isolated world. Before running an Adapter, only the
+// privacy verdict may leave that world, never the authentication form or URL.
+function websiteState(selector, privateOnly) {
   const visible = element => element && element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden'
   const text = document.body?.innerText.trim() || ''
   const loading = /^(?:正在|努力|数据|页面)?加载中[.…。！!\s]*$|^loading[.…\s]*$/im.test(text)
     || [...document.querySelectorAll('[aria-busy=true],.el-loading-mask,.ant-spin-spinning')].some(visible)
   const privateScreen = [...document.querySelectorAll('input[type=password],input[autocomplete=one-time-code]')].some(visible)
     || /(?:扫码|扫描二维码|密码|验证码)登录|sign in with (?:a )?qr/i.test(text)
+  if (privateOnly) return privateScreen
   let ready = false
   try {
     ready = !loading && document.readyState === 'complete' && document.fonts.status === 'loaded'
@@ -35,6 +37,13 @@ function websiteState(selector) {
   } catch { return { invalid: true } }
   return { ready, privateScreen, url: location.href, title: document.title, chars: text.length,
     width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }
+}
+
+export async function rejectAuthenticationScreen(contents, check) {
+  const code = '(' + websiteState.toString() + ')("", true)'
+  const blocked = await contents.executeJavaScriptInIsolatedWorld(101, [{ code }])
+  check()
+  if (blocked !== false) fail('AUTH_REQUIRED', 'Authentication screen cannot be automated.')
 }
 
 export async function captureWebsite({ contents, args, signal, check, destination, started }) {

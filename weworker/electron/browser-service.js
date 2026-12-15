@@ -102,6 +102,15 @@ export async function createDesktopBrowserService({
     return enrolling.get(site)
   }
   const busy = site => targets?.busy(site) || [...tasks.values()].some(task => task.grant.siteName === site)
+  const suspendAccount = task => {
+    const { siteName, accountId, manageAccount } = task.grant
+    if (targets?.busy(siteName) || [...tasks.values()].some(other => other !== task && other.grant.accountId === accountId)) {
+      fail('HOST_BUSY', '该账号仍有任务在运行。')
+    }
+    if (!manageAccount) return
+    targets?.forget(siteName)
+    return accounts.suspend(siteName, accountId)
+  }
   const siteFor = grant => {
     const tool = grant.toolId || grant.tool
     return [...siteEntries().values()].find(site => site.digest === grant.digest && site.profile === grant.profile
@@ -116,6 +125,7 @@ export async function createDesktopBrowserService({
   const verify = async task => {
     const manifest = siteFor(task.grant)
     if (!manifest || task.released) return false
+    const revision = selectionRevision
     const check = manifest.auth?.check
     let result = null
     let identity
@@ -135,7 +145,7 @@ export async function createDesktopBrowserService({
         identity = verified?.identity
       } finally { tasks.get(probe.id)?.close() }
     }
-    if (task.released) return false
+    if (task.released || (task.phase === 'login' && (!task.isCurrent() || revision !== selectionRevision))) return false
     if (result === true && task.grant.manageAccount) {
       const previous = accounts.describe(manifest.name, () => 'unknown').browserProfile
       result = accounts.verify(manifest.name, task.grant.accountId, identity)
@@ -177,11 +187,20 @@ export async function createDesktopBrowserService({
         grant.accountId = accounts.active(grant.siteName) || provisional(grant.siteName)
       }
     }
+    if (!internal && grant.accountId && [...tasks.values()].some(other =>
+      other.grant.accountId === grant.accountId && (other.phase === 'login' || other.pause))) {
+      fail('HOST_BUSY', '请先完成该账号的登录或接管。')
+    }
     const task = new EmbeddedTask({
       grant, electron, scope: sdk.scopedBrowserUrl, verify,
       isCurrent: () => !internal && (selected === grant.sessionId || grant.sessionId === 'settings'),
     })
     task.internal = internal
+    if (!internal && grant.manageAccount) task.beginManual = () => {
+      const restore = suspendAccount(task)
+      if (enrolling.get(grant.siteName) === grant.accountId) enrolling.delete(grant.siteName)
+      return restore
+    }
     if (!internal && grant.interactiveFiles === true && grant.sessionId !== 'settings') task.selectFiles = selectFiles
     tasks.set(task.id, task)
     let control
@@ -198,15 +217,23 @@ export async function createDesktopBrowserService({
   const login = async task => {
     const site = siteFor(task.grant)?.name
     if (!site) fail('HOST_LOGIN_UNAVAILABLE', '此网站尚未声明登录检查。')
-    const send = status => notify({ site, name: site, status, autologinMode: 'off' })
+    const { accountId, manageAccount, write, resumed } = task.grant
+    if (write || resumed || task.phase !== 'running' || task.pending || task.released) {
+      fail('HOST_LOGIN_UNAVAILABLE', '此任务不能再请求登录。')
+    }
+    suspendAccount(task)
+    const send = status => notify({ site, name: site, status, autologinMode: 'off',
+      ...(status === 'failed' && { message: '请检查网络。如果网站不允许内置登录，可在「设置 → 浏览器」选择其他模式后重新发起任务。' }) })
     send('waiting_user')
     try {
       const verified = await task.login()
       send(verified ? 'logged_in' : 'cancelled')
       return { verified }
     } catch {
-      send('failed')
+      send(task.released ? 'cancelled' : 'failed')
       return { verified: false }
+    } finally {
+      if (manageAccount && enrolling.get(site) === accountId) enrolling.delete(site)
     }
   }
   const broker = await sdk.listenBrowserHost('/webcli/desktop/v1', async (request, signal) => {
@@ -215,7 +242,23 @@ export async function createDesktopBrowserService({
     if (request.login) {
       const task = get(request.login)
       signal.addEventListener('abort', task.close, { once: true })
-      return login(task)
+      const result = await login(task)
+      if (!result.verified || !request.resumeRead) return result
+      // Retain ownership of the original task while issuing one fresh channel.
+      // No caller-supplied replacement identity, arguments, or permissions.
+      const original = task.grant
+      const revision = selectionRevision
+      const bound = () => !signal.aborted && !task.released && task.isCurrent() && revision === selectionRevision && mode() === 'embedded'
+        && original.manageAccount && !original.write && !original.resumed && siteFor(original)?.name === original.siteName
+        && accounts.active(original.siteName) === original.accountId
+      if (!bound()) fail('HOST_BINDING_CHANGED', '登录后任务或账号已变化。')
+      const next = await allocate({ ...original, taskId: randomUUID(), resumed: true })
+      const close = () => tasks.get(next.id)?.close()
+      signal.addEventListener('abort', close, { once: true })
+      try {
+        if (!bound()) fail('HOST_BINDING_CHANGED', '登录后任务或账号已变化。')
+        return { ...result, ...next }
+      } catch (error) { close(); throw error }
     }
     if (mode() !== 'embedded') return { legacy: true }
     const lease = await allocate(request)
@@ -262,7 +305,8 @@ export async function createDesktopBrowserService({
               states.set(key, ok === false ? 'logged_out' : ok === true && !manifest.auth.check.command ? 'logged_in' : 'unknown')
             } catch { states.set(key, 'unknown') }
           }
-          rows.push({ site: name, name, ...accounts.describe(name, keyFor), state: keyFor(accountId), flow: pending(name) ? 'waiting_user' : null,
+          const account = accounts.describe(name, keyFor)
+          rows.push({ site: name, name, ...account, state: account.accounts.find(row => row.selected)?.state || 'unknown', flow: pending(name) ? 'waiting_user' : null,
             autologin: { mode: 'off', allowed: false, supported: false } })
         }
         return { mode: 'embedded', sites: rows, autologinSupported: false }

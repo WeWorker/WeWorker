@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { bindSession, digest, downloadGrantedFile, fail, guardWebsite, readCookies, readGrantedFile, sessionFetch } from './browser-session.js'
-import { captureWebsite } from './browser-screenshot.js'
+import { captureWebsite, rejectAuthenticationScreen } from './browser-screenshot.js'
 import { runAdapterPage } from './browser-page.js'
 
 const helpers = ['backend_fetch', 'browser_fetch', 'cookies_get', 'main_world_eval', 'storage_get',
@@ -148,7 +148,7 @@ export class EmbeddedTask {
       if (error?.code === 'HOST_PAGE_NOT_READY') throw error
       fail('HOST_NAVIGATION_FAILED', '无法在内置浏览器打开该网站，请检查登录方式或手动切换浏览器模式。')
     }
-    this.assertPage()
+    await rejectAuthenticationScreen(page, this.assertPage())
   }
 
   assertPage() {
@@ -235,6 +235,7 @@ export class EmbeddedTask {
       const max = Math.min(100000, Math.max(1, Number(args.maxChars) || 12000))
       const code = '({title:document.title,text:document.body.innerText.slice(0,' + max + ')})'
       result = await this.contents.executeJavaScriptInIsolatedWorld(101, [{ code }])
+      await rejectAuthenticationScreen(this.contents, check)
     }
     check()
     return result
@@ -243,18 +244,21 @@ export class EmbeddedTask {
   async invoke(message, grant, signal) {
     signal.throwIfAborted()
     if (this.released || this.phase !== 'running') fail('HOST_BUSY', 'This task is not ready.')
+    if (grant.resumed && !this.isCurrent()) fail('HOST_BINDING_CHANGED', '登录后任务已变化。')
     this.signal = signal
-    const dispatch = () => {
+    const dispatch = async () => {
       if (message.operation === 'browser') return this.browser(message.command, message.args || {}, grant)
       if (message.operation === 'adapter.fetch') return sessionFetch(this.session, message, this.scope, grant, signal)
       if (message.operation === 'adapter.helper') return this.helper(message.action, message.payload || {}, grant)
       this.scope(message.initialUrl, grant.pageHosts)
-      return runAdapterPage({
+      const result = await runAdapterPage({
         contents: this.createPage(), request: message, grant, signal, scope: this.scope,
         selectFiles: (payload, check) => this.fileSelection('set_file_input', payload, grant, check),
         navigate: url => this.navigate(this.scope(url, grant.pageHosts).href),
         assertPage: () => this.assertPage(), helper: (action, payload, check) => this.helper(action, payload, grant, check),
       })
+      await rejectAuthenticationScreen(this.contents, this.assertPage())
+      return result
     }
     this.pending = dispatch()
     try {
@@ -291,6 +295,8 @@ export class EmbeddedTask {
         const check = this.assertPage()
         this.snapshot = await this.fingerprint()
         check()
+        if (!this.isCurrent()) fail('HOST_SESSION_CHANGED', '请先切换到任务所属会话。')
+        this.restoreAccount = this.beginManual?.()
         this.phase = 'manual'
         this.show()
         return true
@@ -303,11 +309,13 @@ export class EmbeddedTask {
     }
     if (action === 'resume' && this.phase === 'manual') {
       this.window.setEnabled(false)
-      if (this.violation || this.snapshot !== await this.fingerprint()) {
+      if (this.violation || this.snapshot !== await this.fingerprint() || this.released || !this.isCurrent()) {
         this.phase = 'paused'
         this.message = '网页或登录状态发生变化，已暂停。请停止该任务并重新检查目标。'
         return false
       }
+      this.restoreAccount?.()
+      this.restoreAccount = undefined
       this.phase = 'running'
       this.continue()
       this.pause = null
@@ -325,7 +333,8 @@ export class EmbeddedTask {
     const url = this.validate(this.grant.loginUrl)
     try {
       await this.createPage().loadURL(url.href)
-      if (this.violation || !this.contents) return false
+      if (this.violation) fail('HOST_SCOPE_DENIED', 'Login navigation declined.')
+      if (!this.contents) return false
       this.validate(this.contents.getURL())
       if (this.isCurrent()) this.show()
       return await finished

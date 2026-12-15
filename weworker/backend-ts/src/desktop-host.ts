@@ -75,12 +75,13 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
     : desktopInvocation(name, args, writeAuthorized === true)
   if (!grant) return run({ WEBCLI_DESKTOP_REQUIRED: '1' })
   const sessionId = workId || randomUUID()
+  // Only approved foreground chat writes can request a native file picker.
+  const interactiveFiles = Boolean(workId && request.requireEmbedded && writeAuthorized && grant.write
+    && (grant.runner === 'page' || grant.runner === 'background'))
+  let lease = await broker({ ...grant, sessionId, taskId: randomUUID(), interactiveFiles }, signal)
   for (let attempt = 0; ; attempt++) {
-    // Only approved foreground chat writes can request a native file picker.
-    const interactiveFiles = Boolean(workId && request.requireEmbedded && writeAuthorized && grant.write
-      && (grant.runner === 'page' || grant.runner === 'background'))
-    const lease = await broker({ ...grant, sessionId, taskId: randomUUID(), interactiveFiles }, signal)
     if (!lease.id) throw denied('HOST_BINDING_CHANGED')
+    const id = lease.id
     try {
       if (!lease.env?.WEBCLI_HOST_ENDPOINT || !lease.env.WEBCLI_HOST_TOKEN) throw denied('HOST_BINDING_CHANGED')
       const env: Record<string, string> = { WEBCLI_HOST_ENDPOINT: lease.env.WEBCLI_HOST_ENDPOINT,
@@ -99,24 +100,25 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
           env[key] = lease.env[key]
         }
       }
-      let output: T
       try {
         signal?.throwIfAborted()
-        output = await run(env)
+        const output = await run(env)
+        if (attempt || grant.write || !loginNeeded(output.stdout)) return output
       } catch (cause) {
         const e = cause as {stdout?: string; signal?: string; code?: string}
         if (grant.write && (e.signal || signal?.aborted || e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')) {
           throw denied('OUTCOME_UNKNOWN')
         }
         if (attempt || grant.write || !loginNeeded(e.stdout)) throw cause
-        if (!(await broker({ login: lease.id }, signal, 300000)).verified) throw denied('AUTH_REQUIRED')
-        continue
       }
-      if (attempt || grant.write || !loginNeeded(output.stdout)) return output
-      if (!(await broker({ login: lease.id }, signal, 300000)).verified) throw denied('AUTH_REQUIRED')
+      // Only the host can renew a read, while the original account is still
+      // pinned. Never reacquire by site name after the first lease is released.
+      lease = await broker({ login: id, resumeRead: true }, signal, 300000)
+      if (!lease.verified) throw denied('AUTH_REQUIRED')
+      if (!lease.id || lease.id === id) throw denied('HOST_BINDING_CHANGED')
     } finally {
       // A cleanup channel failure may never turn success into a retry.
-      await broker({ release: lease.id }).catch(() => undefined)
+      await broker({ release: id }).catch(() => undefined)
     }
   }
 }

@@ -25,7 +25,8 @@ export function websiteAccounts(directory, profile) {
         const seen = new Set()
         for (const item of record.entries) {
           if (!validId(item.id) || seen.has(item.id) || !Number.isSafeInteger(item.number) || item.number < 1
-            || item.number > record.sequence || (item.identity && !/^[a-f0-9]{64}$/.test(item.identity))) invalid()
+            || item.number > record.sequence || (item.identity && !/^[a-f0-9]{64}$/.test(item.identity))
+            || (item.requiresCheck !== undefined && item.requiresCheck !== true)) invalid()
           seen.add(item.id)
         }
         if (record.selected !== '' && !seen.has(record.selected)) invalid()
@@ -48,6 +49,22 @@ export function websiteAccounts(directory, profile) {
     const { entries, selected } = read(site)
     return entries.find(entry => entry.id === selected)
   }
+  // Manual sign-in may replace the cookies even when the user later cancels.
+  // Keep the original identity binding, but never reuse an unchecked partition.
+  const suspend = (site, id) => {
+    const record = read(site)
+    const entry = record.entries.find(row => row.id === id)
+    if (!entry || entry.requiresCheck) return
+    const blocked = { ...entry, requiresCheck: true }
+    save(site, { ...record, entries: record.entries.map(row => row === entry ? blocked : row) })
+    // Only the task that initiated an unchanged handoff can restore its own
+    // binding. A replacement, recheck or disconnect invalidates this callback.
+    return () => {
+      const latest = read(site)
+      if (latest.selected !== id || !latest.entries.includes(blocked)) invalid()
+      save(site, { ...latest, entries: latest.entries.map(row => row === blocked ? entry : row) })
+    }
+  }
   const select = (site, id, disconnect) => {
     const record = read(site)
     if (!validId(id) || !record.entries.some(row => row.id === id)) invalid()
@@ -59,9 +76,10 @@ export function websiteAccounts(directory, profile) {
     // A disconnected site must not silently choose another stored account.
     active(site) {
       const record = read(site)
-      if (record.sequence && !record.selected) invalid()
+      if ((record.sequence && !record.selected) || current(site)?.requiresCheck) invalid()
       return record.selected || undefined
     },
+    suspend,
     pending(site) {
       if (read(site).entries.length >= 32) fail('HOST_ACCOUNT_LIMIT', '该网站的账号数量已达上限。')
       return randomUUID()
@@ -71,9 +89,15 @@ export function websiteAccounts(directory, profile) {
       const record = read(site)
       const entry = record.entries.find(row => row.id === id)
       const proof = identity ? digest([profile, site, id, identity]) : undefined
-      if (entry?.identity && entry.identity !== proof) return false
+      if (entry?.identity && entry.identity !== proof) {
+        suspend(site, id)
+        return false
+      }
       if (entry) {
-        if (!entry.identity && proof) save(site, { ...record, entries: record.entries.map(row => row.id === id ? { ...row, identity: proof } : row) })
+        if (entry.requiresCheck || (!entry.identity && proof)) {
+          const verified = { id, number: entry.number, identity: proof }
+          save(site, { ...record, entries: record.entries.map(row => row === entry ? verified : row) })
+        }
         return true
       }
       if (record.entries.length >= 32) invalid()
@@ -91,7 +115,7 @@ export function websiteAccounts(directory, profile) {
         accountLabel: selected && name(selected.number),
         accounts: read(site).entries.map(entry => ({
           browserProfile: entry.id, accountLabel: name(entry.number), selected: entry.id === selected?.id,
-          state: state(entry.id),
+          state: entry.requiresCheck ? 'unknown' : state(entry.id),
         })),
       }
     },
