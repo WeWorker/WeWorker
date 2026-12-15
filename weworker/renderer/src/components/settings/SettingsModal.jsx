@@ -560,12 +560,14 @@ function CredentialsTab() {
   return (
     <div className="settings-group">
       <SettingRow title="AdapterHub" description={<><span role="status">{status ?? '正在读取凭证状态…'}</span>{logoutError && <span role="alert"> · {logoutError}</span>}</>}>
-        <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
-          disabled={status === null || loggingOut} onClick={refresh}>刷新</button>
-        {status === '已存在凭证' && (!passport || typeof window.electronAPI?.logoutAdapterHubSession === 'function') && (
+        <div className="settings-btn-group">
           <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
-            disabled={loggingOut} onClick={logout}>退出发布账号</button>
-        )}
+            disabled={status === null || loggingOut} onClick={refresh}>刷新</button>
+          {status === '已存在凭证' && (!passport || typeof window.electronAPI?.logoutAdapterHubSession === 'function') && (
+            <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+              disabled={loggingOut} onClick={logout}>退出发布账号</button>
+          )}
+        </div>
       </SettingRow>
     </div>
   )

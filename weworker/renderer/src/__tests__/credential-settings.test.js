@@ -82,7 +82,9 @@ test('logout next to refresh is opt-in, preserves a canceled login and refreshes
   }
   const { useDialogStore } = await server.ssrLoadModule('/src/store/dialog.js')
   await click(button('登录凭证'))
-  assert.equal(button('刷新').nextElementSibling, button('退出发布账号'))
+  const actions = document.querySelector('.settings-row-control .settings-btn-group')
+  assert.ok(actions)
+  assert.deepEqual([...actions.children], [button('刷新'), button('退出发布账号')])
   await click(button('退出发布账号'))
   assert.equal(calls, 0)
   await act(async () => useDialogStore.getState().resolve(false))
