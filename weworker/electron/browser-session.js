@@ -26,6 +26,7 @@ export function bindSession(session, accountId) {
           if (!owner) cancel = true
           else owner(parsed.href, details.resourceType === 'mainFrame')
         } else if (!['https:', 'http:', 'wss:', 'ws:', 'data:', 'blob:'].includes(parsed.protocol)) cancel = true
+        else if (owner?.resource && !['data:', 'blob:'].includes(parsed.protocol)) owner.resource(parsed.href, details.method)
       } catch { cancel = true }
       callback({ cancel })
     })
@@ -33,13 +34,15 @@ export function bindSession(session, accountId) {
   return profile
 }
 
-export function guardWebsite(contents, validate, onViolation) {
-  owners.set(contents, (url, top) => {
+export function guardWebsite(contents, validate, onViolation, resource) {
+  const owner = (url, top) => {
     try { validate(url) } catch (error) {
       if (top) onViolation(error)
       throw error
     }
-  })
+  }
+  owner.resource = resource
+  owners.set(contents, owner)
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-attach-webview', event => event.preventDefault())
   const guard = (event, url, _inPlace, mainFrame) => {
@@ -53,13 +56,15 @@ export function guardWebsite(contents, validate, onViolation) {
   contents.on('did-navigate', (_event, url) => { try { validate(url) } catch (error) { onViolation(error) } })
 }
 
+const trustedBackgroundRead = grant => grant.allowQueryPost === true && grant.write === false
+  && typeof grant.toolId === 'string' && !!grant.toolId && /^[a-f0-9]{64}$/.test(grant.digest || '')
+
 // Some built-in background readers echo cookies they just obtained from this
 // session. Verify the exact URL and each pair, then discard the supplied header.
 // Chromium alone decides which cookies are sent, including path and SameSite.
 async function checkSessionCookieEcho(profile, url, value, grant, signal) {
   const deny = () => fail('HOST_HEADER_DENIED', 'Header is managed by the host.')
-  if (grant.allowQueryPost !== true || grant.write !== false || !grant.toolId
-    || !/^[a-f0-9]{64}$/.test(grant.digest || '') || value.length > 32768) deny()
+  if (!trustedBackgroundRead(grant) || value.length > 32768) deny()
   const pairs = value.split(';')
   if (pairs.length > 128) deny()
   const expected = new Map()
@@ -152,14 +157,37 @@ export async function sessionFetch(profile, input, scope, grant, signal, bytes =
   }
 }
 
+// Legacy readers may request a site and its declared parent separately.
+// Query only the site's URL, never Chromium's broader domain-only filter.
+function legacyCookieUrl(input, scope, grant) {
+  const deny = () => fail('HOST_SCOPE_DENIED', 'Cookie domain is outside the task scope.')
+  const { domain } = input
+  const site = grant.cookieSite
+  if (!trustedBackgroundRead(grant) || Object.hasOwn(input, 'url') || typeof site !== 'string'
+    || typeof domain !== 'string' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain)
+    || !Array.isArray(grant.cookieDomains) || !grant.cookieDomains.includes(domain)
+    || !grant.origins?.includes(domain) || !grant.pageHosts?.includes(site)
+    || (domain !== site && !site.endsWith('.' + domain))) deny()
+  const home = scope(grant.homepageUrl || 'https://' + site + '/', grant.pageHosts)
+  if (home.hostname !== site) deny()
+  return scope(home.origin + '/', grant.origins)
+}
+
 export async function readCookies(profile, input, scope, grant) {
-  const url = scope(input.url, grant.origins)
+  const byDomain = Object.hasOwn(input, 'domain')
+  const url = byDomain ? legacyCookieUrl(input, scope, grant) : scope(input.url, grant.origins)
   if (Object.hasOwn(input, 'names') && (!Array.isArray(input.names) || !input.names.length
     || input.names.length > 32 || input.names.some(name => typeof name !== 'string' || !name))) {
     fail('HOST_INVALID_REQUEST', 'Invalid cookie names.')
   }
   const rows = await profile.cookies.get({ url: url.href })
-  return { cookies: rows.filter(row => !input.names || input.names.includes(row.name)).map(({ name, value, domain, path }) => ({ name, value, domain, path })) }
+  return { cookies: rows.filter(row => {
+    if (byDomain) {
+      if (typeof row.domain !== 'string' || row.domain.replace(/^\./, '') !== input.domain) return false
+      if (input.domain !== url.hostname && (row.hostOnly !== false || !row.domain.startsWith('.'))) return false
+    }
+    return !input.names || input.names.includes(row.name)
+  }).map(({ name, value, domain, path }) => ({ name, value, domain, path })) }
 }
 
 export function cookieStatus(check, rows) {

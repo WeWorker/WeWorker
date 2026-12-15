@@ -20,6 +20,9 @@ export function createHostHelpers(match, args, send, controller = new AbortContr
     controller.signal.throwIfAborted();
     if (action === 'host_cli_call') {
       try {
+        // Resolve the trusted catalog after the synchronous Adapter VM frame returns.
+        await Promise.resolve();
+        controller.signal.throwIfAborted();
         return await invokeHostCli({ parentId, ws, payload, pendingRequests, resolveAdapterCall, execute: executeHostCli,
           credentials: async request => {
             let url;

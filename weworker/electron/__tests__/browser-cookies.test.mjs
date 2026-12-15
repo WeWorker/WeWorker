@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { sessionFetch } from '../browser-session.js'
+import { readCookies, sessionFetch } from '../browser-session.js'
 
 const url = 'https://example.org/api/records'
 const grant = { allowQueryPost: true, write: false, toolId: 'example.org.list', digest: 'a'.repeat(64), origins: ['example.org'] }
@@ -73,4 +73,46 @@ test('cancellation during session lookup prevents dispatch', async () => {
   const f = fixture(() => { controller.abort(); return [{ name: 'sid', value: 'sample==' }] })
   await assert.rejects(f.invoke({ cookie: 'sid=sample==' }, grant, {}, controller.signal), { name: 'AbortError' })
   assert.deepEqual(f.requests, [])
+})
+
+const bound = {
+  ...grant, cookieSite: 'portal.example.org', cookieDomains: ['portal.example.org', 'example.org'],
+  pageHosts: ['portal.example.org'], origins: ['portal.example.org', 'example.org'],
+}
+test('legacy domain lookup narrows current URL cookies, including only visible domain cookies from the declared parent', async () => {
+  const lookups = []
+  const profile = { cookies: { async get(query) {
+    lookups.push(query)
+    return [
+      { domain: 'portal.example.org', name: 'site', value: 'sample', hostOnly: true },
+      { domain: '.example.org', name: 'family', value: 'sample', hostOnly: false },
+      { domain: '.example.org', name: 'wrong', value: 'sample', hostOnly: true },
+      { domain: 'other.example.org', name: 'sibling', value: 'sample', hostOnly: true },
+    ]
+  } } }
+  for (const [domain, expected] of [['portal.example.org', 'site'], ['example.org', 'family']]) {
+    const result = await readCookies(profile, { domain }, scope, bound)
+    assert.deepEqual(result.cookies.map(row => row.name), [expected])
+  }
+  const filtered = await readCookies(profile, { domain: 'example.org', names: ['site'] }, scope, bound)
+  assert.deepEqual(filtered.cookies, [])
+  assert.deepEqual(lookups, Array.from({ length: 3 }, () => ({ url: 'https://portal.example.org/' })))
+})
+
+test('domain lookup refuses undeclared parents, sibling hosts, mixed inputs and untrusted tasks', async () => {
+  let calls = 0
+  const profile = { cookies: { async get() { calls++; return [] } } }
+  const denied = { code: 'HOST_SCOPE_DENIED' }
+  for (const domain of ['other.example.org', 'org', '.example.org', 'example.org:80', 'https://example.org', 1]) {
+    await assert.rejects(readCookies(profile, { domain }, scope, bound), denied)
+  }
+  for (const patch of [
+    { cookieDomains: [] }, { cookieSite: 'other.example.org' }, { origins: ['portal.example.org'] },
+    { write: true, writeAuthorized: true }, { allowQueryPost: false }, { digest: 'invalid' },
+    { homepageUrl: 'https://unrelated.example.org/' }, { pageHosts: ['*.example.org'] },
+  ]) {
+    await assert.rejects(readCookies(profile, { domain: 'example.org' }, scope, { ...bound, ...patch }), denied)
+  }
+  await assert.rejects(readCookies(profile, { url, domain: 'example.org' }, scope, bound), denied)
+  assert.equal(calls, 0)
 })
