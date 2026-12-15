@@ -192,7 +192,12 @@ export async function runProviderChild({ bootstrap, input, signal, timeoutMs = 3
   }
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
   if (signal?.aborted) throw error('HOST_CLI_CANCELLED');
-  if (write) markWriteDispatched();
+  if (write) {
+    markWriteDispatched();
+    // A synchronous host callback can also revoke the request. There is
+    // still time to stop before the child sees any input.
+    if (signal?.aborted) throw error('HOST_CLI_CANCELLED');
+  }
   let child;
   try {
     child = spawn(process.execPath, ['-e', bootstrap.toString('utf8')], {

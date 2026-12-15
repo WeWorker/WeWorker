@@ -103,3 +103,13 @@ test('child timeout, early cancellation, mid-flight abort and unknown write each
   await assert.rejects(result, { code: 'HOST_CLI_OUTCOME_UNKNOWN' });
   assert.equal(sent, 1);
 });
+
+test('cancellation during the final dispatch check prevents spawning a provider', async () => {
+  const controller = new AbortController();
+  let checks = 0;
+  await assert.rejects(runProviderChild({
+    bootstrap: Buffer.from("process.stdin.resume()"), input: {}, signal: controller.signal, write: true,
+    markWriteDispatched() { checks++; controller.abort(); },
+  }), { code: 'HOST_CLI_CANCELLED' });
+  assert.equal(checks, 1);
+});
