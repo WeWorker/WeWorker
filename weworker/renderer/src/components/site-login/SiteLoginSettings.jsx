@@ -1,10 +1,40 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import AppSwitch from '../common/AppSwitch.jsx'
 import { showConfirm } from '../../store/dialog.js'
 import { describeAutologin, describeLoginState } from '../../utils/site-login.js'
 import AutoLoginDialog from './AutoLoginDialog.jsx'
+import './site-accounts.css'
 
 const STATE_COLORS = { ok: 'var(--success, #22c55e)', warn: 'var(--warning, #f59e0b)', pending: 'var(--text-muted)', muted: 'var(--text-muted)' }
+
+function SiteAccounts({ entry, busy, change }) {
+  const accounts = entry.accounts.filter(account => account.browserProfile && account.accountLabel)
+  const disabled = busy || !!entry.flow
+  return (
+    <details className="website-accounts" open={!entry.browserProfile || undefined}>
+      <summary>{entry.name} 的账号管理</summary>
+      <p className="settings-row-desc">后续任务使用当前账号。有任务进行时，请先等待任务结束或停止任务。</p>
+      {accounts.map(account => (
+        <div key={account.browserProfile} className="settings-row-footer">
+          <span>
+            {account.accountLabel} · {describeLoginState(account).text}
+            {account.selected && ' · 当前账号'}
+          </span>
+          <div>
+            {!account.selected && (
+              <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+                aria-label={'切换到 ' + account.accountLabel} disabled={disabled} onClick={() => change('select_account', account)}>切换</button>
+            )}
+            <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost"
+              aria-label={'断开 ' + account.accountLabel} disabled={disabled} onClick={() => change('disconnect', account)}>断开连接</button>
+          </div>
+        </div>
+      ))}
+      <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+        disabled={disabled} onClick={() => change('add_account')}>添加账号</button>
+    </details>
+  )
+}
 
 /** Settings → 网站登录: state per website, manual login, and auto-login preferences. */
 export default function SiteLoginSettings() {
@@ -12,17 +42,24 @@ export default function SiteLoginSettings() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const [dialog, setDialog] = useState(null)
+  const request = useRef(0)
+  const latest = useRef(null)
   const api = typeof window === 'undefined' ? null : window.electronAPI
 
   const refresh = useCallback(async (refreshChecks = false) => {
     if (!api?.siteAuthControl) return
+    const number = ++request.current
     try {
       const nextStatus = await api.siteAuthControl('status', { refresh: refreshChecks })
+      if (number !== request.current) return
+      latest.current = nextStatus
       setStatus(nextStatus)
       setError('')
       return nextStatus
     } catch (err) {
-      setError(err?.message?.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || '无法读取登录状态')
+      if (number !== request.current) return
+      latest.current = null
+      setError('无法读取登录状态，请刷新。')
       return null
     }
   }, [api])
@@ -38,6 +75,8 @@ export default function SiteLoginSettings() {
     const unsubscribe = api?.onSiteAuthEvent?.(() => { void refresh(false) })
     return () => {
       disposed = true
+      request.current++
+      latest.current = null
       unsubscribe?.()
     }
   }, [api, refresh])
@@ -45,8 +84,14 @@ export default function SiteLoginSettings() {
   if (!api?.siteAuthControl) return null
   const act = async (key, work) => {
     setBusy(key)
-    try { await work(); await refresh(false) } catch (err) {
-      setError(err?.message?.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || '操作失败')
+    try {
+      const result = await work()
+      await refresh(false)
+      if (result === false || result?.ok === false || result?.logged_in === false) setError('请检查网站登录状态，并核对当前账号。')
+    } catch (err) {
+      setError(status?.mode === 'embedded'
+        ? '操作未完成，请检查当前网站任务和账号。'
+        : err?.message?.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || '操作失败')
     } finally { setBusy('') }
   }
   const toggleAutologin = (entry, enabled) => {
@@ -60,15 +105,50 @@ export default function SiteLoginSettings() {
   }
 
   const sites = status?.sites || []
+  const embedded = status?.mode === 'embedded'
+  const changeAccount = async (entry, action, account) => {
+    if (busy || entry.flow || !embedded || entry.canManageAccounts !== true) return
+    const disconnect = action === 'disconnect'
+    const reason = disconnect
+      ? '断开「' + account.accountLabel + '」的本机连接后，网站数据仍保留。' + (account.selected ? '请重新选择或添加账号后再使用。' : '')
+      : action === 'add_account'
+        ? '请在新打开的网站中登录。验证成功后，后续任务将使用新账号。'
+        : '后续任务将使用「' + account.accountLabel + '」。请先核对目标账号。'
+    if (!await showConfirm(reason, entry.name + ' · ' + (disconnect ? '断开连接' : account ? '切换账号' : '添加账号'), { danger: disconnect })) return
+    const current = latest.current?.sites?.find(item => item.site === entry.site)
+    if (!current?.canManageAccounts || current.flow || latest.current.mode !== 'embedded'
+      || current.browserProfile !== entry.browserProfile
+      || (account && !current.accounts?.some(item => item.browserProfile === account.browserProfile && item.accountLabel === account.accountLabel))) {
+      setError('账号或登录任务已变化，请刷新状态后重新选择。')
+      return
+    }
+    setBusy(entry.site)
+    try {
+      const result = await api.siteAuthControl(action, { site: entry.site, ...(account ? { browserProfile: account.browserProfile } : {}) })
+      const next = await refresh(false)
+      const row = next?.sites?.find(item => item.site === entry.site)
+      const expected = { add_account: 'waiting_user', disconnect: 'disconnected', select_account: 'selected' }[action]
+      if (result?.status !== expected || result?.site !== entry.site ||
+        (row && action === 'select_account' && row.browserProfile !== account.browserProfile) ||
+        (row && disconnect && row.accounts?.some(item => item.browserProfile === account.browserProfile))) {
+        setError('未能核实账号变更，请刷新状态后检查。')
+      }
+    } catch {
+      await refresh(false)
+      setError('账号操作未完成。请确认该网站没有正在进行的任务，再刷新状态。')
+    } finally { setBusy('') }
+  }
   return (
-    <div className="settings-group">
+    <div className="settings-group website-connections">
       <div className="settings-row">
         <div className="settings-row-main">
           <div className="settings-row-text">
             <div className="settings-row-title">网站登录</div>
             <div className="settings-row-desc">
-              网站操作遇到未登录时，WeWorker 会自动打开登录页并在你完成后继续任务，支持扫码、短信验证码和账号密码。
-              {status && !status.autologinSupported && ' 当前系统暂不支持保存密码，自动登录不可用。'}
+              {embedded
+                ? '请在内置网页完成登录。账号由网站核对，验证之前不会继续查询。'
+                : '网站操作遇到未登录时，WeWorker 会自动打开登录页并在你完成后继续任务。'}
+              {!embedded && status && !status.autologinSupported && ' 当前系统暂不支持保存密码，自动登录不可用。'}
             </div>
           </div>
           <div className="settings-row-control">
@@ -77,10 +157,16 @@ export default function SiteLoginSettings() {
         </div>
         {error && <div role="alert" style={{ marginTop: 8, fontSize: 12, color: 'var(--error, #ef4444)' }}>{error}</div>}
       </div>
+      {status && !sites.length && <p>当前没有配置可连接的网站。</p>}
       {sites.map((entry) => {
         const state = describeLoginState(entry)
+        const manage = embedded && entry.canManageAccounts === true && Array.isArray(entry.accounts)
         const auto = entry.autologin || {}
-        const autologinAllowed = auto.allowed !== false && auto.mode !== 'off'
+        const autologinAllowed = !embedded && auto.allowed !== false && auto.mode !== 'off'
+        const control = action => act(entry.site, () => api.siteAuthControl(action, {
+          site: entry.site,
+          ...(manage && !entry.flow && entry.browserProfile ? { browserProfile: entry.browserProfile } : {}),
+        }))
         return (
           <div key={entry.site} className="settings-row">
             <div className="settings-row-main">
@@ -89,16 +175,27 @@ export default function SiteLoginSettings() {
                   {entry.name}
                   <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 500, color: STATE_COLORS[state.tone] }}>{state.text}</span>
                 </div>
-                <div className="settings-row-desc">{entry.site} · {describeAutologin(entry)}</div>
+                <div className="settings-row-desc">{entry.site} · {embedded ? (manage && !entry.browserProfile ? '未选择账号' : entry.accountLabel || '账号待核实') : describeAutologin(entry)}</div>
               </div>
               <div className="settings-row-control" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" disabled={busy === entry.site || !!entry.flow}
-                  onClick={() => act(entry.site, () => api.siteAuthControl('login', { site: entry.site }))}>登录</button>
+                {embedded && entry.flow ? <>
+                  <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+                    disabled={!!busy} onClick={() => control('show_login')}>查看网页</button>
+                  <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+                    disabled={!!busy} onClick={() => control('check')}>我已登录</button>
+                  <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost"
+                    disabled={!!busy} onClick={() => control('cancel')}>取消登录</button>
+                </> : (!manage || entry.browserProfile) && <>
+                  {embedded && <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost" disabled={!!busy}
+                    onClick={() => control('check')}>重新验证</button>}
+                  <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" disabled={!!busy || !!entry.flow}
+                    onClick={() => control('login')}>登录</button>
+                </>}
                 {auto.supported && autologinAllowed && auto.configured && (
                   <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost" disabled={busy === entry.site}
                     onClick={() => setDialog({ site: entry.site, name: entry.name, autologinMode: auto.mode })}>更新密码</button>
                 )}
-                {auto.supported && auto.configured && (
+                {!embedded && auto.supported && auto.configured && (
                   <button data-app-button="action" data-variant="danger" type="button" className="settings-btn settings-btn-ghost" disabled={busy === entry.site} onClick={() => forget(entry)}>删除密码</button>
                 )}
                 {auto.supported && autologinAllowed && (
@@ -107,6 +204,7 @@ export default function SiteLoginSettings() {
                 )}
               </div>
             </div>
+            {manage && <SiteAccounts entry={entry} busy={!!busy} change={(action, account) => changeAccount(entry, action, account)} />}
           </div>
         )
       })}

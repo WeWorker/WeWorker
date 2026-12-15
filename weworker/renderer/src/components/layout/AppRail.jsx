@@ -19,6 +19,7 @@ export default function AppRail({ activeSection, settingsOpen = false, extension
   const websiteOpen = useWebsiteExplorationStore((s) => s.open)
   const dedicatedAgentsOpen = useDedicatedAgentsStore((s) => s.open)
   const extension = useStatusStore((s) => s.extension)
+  const browserMode = useStatusStore((s) => s.browserMode)
   const activeKey = settingsOpen ? 'settings' : skillsOpen ? 'skills' : explorationOpen ? 'exploration' : websiteOpen ? 'website' : dedicatedAgentsOpen ? 'dedicated-agents' : activeSection
 
   useEffect(() => {
@@ -44,7 +45,7 @@ export default function AppRail({ activeSection, settingsOpen = false, extension
     bridgeStatus === 'port_in_use' ? { port: 3711, label: '浏览器扩展桥接端口' } : null,
     backendStatus === 'port_in_use' ? { port: 8765, label: 'WeWorker 后端端口' } : null,
   ].filter(Boolean)
-  const extensionIssue = extension !== 'connected'
+  const extensionIssue = (browserMode === 'dedicated' || browserMode === 'system') && extension !== 'connected'
   const issueCount = (extensionIssue ? 1 : 0) + (portConflicts.length ? 1 : 0)
   const issuesVisible = issueCount > 0 && issuesOpen && !extensionOpen
   const browserPanelOpen = extensionOpen || issuesVisible

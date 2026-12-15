@@ -49,6 +49,7 @@ import {
   useToolPackagePageStore,
 } from '../../store/tool-package-page.js'
 import AdapterManagement from './AdapterManagement.jsx'
+import ToolCenter from './ToolCenter.jsx'
 import AdapterHub from './AdapterHub.jsx'
 import { installedAdapterVersion } from '../../api/adapter-updates-api.js'
 import { useSitesStore } from '../../store/sites.js'
@@ -1774,10 +1775,20 @@ export default function ToolPackageEditor({
                   >
                     AdapterHub
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={adapterView === 'tools'}
+                    onClick={() => setAdapterView('tools')}
+                  >
+                    工具中心
+                  </button>
                 </div>
                 <div className="adapter-workspace__actions" ref={setAdapterActionSlot} />
               </div>
-              {adapterView === 'manage' ? <AdapterManagement /> : <AdapterHub actionSlot={adapterActionSlot} />}
+              {adapterView === 'manage' && <AdapterManagement />}
+              {adapterView === 'hub' && <AdapterHub actionSlot={adapterActionSlot} />}
+              {adapterView === 'tools' && <ToolCenter />}
             </div>
           ) : (
             <section

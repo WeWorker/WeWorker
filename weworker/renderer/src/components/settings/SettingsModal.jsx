@@ -55,6 +55,7 @@ import { showConfirm } from '../../store/dialog.js'
 import { showNotification, useNotificationsStore } from '../../store/notifications.js'
 import { BROWSER_MODE_OPTIONS, describeBrowserMode } from '../../utils/dedicated-browser.js'
 import SiteLoginSettings from '../site-login/SiteLoginSettings.jsx'
+import { useStatusStore } from '../../store/status.js'
 import { deploymentConfig } from '../../config/deployment.js'
 
 const OFFICIAL_URL = deploymentConfig.officialUrl
@@ -467,7 +468,10 @@ function BrowserSettingsGroup() {
     setSaving(true)
     try {
       const saved = await window.electronAPI?.setAppSettings?.({ browserMode })
-      if (saved) setSettings(saved)
+      if (saved) {
+        setSettings(saved)
+        useStatusStore.setState({ browserMode: saved.browserMode })
+      }
     } catch (err) {
       setError(err?.message || '保存失败')
     } finally {
@@ -496,10 +500,11 @@ function BrowserSettingsGroup() {
 }
 
 function BrowserTab() {
+  const mode = useStatusStore(state => state.browserMode)
   return (
     <div className="settings-stack">
       <BrowserSettingsGroup />
-      <SiteLoginSettings />
+      <React.Fragment key={mode}><SiteLoginSettings /></React.Fragment>
     </div>
   )
 }

@@ -77,9 +77,12 @@ export default function ExtensionGuide({ onClose }) {
   const extensionInstance = useStatusStore((state) => state.extensionInstance)
   const connected = extension === 'connected'
   const [browserStatus, setBrowserStatus] = useDedicatedBrowserStatus()
-  const dedicatedMode = browserStatus?.mode === 'dedicated'
+  const savedMode = useStatusStore(state => state.browserMode)
+  const mode = browserStatus?.mode || savedMode
+  const dedicatedMode = mode === 'dedicated'
+  const embedded = mode === 'embedded'
   // In WeWorker 浏览器 the extension is installed automatically; manual steps only help when it cannot start.
-  const showInstallSteps = !connected && (!dedicatedMode || browserStatus?.status === 'unavailable')
+  const showInstallSteps = !connected && (mode === 'system' || (dedicatedMode && browserStatus?.status === 'unavailable'))
 
   const requestClose = () => {
     if (closing) return
@@ -132,7 +135,15 @@ export default function ExtensionGuide({ onClose }) {
         <div className="extension-guide-body">
           {dedicatedMode && <DedicatedBrowserCard status={browserStatus} onStatus={setBrowserStatus} />}
 
-          <section className="extension-guide-card">
+          {embedded ? (
+            <section className="extension-guide-card">
+              <h3>内置浏览器</h3>
+              <p className="extension-guide-description">
+                使用网站时才会打开所需网页，无需安装扩展。登录、查看和接管操作在对应对话中完成。
+                如果网站不允许内置登录，可在「设置 → 浏览器」选择其他模式并重新发起任务。
+              </p>
+            </section>
+          ) : !mode ? <p>正在检查浏览器设置…</p> : <section className="extension-guide-card">
             <div className="extension-guide-card-heading">
               <h3>浏览器扩展</h3>
               <span className={`extension-guide-status extension-guide-status--${connected ? 'ok' : 'warn'}`}>
@@ -153,7 +164,7 @@ export default function ExtensionGuide({ onClose }) {
             >
               打开 Chrome
             </button></div>}
-          </section>
+          </section>}
 
           {showInstallSteps && <div className="extension-guide-install">
             <p className="extension-guide-description">

@@ -4,8 +4,9 @@ import fs from 'node:fs'
 import { BROWSER_MODE_OPTIONS, describeBrowserMode, describeDedicatedBrowserStatus, hideBrowserForNewTurn } from '../utils/dedicated-browser.js'
 
 describe('WeWorker browser display', () => {
-  it('offers both browser modes with WeWorker browser first', () => {
-    assert.deepEqual(BROWSER_MODE_OPTIONS.map((option) => option.value), ['dedicated', 'system'])
+  it('offers embedded browsing first while preserving both compatibility modes', () => {
+    assert.deepEqual(BROWSER_MODE_OPTIONS.map((option) => option.value), ['embedded', 'dedicated', 'system'])
+    assert.match(describeBrowserMode('embedded'), /无需安装扩展/)
     assert.match(describeBrowserMode('dedicated'), /不会打扰你/)
     assert.match(describeBrowserMode('system'), /手动安装扩展/)
   })

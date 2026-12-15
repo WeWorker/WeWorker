@@ -4,6 +4,12 @@ import { buildStatusAlerts } from '../utils/status-alerts.js'
 
 const healthy = { extension: 'connected', appVersion: '1.0.0', extensionVersion: '1.0.0', bridgeStatus: 'running', backendStatus: 'running', channels: {} }
 
+test('embedded mode needs no extension but still reports actual backend errors', () => {
+  const alerts = buildStatusAlerts({ ...healthy, browserMode: 'embedded', extension: 'disconnected', backendStatus: 'port_in_use' })
+  assert.deepEqual(alerts.map(alert => alert.id), ['port-8765'])
+  assert.deepEqual(buildStatusAlerts({ ...healthy, browserMode: 'embedded', extensionVersion: '0.0.0' }), [])
+})
+
 test('clears resolved alerts and does not show stale extension version warnings while disconnected', () => {
   assert.deepEqual(buildStatusAlerts(healthy), [])
   const alerts = buildStatusAlerts({ ...healthy, extension: 'disconnected', extensionVersion: '0.2.6' })

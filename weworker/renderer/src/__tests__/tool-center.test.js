@@ -1,0 +1,347 @@
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import React, { act } from 'react'
+import { JSDOM } from 'jsdom'
+import { createServer } from 'vite'
+
+let dom, vite, createRoot, ToolCenter, BrowserTasks, dialog
+
+before(async () => {
+  dom = new JSDOM('<div id="test"></div>', { url: 'http://localhost', pretendToBeVisual: true })
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.ShadowRoot = dom.window.ShadowRoot
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  ;({ createRoot } = await import('react-dom/client'))
+  vite = await createServer({
+    configFile: false, root: fileURLToPath(new URL('../../', import.meta.url)),
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom',
+  })
+  ToolCenter = (await vite.ssrLoadModule('/src/components/welcome/ToolCenter.jsx')).default
+  BrowserTasks = (await vite.ssrLoadModule('/src/components/site-login/BrowserTasks.jsx')).default
+  dialog = (await vite.ssrLoadModule('/src/store/dialog.js')).useDialogStore
+})
+
+after(async () => {
+  await vite?.close()
+  dom?.window.close()
+  for (const name of ['window', 'document', 'ShadowRoot', 'IS_REACT_ACT_ENVIRONMENT']) delete globalThis[name]
+})
+
+const snapshot = {
+  revision: 'v1',
+  tools: [
+    { id: 'example.list', title: '查询示例', source: '示例', version: '1.2.0', previousVersion: '1.1.0', description: '搜索记录', canPreview: true, safety: 'read', enabled: true },
+    { id: 'example.submit', title: '提交示例', version: '1.0.0', canPreview: true, safety: 'write', enabled: true },
+  ],
+  accounts: [{ id: 'first', label: '账号一' }],
+  agents: [{ id: 'demo', name: '示例 Agent' }],
+  grants: [],
+}
+
+function button(text) {
+  return [...document.querySelectorAll('button')].find(element => element.textContent.trim() === text)
+}
+
+const click = element => act(async () => element.click())
+
+async function mount(t, Component, props = {}) {
+  const root = createRoot(document.getElementById('test'))
+  const render = next => act(async () => root.render(React.createElement(Component, next)))
+  t.after(async () => {
+    await act(async () => root.unmount())
+    delete window.electronAPI
+  })
+  await render(props)
+  return render
+}
+
+function installApi(t, handler) {
+  const requests = []
+  window.electronAPI = {
+    toolCenter: async body => {
+      requests.push(body)
+      const response = await handler(body)
+      const data = await response.json()
+      return response.ok ? { ok: true, data } : { ok: false, error: data.detail }
+    },
+  }
+  return requests
+}
+
+async function select(index, value) {
+  const field = document.querySelectorAll('select')[index]
+  await act(async () => {
+    field.value = value
+    field.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+}
+
+test('shows exact versions, searches locally, previews only eligible reads and requires an explicit grant scope', async t => {
+  const requests = installApi(t, request => {
+    if (request?.action === 'preview') return Response.json({ status: 'empty', count: 0 })
+    if (request?.action === 'grant') return Response.json({ ...snapshot, revision: 'v2', grants: [{ ...request, id: 'g1' }] })
+    return Response.json(snapshot)
+  })
+  await mount(t, ToolCenter)
+  const search = document.querySelector('input[type="search"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, '记录')
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(document.querySelectorAll('.tc-summary').length, 1)
+  await click(document.querySelector('.tc-summary'))
+  assert.match(document.body.textContent, /1\.1\.0 → 1\.2\.0/)
+  assert.equal(button('授予只读权限').disabled, true)
+  assert.equal(button('试用只读操作').disabled, true)
+  await select(0, 'first')
+  await click(button('试用只读操作'))
+  assert.match(document.body.textContent, /账号一 读取成功，暂无结果，0 条/)
+  await select(1, 'demo')
+  await click(button('授予只读权限'))
+  assert.equal(requests.length, 2)
+  await act(async () => dialog.getState().resolve(true))
+  assert.equal(requests[2].safety, 'read')
+  assert.equal(requests[2].agentId, 'demo')
+  assert.equal(requests[2].accountId, 'first')
+  assert.ok(Date.parse(requests[2].expiresAt) > Date.now())
+  await click(button('外部授权'))
+  assert.match(document.body.textContent, /示例 Agent · 账号一/)
+  await click(button('撤销'))
+  assert.deepEqual(requests[3], { action: 'revoke', grantId: 'g1', revision: 'v2' })
+  assert.equal(button('撤销'), undefined)
+})
+
+test('does not treat a confirmation or stale state as a successful mutation', async t => {
+  const requests = installApi(t, request => request
+    ? Response.json({ detail: '请刷新目录' }, { status: 409 })
+    : Response.json(snapshot))
+  await mount(t, ToolCenter)
+  await click(document.querySelectorAll('.tc-summary')[1])
+  assert.equal(button('试用只读操作'), undefined)
+  await select(0, 'first')
+  await select(1, 'demo')
+  await click(button('授予写入权限'))
+  assert.equal(dialog.getState().queue[0].danger, true)
+  await act(async () => dialog.getState().resolve(false))
+  assert.equal(requests.length, 1)
+  await click(button('禁用工具'))
+  await act(async () => dialog.getState().resolve(true))
+  assert.equal(requests.length, 2)
+  assert.equal(document.querySelector('[role="alert"]').textContent, '请刷新目录')
+  assert.equal(document.querySelector('.tc-detail'), null)
+})
+
+test('binds page actions to the active conversation and excludes other tasks and raw remote messages', async t => {
+  const calls = []
+  const task = { id: 't1', sessionId: 'one', siteName: '示例网站', phase: 'running', message: 'not for display' }
+  window.electronAPI = {
+    browserSelectSession: async id => calls.push(id),
+    browserTasks: async () => [task, { id: 't2', sessionId: 'two', siteName: '其他对话', phase: 'login' }],
+    browserTaskAction: async (id, action) => {
+      calls.push([id, action])
+      if (action === 'takeover') task.phase = 'manual'
+      if (action === 'resume') task.phase = 'unknown'
+    },
+  }
+  const render = await mount(t, BrowserTasks, { sessionId: 'one' })
+  assert.doesNotMatch(document.body.textContent, /其他对话|not for display/)
+  await click(button('接管'))
+  await click(button('继续'))
+  assert.match(document.body.textContent, /结果待核实/)
+  assert.equal(button('继续'), undefined)
+  await render({ sessionId: 'two' })
+  assert.doesNotMatch(document.body.textContent, /示例网站/)
+  await click(button('我已登录'))
+  await click(button('取消登录'))
+  assert.deepEqual(calls, ['one', ['t1', 'takeover'], ['t1', 'resume'], '', 'two', ['t2', 'verify'], ['t2', 'stop']])
+})
+
+test('ignores the old session response if it resolves after switching', async t => {
+  let release
+  let first = true
+  const pending = new Promise(resolve => { release = resolve })
+  window.electronAPI = {
+    browserSelectSession: async () => {},
+    browserTasks: async () => {
+      if (first) { first = false; return pending }
+      return [{ id: 'b', sessionId: 'b', siteName: '新会话', phase: 'running' }]
+    },
+    browserTaskAction: async () => {},
+  }
+  const render = await mount(t, BrowserTasks, { sessionId: 'a' })
+  await render({ sessionId: 'b' })
+  await act(async () => release([{ id: 'a', sessionId: 'a', siteName: '旧会话', phase: 'running' }]))
+  assert.match(document.body.textContent, /新会话/)
+  assert.doesNotMatch(document.body.textContent, /旧会话/)
+})
+
+test('keeps signed-in tools separate from account-free grants and uses the existing login interface', async t => {
+  installApi(t, () => Response.json({
+    ...snapshot, accounts: [{ id: 'local', label: '免登录' }],
+    tools: [{ ...snapshot.tools[0], accountRequired: true, canPreview: false }],
+  }))
+  const steps = []
+  let flow = false
+  window.electronAPI.siteAuthControl = async (action, input) => {
+    if (action === 'status') return {
+      mode: 'embedded', sites: [{ site: 'example.org', name: '示例站点', flow, accountLabel: '账号 ••••1111',
+        autologin: { supported: true, configured: true } }],
+    }
+    steps.push([action, input.site])
+    if (action === 'login') flow = true
+    if (action === 'cancel') flow = false
+    return { ok: true }
+  }
+  await mount(t, ToolCenter)
+  await click(document.querySelector('.tc-summary'))
+  assert.match(document.body.textContent, /需要宿主先登记可用账号/)
+  assert.equal(button('授予只读权限'), undefined)
+  assert.equal(document.querySelector('select'), null)
+  await click(button('网站连接'))
+  assert.match(document.body.textContent, /账号 ••••1111/)
+  assert.doesNotMatch(document.body.textContent, /密码|自动登录/)
+  await click(button('重新验证'))
+  await click(button('登录'))
+  await click(button('查看网页'))
+  await click(button('取消登录'))
+  assert.deepEqual(steps.map(([name]) => name), ['check', 'login', 'show_login', 'cancel'])
+  assert.ok(steps.every(([, site]) => site === 'example.org'))
+})
+
+test('keeps background tasks page-free and does not resume a changed document', async t => {
+  window.electronAPI = {
+    browserSelectSession: async () => {},
+    browserTasks: async () => [
+      { id: 'background', sessionId: 'chat', phase: 'running', hasPage: false },
+      { id: 'changed', sessionId: 'chat', phase: 'paused', hasPage: true },
+    ],
+    browserTaskAction: async () => {},
+  }
+  await mount(t, BrowserTasks, { sessionId: 'chat' })
+  const rows = document.querySelectorAll('.browser-task')
+  assert.equal(rows.length, 2)
+  assert.doesNotMatch(rows[0].textContent, /接管|查看网页|继续/)
+  assert.match(rows[1].textContent, /页面已变化/)
+  assert.equal(button('继续'), undefined)
+})
+
+test('new website accounts require verification, switching and disconnecting bind one displayed account', async t => {
+  installApi(t, () => Response.json(snapshot))
+  const site = 'example.org'
+  const profiles = [{ browserProfile: 'opaque-one', accountLabel: '账号 1', state: 'logged_in' }]
+  let current = profiles[0]
+  let flow = null
+  const calls = []
+  window.electronAPI.siteAuthControl = async (action, input) => {
+    if (action === 'status') return { mode: 'embedded', sites: [{
+      site, name: '示例站点', canManageAccounts: true, flow, ...current,
+      accounts: profiles.map(profile => ({ ...profile, selected: profile === current })),
+    }] }
+    calls.push([action, input])
+    if (action === 'add_account') {
+      flow = 'waiting_user'
+      return { site, status: flow }
+    }
+    if (action === 'check') {
+      current = { browserProfile: 'opaque-two', accountLabel: '账号 2', state: 'logged_in' }
+      profiles.push(current)
+      flow = null
+      return true
+    }
+    if (action === 'select_account') {
+      current = profiles.find(profile => profile.browserProfile === input.browserProfile)
+      return { site, status: 'selected' }
+    }
+    if (action === 'disconnect') {
+      profiles.splice(profiles.findIndex(profile => profile.browserProfile === input.browserProfile), 1)
+      current = null
+      return { site, status: 'disconnected' }
+    }
+    throw new Error('unexpected action')
+  }
+  const confirm = answer => act(async () => dialog.getState().resolve(answer))
+  await mount(t, ToolCenter)
+  await click(button('网站连接'))
+  await click(button('添加账号'))
+  assert.match(dialog.getState().queue[0].message, /验证成功/)
+  await confirm(false)
+  assert.equal(calls.length, 0)
+  await click(button('添加账号'))
+  await confirm(true)
+  assert.equal(button('添加账号').disabled, true)
+  assert.equal(button('断开连接').disabled, true)
+  assert.match(document.body.textContent, /账号 1 · 已登录 · 当前账号/)
+  await click(button('我已登录'))
+  assert.match(document.body.textContent, /账号 2 · 已登录 · 当前账号/)
+  await click(document.querySelector('[aria-label="切换到 账号 1"]'))
+  await confirm(true)
+  assert.match(document.body.textContent, /账号 1 · 已登录 · 当前账号/)
+  await click(document.querySelector('[aria-label="断开 账号 1"]'))
+  assert.equal(dialog.getState().queue[0].danger, true)
+  assert.match(dialog.getState().queue[0].message, /仍保留/)
+  await confirm(true)
+  assert.match(document.body.textContent, /未选择账号/)
+  assert.doesNotMatch(document.body.textContent, /当前账号$|账号 1|opaque-/)
+  assert.equal(button('重新验证'), undefined)
+  assert.ok(document.querySelector('[aria-label="切换到 账号 2"]'))
+  assert.deepEqual(calls, [
+    ['add_account', { site }], ['check', { site }],
+    ['select_account', { site, browserProfile: 'opaque-one' }],
+    ['disconnect', { site, browserProfile: 'opaque-one' }],
+  ])
+})
+
+test('stale account confirmation and a busy site do not switch or retry', async t => {
+  installApi(t, () => Response.json(snapshot))
+  let refreshed
+  let active = 'first'
+  const calls = []
+  window.electronAPI.onSiteAuthEvent = listen => { refreshed = listen }
+  window.electronAPI.siteAuthControl = async (action, input) => {
+    if (action === 'status') return { mode: 'embedded', sites: [{
+      site: 'example.org', name: '示例站点', canManageAccounts: true, browserProfile: active,
+      accounts: ['first', 'second'].map((id, index) => ({ browserProfile: id, selected: id === active, accountLabel: '账号 ' + (index + 1) })),
+    }] }
+    calls.push([action, input])
+    throw new Error('host-only-detail')
+  }
+  await mount(t, ToolCenter)
+  await click(button('网站连接'))
+  await click(button('切换'))
+  active = 'second'
+  await act(async () => refreshed())
+  await act(async () => dialog.getState().resolve(true))
+  assert.match(document.body.textContent, /账号或登录任务已变化/)
+  assert.equal(calls.length, 0)
+  await click(button('切换'))
+  await act(async () => dialog.getState().resolve(true))
+  assert.match(document.body.textContent, /正在进行的任务/)
+  assert.doesNotMatch(document.body.textContent, /host-only-detail/)
+  assert.equal(calls.length, 1)
+})
+
+test('allows stopping a pending takeover, discards its late error and does not dispatch twice', async t => {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  const calls = []
+  window.electronAPI = {
+    browserSelectSession: async () => {},
+    browserTasks: async () => calls.includes('stop') ? [] : [{ id: 'a', sessionId: 'a', phase: 'running' }],
+    browserTaskAction: async (id, action) => {
+      calls.push(action)
+      if (action === 'takeover') return pending
+      return { ok: true }
+    },
+  }
+  await mount(t, BrowserTasks, { sessionId: 'a' })
+  await click(button('接管'))
+  assert.equal(button('接管').disabled, true)
+  assert.equal(button('停止').disabled, false)
+  await click(button('停止'))
+  await act(async () => finish({ ok: false }))
+  assert.deepEqual(calls, ['takeover', 'stop'])
+  assert.equal(document.querySelector('.browser-tasks'), null)
+})

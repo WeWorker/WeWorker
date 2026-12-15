@@ -92,6 +92,8 @@ export default function App() {
   const settingsLoadError = useSettingsStore((s) => s.loadError)
   const onboardingCompleted = useSettingsStore((s) => s.onboardingCompleted)
   const poll = useStatusStore((s) => s.poll)
+  const embeddedBrowser = useStatusStore((s) => s.browserMode === 'embedded')
+  useEffect(() => { void useStatusStore.getState().refreshBrowserMode() }, [])
   const toggleUserFilesPanel = useUserFilesStore((s) => s.togglePanel)
   const setWorkspaceContext = useUserFilesStore((s) => s.setWorkspaceContext)
   const userFilesOpen = useUserFilesStore((s) => s.open)
@@ -532,7 +534,7 @@ export default function App() {
         </>}
       </div>
       {showExtensionGuide && <ExtensionGuide onClose={() => setShowExtensionGuide(false)} />}
-      <SiteLoginNotice />
+      {!embeddedBrowser && <SiteLoginNotice />}
       <GlobalFileDropLayer />
       <WebsiteExplorationGuard />
       <NativeTitleTooltipLayer />

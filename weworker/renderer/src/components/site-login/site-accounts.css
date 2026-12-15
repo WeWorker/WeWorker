@@ -1,0 +1,46 @@
+.website-connections {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
+.website-accounts {
+  margin-top: 10px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.website-accounts summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.website-accounts > button {
+  margin-top: 10px;
+}
+
+.website-accounts .settings-row-footer,
+.website-accounts .settings-row-footer > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.website-accounts :is(summary, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@container (width < 520px) {
+  .website-connections .settings-row-main {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .website-connections .settings-row-text {
+    flex-basis: 100%;
+  }
+
+  .website-connections .settings-row-control {
+    max-width: 100%;
+  }
+}

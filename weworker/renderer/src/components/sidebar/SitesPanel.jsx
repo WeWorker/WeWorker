@@ -13,7 +13,8 @@ export default function SitesPanel() {
   const [expanded, setExpanded] = useState(false)
   const [domains, setDomains] = useState([])
   const extension = useStatusStore((s) => s.extension)
-  const connected = extension === 'connected'
+  const embedded = useStatusStore(s => s.browserMode === 'embedded')
+  const connected = embedded || extension === 'connected'
 
   const loadTools = () => {
     backendFetch('/tools')
@@ -62,7 +63,7 @@ export default function SitesPanel() {
         <div style={{ padding: '4px 0' }}>
           {domains.length === 0 ? (
             <div style={{ padding: '4px 12px', fontSize: 11, color: 'var(--text-muted)' }}>
-              {connected ? '暂无工具（请打开支持的网站）' : '扩展未连接'}
+              {embedded ? '暂无工具' : connected ? '暂无工具（请打开支持的网站）' : '扩展未连接'}
             </div>
           ) : (
             domains.map((d) => <DomainItem key={d.domain} data={d} />)

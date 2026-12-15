@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import BrowserTasks from '../site-login/BrowserTasks.jsx'
 import { updateModelRequestNotice } from '../../utils/model-request-notice.js'
 import { DownloadOutlined, TagOutlined } from '@ant-design/icons'
 import { useWorkActivityStore } from '../../store/work-activity.js'
@@ -742,6 +743,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
     <>
     {toolbarContext}
     <div data-chat-work-id={workId} className={`chat-view${isHandoffChat ? '' : ' motion-view-enter'}`} style={{ display: 'flex', flexDirection: 'column', height: '100%', position: 'relative', minWidth: 0 }}>
+      <BrowserTasks sessionId={workId} />
       {/* Health check banner OR normal info bar */}
       {isHealthCheck ? (
         <div style={{

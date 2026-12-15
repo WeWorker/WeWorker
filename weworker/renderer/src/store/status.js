@@ -3,6 +3,13 @@ import { useWorksStore } from './works.js'
 import { backendFetch } from '../api/http.js'
 
 export const useStatusStore = create((set, get) => ({
+  browserMode: null,
+  refreshBrowserMode: async () => {
+    try {
+      const settings = await window.electronAPI?.getAppSettings?.()
+      if (settings?.browserMode) set({ browserMode: settings.browserMode })
+    } catch { /* Older desktop hosts have no mode setting. */ }
+  },
   bridge: 'unknown',
   extension: 'unknown',
   extensionVersion: null,

@@ -1,12 +1,12 @@
 const CHANNEL_NAMES = { qq: 'QQ', weixin: '微信', wecom: '企业微信', feishu: '飞书' }
 
-export function buildStatusAlerts({ extension, appVersion, extensionVersion, bridgeStatus, backendStatus, channels = {}, isWindows }) {
+export function buildStatusAlerts({ extension, appVersion, extensionVersion, bridgeStatus, backendStatus, channels = {}, isWindows, browserMode }) {
   const alerts = []
-  if (extension !== 'connected') alerts.push({
+  if (browserMode !== 'embedded' && extension !== 'connected') alerts.push({
     id: 'extension-disconnected', title: '浏览器扩展未连接',
     detail: '请打开 Chrome，确认 WeWorker 扩展已启用。', guide: true,
   })
-  if (extension === 'connected' && appVersion && extensionVersion && appVersion !== extensionVersion) alerts.push({
+  if (browserMode !== 'embedded' && extension === 'connected' && appVersion && extensionVersion && appVersion !== extensionVersion) alerts.push({
     id: 'extension-version', title: '扩展版本不一致',
     detail: `客户端版本：v${appVersion}\n扩展版本：v${extensionVersion}\n请在 chrome://extensions 中刷新 WeWorker 扩展；若版本仍不一致，请安装与客户端配套的扩展。`, guide: true,
   })

@@ -478,7 +478,7 @@ test('renders the complete workspace and refreshes Adapter Skills only on the Sk
   const topTabs = () => [...document.querySelectorAll('.header-tab-row [role="tab"]')]
   const viewTabs = () => [...document.querySelectorAll('.adapter-view-tabs [role="tab"]')]
   assert.deepEqual(topTabs().map(tab => tab.textContent.trim()), ['Adapter', 'Skills'])
-  assert.deepEqual(viewTabs().map(tab => tab.textContent.trim()), ['已安装 Adapter', 'AdapterHub'])
+  assert.deepEqual(viewTabs().map(tab => tab.textContent.trim()), ['已安装 Adapter', 'AdapterHub', '工具中心'])
   assert.equal(viewTabs()[0].getAttribute('aria-selected'), 'true')
   assert.equal(document.querySelector('.adapter-workspace__actions button'), null)
   await act(async () => viewTabs()[1].click())
@@ -488,6 +488,8 @@ test('renders the complete workspace and refreshes Adapter Skills only on the Sk
   assert.equal(document.querySelectorAll('button[aria-label="上传 Adapter"]').length, 1)
   assert.equal(document.querySelector('.adapter-hub__search').getAttribute('placeholder'), '搜索 Adapter')
   assert.match(document.querySelector('.tool-package-entry--hub').textContent, /example-hub-adapter.*2\.0\.0.*官方/)
+  await act(async () => viewTabs()[2].click())
+  assert.ok(document.querySelector('.tool-center'))
   await act(async () => viewTabs()[0].click())
   assert.match(document.querySelector('.tool-package-entry--adapter').textContent, /1\.0\.0/)
   const refreshCalls = () => calls.filter(({ path, params }) => path === '/skills' && params.get('refreshAdapters') === '1')

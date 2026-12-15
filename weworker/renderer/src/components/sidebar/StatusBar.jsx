@@ -8,7 +8,7 @@ import StatusAlerts from './StatusAlerts.jsx'
 import { buildStatusAlerts } from '../../utils/status-alerts.js'
 
 export default function StatusBar() {
-  const { extension, extensionVersion, channels } = useStatusStore()
+  const { extension, extensionVersion, channels, browserMode } = useStatusStore()
   const { model, hasApiKey } = useSettingsStore()
   const [showGuide, setShowGuide] = useState(false)
 
@@ -39,7 +39,7 @@ export default function StatusBar() {
   }, [])
   const externalBackendRunning = backendStatus === 'external_running'
   const isWindows = navigator.userAgent.includes('Windows')
-  const alerts = buildStatusAlerts({ extension, appVersion, extensionVersion, bridgeStatus, backendStatus, channels, isWindows })
+  const alerts = buildStatusAlerts({ extension, appVersion, extensionVersion, bridgeStatus, backendStatus, channels, isWindows, browserMode })
 
   const dot = (status) => {
     const color = status === 'connected' ? 'var(--success)'
@@ -74,7 +74,7 @@ export default function StatusBar() {
       </div>
       {/* Extension status */}
       <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 2 }}>
-        {dot(extension)}扩展{extension === 'connected' ? '已连接' : '未连接'}
+        {browserMode === 'embedded' ? '内置浏览器' : <>{dot(extension)}扩展{extension === 'connected' ? '已连接' : '未连接'}</>}
         <StatusAlerts alerts={alerts} onOpenGuide={() => setShowGuide(true)} />
       </span>
       {showGuide && <ExtensionGuide onClose={() => setShowGuide(false)} />}
