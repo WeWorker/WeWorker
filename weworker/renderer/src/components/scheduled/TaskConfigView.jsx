@@ -8,6 +8,7 @@ import { useWorksStore } from '../../store/works.js'
 import { useSettingsStore } from '../../store/settings.js'
 import { backendFetch } from '../../api/http.js'
 import { showAlert, showConfirm } from '../../store/dialog.js'
+import { showNotification } from '../../store/notifications.js'
 import { getExecutionPage } from '../../utils/scheduled-task-executions.js'
 import {
   ALL_WEEKDAYS,
@@ -86,11 +87,17 @@ export default function TaskConfigView({ taskId }) {
   const [titleError, setTitleError] = useState('')
   const titleCommitInProgress = useRef(false)
   const titleEditCancelled = useRef(false)
-  const [schedule, setSchedule] = useState({ frequency: 'daily', hour: 9, minute: 0, weekday: '1', weekdays: ALL_WEEKDAYS, weekdayPreset: 'every_day', minuteInterval: 30 })
-  const [promptTemplate, setPromptTemplate] = useState('')
-  const [notifyChannels, setNotifyChannels] = useState([])
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const draft = useScheduledTasksStore((s) => s.configDrafts[taskId])
+  const saveError = useScheduledTasksStore((s) => s.configSaveErrors[taskId])
+  const queueTaskConfig = useScheduledTasksStore((s) => s.queueTaskConfig)
+  const flushTaskConfig = useScheduledTasksStore((s) => s.flushTaskConfig)
+  const [editedSchedule, setEditedSchedule] = useState(null)
+  const [composingPrompt, setComposingPrompt] = useState(null)
+  const promptComposition = useRef(false)
+  const savedCron = draft?.cron_expression ?? task?.cron_expression
+  const schedule = useMemo(() => editedSchedule ?? parseCron(savedCron), [editedSchedule, savedCron])
+  const promptTemplate = composingPrompt ?? draft?.prompt_template ?? task?.prompt_template ?? ''
+  const notifyChannels = draft?.notify_channels ?? task?.notify_channels ?? []
 
   useEffect(() => {
     let stopped = false
@@ -103,14 +110,6 @@ export default function TaskConfigView({ taskId }) {
     return () => { stopped = true; clearTimeout(timer) }
   }, [taskId, loadExecutions])
 
-  // Sync form state when task changes
-  useEffect(() => {
-    if (!task) return
-    setSchedule(parseCron(task.cron_expression))
-    setPromptTemplate(task.prompt_template || '')
-    setNotifyChannels(task.notify_channels || [])
-  }, [task?.id])
-
   // A sidebar rename must update the title without resetting other unsaved fields.
   useEffect(() => {
     setTitle(task?.title || '')
@@ -122,7 +121,7 @@ export default function TaskConfigView({ taskId }) {
   const nextRunsHint = useMemo(() => nextRunsSummary(schedule), [schedule])
   const enabledChannels = useMemo(() => getEnabledChannels(channels), [channels])
   const hasUpcomingRuns = useMemo(() => Boolean(cronExpression && getNextRuns(schedule, 1).length), [cronExpression, schedule])
-  const canSave = Boolean(title.trim() && promptTemplate.trim() && hasUpcomingRuns)
+  const canRun = Boolean(promptTemplate.trim() && hasUpcomingRuns)
   const weeklyDays = schedule.weekdayPreset === null ? schedule.weekdays : [Number(schedule.weekday)]
   const weeklyValue = weeklyDays.join(',')
   const weeklyLabel = weeklyDays.map((day) => WEEKDAY_OPTIONS.find((option) => option.value === String(day))?.label).join('、')
@@ -131,37 +130,20 @@ export default function TaskConfigView({ taskId }) {
     return <div style={{ padding: 40, color: 'var(--text-muted)', textAlign: 'center' }}>任务不存在</div>
   }
 
-  const updateSchedule = (patch) => setSchedule((s) => ({ ...s, ...patch }))
-
-  const toggleWeekdayFilter = (day) => {
-    setSchedule((current) => toggleWeekday(current, day))
+  const changeSchedule = (next) => {
+    setEditedSchedule(next)
+    const cron = buildCron(next)
+    queueTaskConfig(taskId, { cron_expression: cron && getNextRuns(next, 1).length ? cron : undefined })
   }
-
-  const handleWeekdayPreset = (preset) => setSchedule((current) => selectWeekdayPreset(current, preset))
+  const updateSchedule = (patch) => changeSchedule({ ...schedule, ...patch })
+  const toggleWeekdayFilter = (day) => changeSchedule(toggleWeekday(schedule, day))
+  const handleWeekdayPreset = (preset) => changeSchedule(selectWeekdayPreset(schedule, preset))
 
   const handleChannelToggle = (channelId) => {
-    setNotifyChannels((prev) =>
-      prev.includes(channelId) ? prev.filter((c) => c !== channelId) : [...prev, channelId]
-    )
-  }
-
-  const handleSave = async () => {
-    if (!canSave) return
-    setSaving(true)
-    try {
-      await updateTask(taskId, {
-        title: title.trim(),
-        cron_expression: cronExpression,
-        prompt_template: promptTemplate,
-        notify_channels: notifyChannels,
-      })
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2000)
-    } catch (e) {
-      console.error('Failed to save task:', e)
-    } finally {
-      setSaving(false)
-    }
+    const next = notifyChannels.includes(channelId)
+      ? notifyChannels.filter((channel) => channel !== channelId)
+      : [...notifyChannels, channelId]
+    queueTaskConfig(taskId, { notify_channels: next })
   }
 
   const saveTitle = async () => {
@@ -181,6 +163,7 @@ export default function TaskConfigView({ taskId }) {
     try {
       await updateTask(taskId, { title: nextTitle })
       setIsTitleEditing(false)
+      showNotification('定时任务已保存', { type: 'success', duration: 2500 })
     } catch (error) {
       setTitleError(error.message || '重命名失败，请重试')
     } finally {
@@ -194,15 +177,11 @@ export default function TaskConfigView({ taskId }) {
   }
 
   const handleRunNow = async () => {
-    const changed = title.trim() !== task.title || cronExpression !== buildCron(parseCron(task.cron_expression))
-      || promptTemplate !== task.prompt_template
-      || JSON.stringify(notifyChannels) !== JSON.stringify(task.notify_channels || [])
-    if (changed) {
-      showAlert('请先保存修改，再立即执行')
-      return
-    }
+    if (!canRun || promptComposition.current) return
     try { await runTask(taskId) }
-    catch (error) { showAlert(error.message || '启动任务失败，请重试') }
+    catch (error) {
+      if (!useScheduledTasksStore.getState().configSaveErrors[taskId]) showAlert(error.message || '启动任务失败，请重试')
+    }
   }
 
   const handleDelete = async () => {
@@ -293,7 +272,7 @@ export default function TaskConfigView({ taskId }) {
               <AppSwitch checked={task.enabled} onChange={handleToggleEnabled} />
               {task.enabled ? '已启用' : '已禁用'}
             </label>
-            <button type="button" data-app-button="action" disabled={running || saving}
+            <button type="button" data-app-button="action" disabled={running || !canRun || composingPrompt !== null || isTitleEditing}
               onClick={handleRunNow} title="按已保存的配置执行一次，不改变定时计划">
               {running ? '执行中…' : '立即执行'}
             </button>
@@ -420,7 +399,9 @@ export default function TaskConfigView({ taskId }) {
             </div>
 
             {/* Next runs preview */}
-            <div style={hintStyle}>{nextRunsHint}</div>
+            <div style={hintStyle}>
+              {editedSchedule && !hasUpcomingRuns ? '执行计划尚未保存，请调整执行频率或过滤日期。' : nextRunsHint}
+            </div>
           </div>
 
           {/* Task Description (was "提示词模板") */}
@@ -428,7 +409,21 @@ export default function TaskConfigView({ taskId }) {
             <label style={labelStyle}>任务描述</label>
             <textarea
               value={promptTemplate}
-              onChange={(e) => setPromptTemplate(e.target.value)}
+              aria-label="任务描述"
+              onChange={(event) => {
+                const value = event.target.value
+                if (promptComposition.current) setComposingPrompt(value)
+                else queueTaskConfig(taskId, { prompt_template: value })
+              }}
+              onCompositionStart={(event) => {
+                promptComposition.current = true
+                setComposingPrompt(event.currentTarget.value)
+              }}
+              onCompositionEnd={(event) => {
+                promptComposition.current = false
+                queueTaskConfig(taskId, { prompt_template: event.currentTarget.value })
+                setComposingPrompt(null)
+              }}
               placeholder="描述你希望 AI 定时执行的任务内容，例如：帮我查看京东这个月的消费记录"
               rows={5}
               style={textareaStyle}
@@ -458,12 +453,12 @@ export default function TaskConfigView({ taskId }) {
             )}
           </div>
 
-          {/* Save */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button data-app-button="action" onClick={handleSave} disabled={!canSave || saving} style={{ ...saveBtnStyle, opacity: canSave && !saving ? 1 : 0.5, cursor: canSave && !saving ? 'pointer' : 'not-allowed' }}>
-              {saving ? '保存中...' : saved ? '已保存 ✓' : '保存'}
-            </button>
-          </div>
+          {saveError && (
+            <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="scheduled-task-title-error">自动保存失败，修改仍保留。</span>
+              <button type="button" data-app-button="action" onClick={() => { void flushTaskConfig(taskId).catch(() => {}) }}>重试</button>
+            </div>
+          )}
         </div>
 
         {/* Execution Records */}
@@ -585,7 +580,6 @@ const presetBtnStyle = { border: '1px solid var(--border)', borderRadius: 6, pad
 const inlineLabel = { display: 'flex', alignItems: 'center', gap: 4, fontSize: 'var(--font-size-label)', color: 'var(--text-secondary)' }
 const toggleLabelStyle = { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 'var(--font-size-label)', color: 'var(--text-secondary)' }
 const channelLabelStyle = { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 'var(--font-size-label)', color: 'var(--text-secondary)' }
-const saveBtnStyle = { border: 'none', borderRadius: 7, color: '#fff', padding: '8px 20px', fontSize: 'var(--font-size-body)', fontWeight: 600, background: 'var(--accent)', fontFamily: 'inherit' }
 const deleteBtnStyle = { border: '1px solid var(--error, #ef4444)', borderRadius: 7, color: 'var(--error, #ef4444)', background: 'transparent', padding: '5px 14px', fontSize: 'var(--font-size-label)', fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit' }
 const hintStyle = { fontSize: 'var(--font-size-caption)', color: 'var(--text-muted)', marginTop: 6 }
 const emptyStateStyle = { padding: '20px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--font-size-caption)' }
