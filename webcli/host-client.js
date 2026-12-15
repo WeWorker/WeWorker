@@ -1,4 +1,5 @@
 import { request } from 'node:http';
+import { sanitizeToolOutput } from './tool-output.js';
 
 export const HOST_MAX_BYTES = 10 * 1024 * 1024;
 export const hostError = (code, message) => Object.assign(new Error(message), { code });
@@ -42,7 +43,10 @@ export async function requestHost(payload, { config = readHostConfiguration(), t
           if (res.statusCode !== 200 || result.schemaVersion !== 1 || typeof result.ok !== 'boolean') {
             throw hostError('HOST_PROTOCOL_ERROR', 'Host returned an invalid response.');
           }
-          if (!result.ok) throw hostError(result.error?.code || 'HOST_CALL_FAILED', result.error?.message || 'Host operation failed.');
+          if (!result.ok) {
+            const detail = sanitizeToolOutput(result.error, { hostToken: config.token });
+            throw hostError(detail?.code || 'HOST_CALL_FAILED', detail?.message || 'Host operation failed.');
+          }
           resolve(result.result);
         } catch (error) { reject(error.code ? error : hostError('HOST_PROTOCOL_ERROR', 'Host returned invalid JSON.')); }
       });

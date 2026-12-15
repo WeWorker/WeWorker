@@ -31,6 +31,27 @@ function fixture(invoke, options = {}) {
   return { host, state, input: { id, ref, requestId: 'r1', args: { id: '0042', fields: { __confirmed: 'field' }, ids: '1,2' } } };
 }
 
+test('a compatibility read uses only the bound account and current built-in provider grant', async () => {
+  const invoke = vi.fn(({ args }) => ({ id: args.id }));
+  const { host, state, input } = fixture(invoke);
+  const tool = state.tools[0];
+  const request = { id: tool.id, profile: tool.profile, digest: tool.digest, args: input.args };
+  await expect(host.readProvider(request)).rejects.toMatchObject({ code: 'TOOL_UNAVAILABLE' });
+  Object.assign(tool, { safety: 'read', auth: 'official-session', accountRequired: true });
+  Object.assign(state.grants[0], { identity: toolIdentity(tool), safety: 'read' });
+  await expect(host.readProvider({ ...request, digest: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'REDISCOVER_REQUIRED' });
+  await expect(host.readProvider({ ...request, profile: 'other' })).rejects.toMatchObject({ code: 'REDISCOVER_REQUIRED' });
+  tool.needsBrowserSession = true;
+  await expect(host.readProvider(request)).rejects.toMatchObject({ code: 'TOOL_UNAVAILABLE' });
+  tool.needsBrowserSession = false;
+  expect(invoke).not.toHaveBeenCalled();
+  expect(await host.readProvider({ ...request, accountId: 'other' })).toEqual({ id: '0042' });
+  expect(invoke.mock.calls[0][0].accountId).toBe(caller.accountId);
+  state.grants.length = 0;
+  await expect(host.readProvider(request)).rejects.toMatchObject({ code: 'TOOL_UNAVAILABLE' });
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
 test('retired flags never authorize writes or change nested business fields', async () => {
   for (const args of [{}, { __confirmed: false }, { __confirmed: true }]) {
     const execute = vi.fn();

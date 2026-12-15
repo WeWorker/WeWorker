@@ -69,16 +69,23 @@ export async function* screenshotTurn(url: string, signal: AbortSignal, permissi
     }
     return
   }
-  yield { type: 'tool_call_start', id, name: 'webcli', args: { command: 'webcli call screenshot --url=' + url } }
+  yield { type: 'tool_call_start', id, name: 'webcli', args: { command: 'webcli call screenshot' } }
   try {
-    const { stdout } = await withDesktopHost({ name: 'screenshot', argsJson: JSON.stringify({ url, path: destination }),
-      workId, signal, screenshotDirectory: path.dirname(destination) }, env => run(process.env.WEWORKER_EXEC_PATH || process.execPath,
-      [resolveWebcliEntry(), 'call', 'screenshot', '--url=' + url, '--path=' + destination, '--output-format=json'],
-      { windowsHide: true, signal, timeout: 100000, maxBuffer: 65536, env: { ...process.env, ...env, ELECTRON_RUN_AS_NODE: '1' } }))
+    const argsJson = JSON.stringify({ url, path: destination })
+    const { stdout } = await withDesktopHost({ name: 'screenshot', argsJson,
+      workId, signal, screenshotDirectory: path.dirname(destination) }, env => {
+      const execution = run(process.env.WEWORKER_EXEC_PATH || process.execPath,
+        [resolveWebcliEntry(), 'call', 'screenshot', '--args-stdin', '--output-format=json'],
+        { windowsHide: true, signal, timeout: 100000, maxBuffer: 65536, env: { ...process.env, ...env, ELECTRON_RUN_AS_NODE: '1' } })
+      // execFile reports an early process exit through the same promise.
+      execution.child.stdin?.on('error', () => {}).end(argsJson)
+      return execution
+    })
     const result = JSON.parse(stdout)
     if (!result.ok || result.data?.path !== destination) throw new Error('截图命令未返回预期的图片文件')
     const image = readUserImage(destination)
-    yield { type: 'tool_call_result', id, result: JSON.stringify(result.data) }
+    const { mimeType, width, height, bytes } = result.data
+    yield { type: 'tool_call_result', id, result: JSON.stringify({ mimeType, width, height, bytes }) }
     yield { type: 'tool_call_image', id, data: image.data }
     yield { type: 'text_delta', content: '截图已完成。' }
   } catch (error) {

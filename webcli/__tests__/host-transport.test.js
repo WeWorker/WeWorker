@@ -64,6 +64,40 @@ describe('explicit browser host transport', () => {
     expect(result.stderr).not.toMatch(/Bridge|starting/i);
     expect(received).toEqual([{ auth: `Bearer ${config.token}`, body: { operation: 'browser', command: 'doctor', args: {}, schemaVersion: 1 } }]);
   });
+  it('keeps echoed host credentials and private paths out of CLI results and errors', async () => {
+    const config = await server((req, res) => {
+      const message = req.headers.authorization + ' at C:\\Users\\Example\\private\\fixture.txt';
+      res.end(JSON.stringify({ schemaVersion: 1, ok: false, error: { code: 'HOST_UNAVAILABLE', message } }));
+    });
+    const failure = await cli(['call', 'browser.doctor'], config);
+    expect(JSON.parse(failure.stdout).error.code).toBe('HOST_UNAVAILABLE');
+    expect(failure.stdout + failure.stderr).not.toContain(config.token);
+    expect(failure.stdout + failure.stderr).not.toContain('private');
+    const echo = await server((req, res) => {
+      res.end(JSON.stringify({ schemaVersion: 1, ok: true, result: {
+        headers: { Authorization: req.headers.authorization }, nextPageToken: '0009',
+      } }));
+    });
+    const success = await cli(['call', 'browser.doctor'], echo);
+    expect(JSON.parse(success.stdout).result).toEqual({ headers: { Authorization: '[REDACTED]' }, nextPageToken: '0009' });
+  });
+  it('only returns the screenshot destination already known to the local caller', async () => {
+    const expected = '/home/example/private/request.png';
+    for (const path of [expected, '/home/example/private/other.png']) {
+      const config = await server((_req, res) => {
+        res.end(JSON.stringify({ schemaVersion: 1, ok: true, result: { path, cookie: 'fixture-secret' } }));
+      });
+      const child = promisify(execFile)(process.execPath, [resolve('index.js'), 'call', 'screenshot',
+        '--args-stdin', '--output-format=json'], {
+        timeout: 10000, env: { ...process.env, WEBCLI_HOST_ENDPOINT: config.endpoint, WEBCLI_HOST_TOKEN: config.token },
+      });
+      child.child.stdin.end(JSON.stringify({ url: 'https://example.com', path: expected }));
+      const { stdout } = await child;
+      expect(JSON.parse(stdout).data).toEqual({
+        cookie: '[REDACTED]', path: path === expected ? expected : '[REDACTED]',
+      });
+    }
+  });
   it('fails closed for dead hosts and lifecycle commands', async () => {
     const config = await server((_req, res) => res.end('{}'));
     await cleanup.shift()();
@@ -114,9 +148,13 @@ describe('explicit browser host transport', () => {
           const [item] = doc.documentElement.getElementsByTagName('item');
           return { id: item.getAttribute('id'), text: item.textContent, uuid: crypto.randomUUID() };
         }
-        setTimeout(() => window.__webmcpWecliRuntime.fetchJson('https://example.com/late'), 50);
         const endpoint = new URL('/api?limit=' + args.limit, window.location.origin);
-        return window.__webmcpWecliRuntime.fetchJson(endpoint.href);
+        return window.__webmcpWecliRuntime.fetchJson(endpoint.href).then(result => {
+          // Schedule only after the primary response. A slow loopback request
+          // must not turn the late-work cleanup check into a concurrent fetch.
+          setTimeout(() => window.__webmcpWecliRuntime.fetchJson('https://example.com/late'), 50);
+          return result;
+        });
       });`],
       ['extension/commands/write.js', `__webcliRegisterCommand('write', () => ({written: true}));`],
       ['extension/commands/page.js', `__webcliRegisterCommand('page', args => ({title:document.title,limit:args.limit}));`],

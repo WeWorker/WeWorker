@@ -91,6 +91,16 @@ export async function connectLauncher() {
     authorizeWrite: (input, signal) => confirmIntent({ agentId, accountId, sessionId }, publicKey, input, signal) });
 }
 
+export async function readProviderFromLauncher(request) {
+  if (!process.connected || !process.send) throw failure('AUTH_REQUIRED');
+  try {
+    const session = await connectLauncher();
+    return await session.readProvider(request);
+  } finally {
+    if (process.connected) process.disconnect();
+  }
+}
+
 export async function invokeAgent(session, name, args, signal) {
   checkInput(name, args);
   const data = await session[methods[name]](args, signal);

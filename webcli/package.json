@@ -13,6 +13,7 @@
     "browser-host.js",
     "call-identity.js",
     "tool-session.js",
+    "tool-output.js",
     "tool-center.js",
     "provider-sdk.js",
     "agent-transport.js",

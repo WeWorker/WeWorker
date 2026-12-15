@@ -3,6 +3,7 @@ import { fingerprint, businessDigest } from './call-identity.js';
 import { businessArgs, businessSchema } from './business-args.js';
 import { normalizeHostArguments } from './host-cli-arguments.js';
 import { createHostRuntime } from './host-runtime.js';
+import { sanitizeToolOutput } from './tool-output.js';
 
 export const failure = code => Object.assign(new Error(code === 'OUTCOME_UNKNOWN'
   ? 'Check the target before continuing. The operation was not retried.'
@@ -80,7 +81,7 @@ export function createToolSession({ snapshot, agentId, accountId, sessionId = ra
     id: tool.id, ref, description: tool.description, safety: tool.safety, version: tool.version,
     runner: tool.runner, auth: tool.auth, needsPage: tool.needsPage, needsBrowserSession: tool.needsBrowserSession,
   });
-  return Object.freeze({
+  const session = Object.freeze({
     search({ query = '', offset = 0, limit = 10 } = {}) {
       if (typeof query !== 'string' || query.length > 200 || !Number.isSafeInteger(offset) || offset < 0
         || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) deny('INVALID_ARGS');
@@ -100,6 +101,15 @@ export function createToolSession({ snapshot, agentId, accountId, sessionId = ra
     authStatus(input) {
       const { tool, grant } = select(input);
       return { authorized: true, auth: tool.auth, expiresAt: grant.expiresAt, verified: false };
+    },
+    // The compatibility call has no reference argument. Resolve it only
+    // inside the authenticated session, pinned to the caller's catalog.
+    async readProvider({ id, digest, profile, args }, cancel) {
+      const row = visible().get(id);
+      if (!row || row.tool.runner !== 'provider' || row.tool.needsBrowserSession
+          || row.tool.safety !== 'read' || !row.tool.accountRequired) deny('TOOL_UNAVAILABLE');
+      if (row.tool.digest !== digest || row.tool.profile !== profile) deny('REDISCOVER_REQUIRED');
+      return (await session.call({ id, ref: row.ref, args }, cancel)).data;
     },
     async call(input, cancel) {
       const { id, ref, requestId, args = {} } = input;
@@ -143,7 +153,7 @@ export function createToolSession({ snapshot, agentId, accountId, sessionId = ra
       try {
         const cancelled = new Promise((_, reject) => controller.signal.addEventListener('abort',
           () => reject(controller.signal.reason), { once: true }));
-        const data = await Promise.race([run(), cancelled]);
+        const data = sanitizeToolOutput(await Promise.race([run(), cancelled]), { sessionId });
         check();
         if (write && !dispatched) deny('OUTCOME_UNKNOWN');
         const status = resultStatus(data);
@@ -161,4 +171,5 @@ export function createToolSession({ snapshot, agentId, accountId, sessionId = ra
       }
     },
   });
+  return session;
 }

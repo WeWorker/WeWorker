@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { businessArgs } from './business-args.js';
+import { sanitizeToolOutput } from './tool-output.js';
 /**
  * WebCLI Adapter — CLI entry point
  *
@@ -1012,14 +1013,21 @@ async function cmdCall(toolName, argsStr, options = {}) {
     try {
       const { callHost } = await import('./host-call.js');
       if (options.profile) throw Object.assign(new Error('Browser profiles are owned by the embedding host.'), { code: 'HOST_UNSUPPORTED_PROFILE' });
-      const result = await callHost(toolName, businessArgs(args));
+      const raw = await callHost(toolName, businessArgs(args));
+      const result = sanitizeToolOutput(raw);
+      // The local screenshot caller verifies the exact output it selected.
+      // Never echo a path supplied by the host in place of the requested one.
+      if (toolName === 'screenshot' && typeof args.path === 'string' && raw?.path === args.path) {
+        result.path = args.path;
+      }
       if (returnResult) return { raw: result, exitCode: 0 };
       const envelope = toolName === 'screenshot' ? { schemaVersion: 1, ok: true, command: toolName, data: result }
         : { schemaVersion: 1, ok: true, result: result ?? null };
       console.log(formatCallOutput(envelope, options.outputFormat ?? 'json'));
     } catch (error) {
-      if (returnResult) return { raw: { error: error.message, code: error.code || 'HOST_CALL_FAILED' }, exitCode: 1 };
-      console.log(formatCallOutput({ schemaVersion: 1, ok: false, error: { code: error.code || 'HOST_CALL_FAILED', message: error.message } }, options.outputFormat ?? 'json'));
+      const detail = sanitizeToolOutput({ code: error.code || 'HOST_CALL_FAILED', message: error.message });
+      if (returnResult) return { raw: { error: detail.message, code: detail.code }, exitCode: 1 };
+      console.log(formatCallOutput({ schemaVersion: 1, ok: false, error: detail }, options.outputFormat ?? 'json'));
       process.exitCode = 1;
     }
     return;
@@ -1123,7 +1131,10 @@ async function cmdCall(toolName, argsStr, options = {}) {
     assertToolEnabled(id);
     if (plan.runner === 'provider' && !plan.needsBrowserSession) {
       try {
-        const result = await runOfficial(v2Match, args);
+        const { digest, profile } = v2Match.snapshot;
+        const result = plan.accountRequired && v2Match.command.safety === 'read'
+          ? await (await import('./agent-transport.js')).readProviderFromLauncher({ id, digest, profile, args })
+          : sanitizeToolOutput(await runOfficial(v2Match, args));
         if (returnResult) return { raw: result, exitCode: 0 };
         console.log(formatCallOutput(result, outputFormat, { mapping: columnMapping }));
       } catch (error) {
@@ -1140,15 +1151,16 @@ async function cmdCall(toolName, argsStr, options = {}) {
     if (v2Match.command.runtime === 'http' && !v2Match.command.http.cookies) {
       try {
         const { runHttpTool } = await import('./http-runner.js');
-        const completed = await runHttpTool(v2Match, args);
+        const completed = sanitizeToolOutput(await runHttpTool(v2Match, args));
         if (returnResult) return { raw: completed.result, traceID: completed.traceID, exitCode: completed.exitCode ?? 0 };
         const value = completed.result;
         const output = value && typeof value === 'object' && !Array.isArray(value)
           ? { ...value, trace_id: completed.traceID } : { result: value, trace_id: completed.traceID };
         console.log(formatCallOutput(output, outputFormat, { mapping: columnMapping }));
       } catch (error) {
-        if (returnResult) return { raw: { error: error.message, code: error.code }, exitCode: 1 };
-        console.log(formatCallOutput({ error: error.message, code: error.code || 'HTTP_COMMAND_FAILED', trace_id: null }, outputFormat));
+        const raw = sanitizeToolOutput({ error: error.message, code: error.code });
+        if (returnResult) return { raw, exitCode: 1 };
+        console.log(formatCallOutput({ error: raw.error, code: raw.code || 'HTTP_COMMAND_FAILED', trace_id: null }, outputFormat));
         process.exitCode = 1;
       }
       return;
@@ -1161,7 +1173,7 @@ async function cmdCall(toolName, argsStr, options = {}) {
           adapter: { root: v2Match.adapter.root, entryPath: join(v2Match.adapter.root, v2Match.command.module) },
           tool: { id: v2Match.command.id, name: toolName },
         };
-        const completed = await runToolkitTool(toolkitMatch, args);
+        const completed = sanitizeToolOutput(await runToolkitTool(toolkitMatch, args));
         if (returnResult) return { raw: completed.result, traceID: completed.traceID, exitCode: completed.exitCode ?? 0 };
         const isPlainObject = completed.result && typeof completed.result === "object" && !Array.isArray(completed.result);
         const output = isPlainObject
@@ -1170,8 +1182,9 @@ async function cmdCall(toolName, argsStr, options = {}) {
         console.log(formatCallOutput(output, outputFormat, { mapping: columnMapping }));
         process.exitCode = completed.exitCode;
       } catch (error) {
-        if (returnResult) return { raw: { error: error.message, code: error.code }, exitCode: 1 };
-        console.log(formatCallOutput({ error: error.message, trace_id: null }, outputFormat));
+        const raw = sanitizeToolOutput({ error: error.message, code: error.code });
+        if (returnResult) return { raw, exitCode: 1 };
+        console.log(formatCallOutput({ error: raw.error, trace_id: null }, outputFormat));
         process.exitCode = 1;
       }
       return;
@@ -1194,7 +1207,7 @@ async function cmdCall(toolName, argsStr, options = {}) {
     }
     try {
       const { runToolkitTool } = await import("./toolkit-runner.js");
-      const completed = await runToolkitTool(toolkitMatch, args);
+      const completed = sanitizeToolOutput(await runToolkitTool(toolkitMatch, args));
       if (returnResult) return { raw: completed.result, traceID: completed.traceID, exitCode: completed.exitCode ?? 0 };
       const isPlainObject = completed.result && typeof completed.result === "object" && !Array.isArray(completed.result);
       const output = isPlainObject
@@ -1203,8 +1216,9 @@ async function cmdCall(toolName, argsStr, options = {}) {
       console.log(formatCallOutput(output, outputFormat, { mapping: columnMapping }));
       process.exitCode = completed.exitCode;
     } catch (error) {
-      if (returnResult) return { raw: { error: error.message, code: error.code }, exitCode: 1 };
-      console.log(formatCallOutput({ error: error.message, trace_id: null }, outputFormat));
+      const raw = sanitizeToolOutput({ error: error.message, code: error.code });
+      if (returnResult) return { raw, exitCode: 1 };
+      console.log(formatCallOutput({ error: raw.error, trace_id: null }, outputFormat));
       process.exitCode = 1;
     }
     return;
@@ -1299,6 +1313,7 @@ async function cmdCall(toolName, argsStr, options = {}) {
       clearTimeout(timeout);
       if (msg.contextId) options.profile = msg.contextId;
       if (msg.type === "call_tool_result") {
+        msg.result = sanitizeToolOutput(msg.result);
         const prepared = v2Match?.command.safety === 'write' && msg.execution?.phase === 'prepared';
         if (finish({ raw: msg.result, traceID, exitCode: 0, dispatched: !prepared, ...(prepared ? { prepared: true } : {}) })) return;
         const isPlainObject = msg.result && typeof msg.result === "object" && !Array.isArray(msg.result);
@@ -1310,7 +1325,7 @@ async function cmdCall(toolName, argsStr, options = {}) {
         exitWith(formatCallOutput(output, outputFormat, { mapping: columnMapping }), 0);
       } else if (msg.type === "call_tool_error") {
         const argumentDetails = msg.code === 'HOST_CLI_INVALID_ARGUMENT' ? safeHostArgumentDetails(msg.details) : undefined;
-        const output = {
+        const output = sanitizeToolOutput({
           error: msg.error,
           ...(msg.code ? { code: msg.code } : {}),
           ...(msg.code === 'HOST_CLI_REQUIRED_FIELDS' && Array.isArray(msg.details?.missingFields) && msg.details.missingFields.length > 0 && msg.details.missingFields.length <= 50 && msg.details.missingFields.every(value => typeof value === 'string' && value.length > 0 && value.length <= 270 && !/[\u0000-\u001f\u007f-\u009f]/.test(value) && !/api[_-]?key|cookie|authorization|password|secret|token/i.test(value)) ? { details: { missingFields: msg.details.missingFields } } : {}),
@@ -1319,7 +1334,7 @@ async function cmdCall(toolName, argsStr, options = {}) {
           trace_id: traceID,
           hint: argumentDetails ? '参数校验失败，尚未派发写入。请核对参数名称和类型；无需重新登录，也不要反复提交相同参数。'
             : `用 webcli trace ${traceID} 查看完整链路日志${dedicatedBrowserHint()}`,
-        };
+        });
         if (finish({ raw: output, traceID, exitCode: 1, dispatched: true })) return;
         await printVerboseTrace(traceID, verbose, options.profile);
         ws.close();
@@ -1708,6 +1723,23 @@ async function runProgressiveHelp(args, outputFormat) {
 }
 
 async function main() {
+  // The desktop sends its destination and URL privately rather than via argv.
+  // Use the same call route, permission checks and result contract as flags.
+  if (process.argv[2] === 'call' && process.argv[3] === 'screenshot' && process.argv[4] === '--args-stdin') {
+    if (process.argv.length !== 6 || process.argv[5] !== '--output-format=json') throw new Error('Invalid screenshot options.');
+    const bytes = [];
+    let size = 0;
+    for await (const chunk of process.stdin) {
+      size += chunk.length;
+      if (size > 65536) throw new Error('Screenshot arguments too large.');
+      bytes.push(chunk);
+    }
+    let input;
+    try { input = JSON.parse(Buffer.concat(bytes).toString('utf8')); } catch {}
+    if (!input || typeof input.url !== 'string' || typeof input.path !== 'string' ||
+        Object.keys(input).some(key => key !== 'url' && key !== 'path')) throw new Error('Invalid screenshot arguments.');
+    return cmdCall('screenshot', JSON.stringify(input), { outputFormat: 'json' });
+  }
   if (['tools', 'serve-mcp'].includes(process.argv[2])) {
     if (hasHostConfiguration()) throw new Error('An explicit browser host cannot be replaced by an Agent channel.');
     const { runAgentEntry } = await import('./agent-transport.js');
