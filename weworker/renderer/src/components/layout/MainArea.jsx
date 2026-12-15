@@ -191,7 +191,7 @@ export default function MainArea({ sidebarWidth, sidebarCollapsed = false, onSid
   if (activeTaskId) {
     return (
       <MainWorkspaceShell>
-        <TaskConfigView taskId={activeTaskId} />
+        <TaskConfigView key={activeTaskId} taskId={activeTaskId} />
       </MainWorkspaceShell>
     )
   }
