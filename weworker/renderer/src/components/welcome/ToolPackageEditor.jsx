@@ -511,6 +511,18 @@ function renameResourceEntry(resources, oldPath, newName) {
   })
 }
 
+function renameResourceHints(markdown, resources, nextResources, skillName) {
+  // renameResourceEntry preserves order, including descendants of a renamed folder.
+  const hints = new Map()
+  resources.forEach((resource, index) => {
+    const next = nextResources[index]
+    if (resource.is_directory || resource === next) return
+    hints.set(buildResourceHint(resource, skillName), buildResourceHint(next, skillName))
+  })
+  // Match whole generated lines only. Leave user prose and line endings intact.
+  return markdown.replace(/^.+$/gm, line => hints.get(line) ?? line)
+}
+
 function formatBytes(size) {
   if (!Number.isFinite(size) || size <= 0) return '0 B'
   if (size < 1024) return `${size} B`
@@ -2988,8 +3000,10 @@ function SkillDocumentEditor({ tags, onTagsChange, tool, site, scenarios, editab
       return
     }
     const nextPath = resolveRenamedResourcePath(oldPath, trimmed)
+    const markdown = renameResourceHints(storedMarkdown, resources, nextResources, tool.name)
     onChange?.({
       resources: nextResources,
+      ...(markdown !== storedMarkdown ? { markdown } : {}),
     })
     if (expandedPath === oldPath) setExpandedPath(nextPath)
     else if (expandedPath.startsWith(`${oldPath}/`)) {

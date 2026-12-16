@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { test } from 'node:test'
 import { useWorksStore } from '../store/works.js'
+import * as schedule from '../utils/scheduled-task-schedule.js'
 
 const NL = String.fromCharCode(10)
 function read(relative) { return readFileSync(new URL(relative, import.meta.url), 'utf8') }
@@ -37,8 +38,6 @@ test('D10 broadcasts fallback and generated titles and applies global title even
   }
 })
 
-const scheduleSource = read('../utils/scheduled-task-schedule.js').replace(/^export /gm, '')
-const schedule = loadFunctions(scheduleSource, ['buildCron', 'parseCron', 'getNextRuns'])
 for (const [fields, expected] of [
   [{ frequency: 'daily', hour: 0, minute: 0 }, '0 0 * * *'],
   [{ frequency: 'weekly', hour: 0, minute: 0, weekday: '1' }, '0 0 * * 1'],
@@ -77,5 +76,15 @@ test('D12 renames generated file references with their resource', () => {
 test('D12 folder rename changes descendant hints but not user prose or unrelated paths', () => {
   const markdown = ['用户说明：old/data.txt', '本技能所需文件 `data.txt` 的路径为 `{{skill.path}}/old/data.txt`。', '本技能所需文件 `data.txt` 的路径为 `{{skill.path}}/other/data.txt`。'].join(NL)
   const patch = renameFixture([{ relativePath: 'old', is_directory: true }, { relativePath: 'old/data.txt' }, { relativePath: 'other/data.txt' }], markdown, 'old', '新目录')
+  assert.deepEqual(patch.resources.map(resource => resource.relativePath), ['新目录', '新目录/data.txt', 'other/data.txt'])
   assert.equal(patch.markdown, ['用户说明：old/data.txt', '本技能所需文件 `data.txt` 的路径为 `{{skill.path}}/新目录/data.txt`。', '本技能所需文件 `data.txt` 的路径为 `{{skill.path}}/other/data.txt`。'].join(NL))
+})
+
+test('D12 keeps line endings and only changes exact generated hints', () => {
+  const hint = '本技能所需文件 `data.txt` 的路径为 `{{skill.path}}/old/data.txt`。'
+  const prose = ['用户说明：' + hint, hint + '请保留这个示例。', '本技能所需文件 `data.txt` 的路径为 `{{skill.path}}/old2/data.txt`。']
+  const markdown = [...prose, hint, ''].join('\r\n')
+  const patch = renameFixture([{ relativePath: 'old/data.txt' }], markdown, 'old/data.txt', 'report.txt')
+  assert.equal(patch.markdown, [...prose, '本技能所需文件 `report.txt` 的路径为 `{{skill.path}}/old/report.txt`。', ''].join('\r\n'))
+  assert.equal(renameFixture([{ relativePath: 'old/data.txt' }, { relativePath: 'old/report.txt' }], markdown, 'old/data.txt', 'report.txt'), undefined)
 })

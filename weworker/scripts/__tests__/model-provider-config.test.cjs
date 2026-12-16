@@ -108,7 +108,18 @@ test('whole-file JSON replacement restores optional providers without source cha
       assert.equal(access.apiKey, 'fixture-managed-key');
       assert.equal(access.model, 'fixture-locked');
       assert.equal(access.anthropicBaseUrl, managed.weworker.baseUrl);
-      assert.equal(access.openaiBaseUrl, managed.webwright.baseUrl);
+      // Managed development access shares the main gateway across both protocols.
+      // The configured catalog must still retain its original metadata.
+      assert.notEqual(managed.webwright.baseUrl, managed.weworker.baseUrl);
+      assert.equal(access.openaiBaseUrl, managed.weworker.baseUrl);
+      assert.equal(access.provider.webwright.baseUrl, managed.weworker.baseUrl);
+      assert.equal(backend.BUILTIN_DEV_PROVIDER.webwright.baseUrl, managed.webwright.baseUrl);
+      const override = backend.builtinProviderAccess(backend.BUILTIN_DEV_PROVIDER, {
+        WEWORKER_FIXTURE_MANAGED_API_KEY: 'fixture-managed-key',
+        WEWORKER_FIXTURE_MANAGED_BASE_URL: 'https://example.com/override',
+      });
+      assert.equal(override.anthropicBaseUrl, 'https://example.com/override');
+      assert.equal(override.openaiBaseUrl, override.anthropicBaseUrl);
       const effective = backend.resolveBankCodingSettings({ active_provider: coding.id,
         api_key_bank_coding: 'fixture-user-key', model_bank_coding: 'fixture-selected-model' }, profile.providers, {});
       assert.equal(effective.api_key, 'fixture-user-key');

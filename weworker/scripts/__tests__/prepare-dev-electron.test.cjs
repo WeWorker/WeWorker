@@ -32,7 +32,12 @@ test('names are XML escaped and missing metadata fails explicitly', () => {
   assert.throws(() => withBundleMetadata('<plist/>', metadata), /Expected one CFBundleDisplayName/)
 })
 
-test('macOS clones a named app, preserves framework symlinks and reuses the prepared runtime', () => {
+const windows = process.platform === 'win32'
+const cloneTest = windows
+  ? 'Windows fixture checks macOS clone options, directory contents, metadata and runtime reuse'
+  : 'macOS clones a named app, preserves framework symlinks and reuses the prepared runtime'
+
+test(cloneTest, t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'weworker-dev-name-'))
   try {
     const contents = path.join(root, 'Electron.app', 'Contents')
@@ -42,8 +47,13 @@ test('macOS clones a named app, preserves framework symlinks and reuses the prep
     fs.writeFileSync(file, fixture)
     const electronPath = path.join(contents, 'MacOS', 'Electron')
     fs.writeFileSync(electronPath, 'electron-runtime')
-    fs.chmodSync(electronPath, 0o755)
-    fs.symlinkSync('../MacOS/Electron', path.join(contents, 'Resources', 'fixture-link'))
+    // Windows does not expose Unix execute bits and may prohibit file symlinks.
+    // Observe the real copy options there. Unix also checks the resulting link and mode.
+    const copy = t.mock.method(fs, 'cpSync')
+    if (!windows) {
+      fs.chmodSync(electronPath, 0o755)
+      fs.symlinkSync('../MacOS/Electron', path.join(contents, 'Resources', 'fixture-link'))
+    }
     const iconPath = path.join(root, 'icon.icns')
     fs.writeFileSync(iconPath, 'icon-fixture')
     const options = { platform: 'darwin', electronPath, cacheDir: path.join(root, 'cache'), iconPath }
@@ -52,12 +62,23 @@ test('macOS clones a named app, preserves framework symlinks and reuses the prep
     assert.equal(path.basename(path.dirname(namedContents)), 'WeWorker.app')
     assert.equal(fs.readFileSync(path.join(namedContents, 'Info.plist'), 'utf8'), withBundleMetadata(fixture, metadata))
     assert.equal(fs.readFileSync(file, 'utf8'), fixture)
-    assert.equal(fs.readlinkSync(path.join(namedContents, 'Resources/fixture-link')), '../MacOS/Electron')
+    const [source, destination, optionsUsed] = copy.mock.calls[0].arguments
+    assert.equal(source, path.dirname(contents))
+    assert.equal(destination, path.dirname(namedContents))
+    assert.equal(optionsUsed.recursive, true)
+    assert.equal(optionsUsed.verbatimSymlinks, true)
+    assert.notEqual(optionsUsed.dereference, true)
+    assert.equal(fs.readFileSync(output, 'utf8'), 'electron-runtime')
     assert.equal(fs.readFileSync(path.join(namedContents, 'Resources/electron.icns'), 'utf8'), 'icon-fixture')
-    assert.ok(fs.statSync(output).mode & 0o111)
+    if (!windows) {
+      assert.equal(fs.readlinkSync(path.join(namedContents, 'Resources/fixture-link')), '../MacOS/Electron')
+      assert.ok(fs.statSync(output).mode & 0o111)
+    }
+    const copies = copy.mock.callCount()
     const mtime = fs.statSync(output).mtimeMs
     assert.equal(prepareDevElectron(options), output)
     assert.equal(fs.statSync(output).mtimeMs, mtime)
+    assert.equal(copy.mock.callCount(), copies)
     fs.writeFileSync(iconPath, 'updated-icon-fixture')
     assert.notEqual(prepareDevElectron(options), output)
     fs.writeFileSync(electronPath, 'new-electron-runtime')

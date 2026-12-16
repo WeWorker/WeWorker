@@ -109,10 +109,14 @@ test('exploration asks about development in the message stream, not a header but
   const source = readFileSync(new URL('../components/website-exploration/ExploreWorkspace.jsx', import.meta.url), 'utf8')
   const actions = source.slice(source.indexOf("{data.status === 'succeeded' &&"), source.indexOf('{data.active_issue'))
   assert.match(actions, /<CompletionQuestion/)
-  assert.match(actions, /onContinue=\{\(\) => sendMessage/)
+  // Continuing moves focus to the draft. Only submitting the composer sends it.
+  assert.match(actions, /onContinue=\{\(\) => composerInput\.current\?\.focus\(\)\}/)
+  assert.doesNotMatch(actions, /sendMessage\(/)
+  assert.match(source, /<ExplorationComposer conversationId=\{id\} inputRef=\{composerInput\}[^>]*value=\{prompt\}/)
+  assert.match(source, /onAction=\{actionMode === 'stop' \? .* : \(\) => sendMessage\(prompt\)\}/)
   assert.doesNotMatch(source, /到WeWorker中开发|<Modal/)
-  const detail = source.slice(source.indexOf('function ExplorationDetail'))
-  const header = detail.slice(detail.indexOf('<header>'), detail.indexOf('</header>'))
+  const header = source.match(/function ExplorationHeader\([\s\S]*?^\}/m)?.[0]
+  assert.ok(header, 'missing exploration header')
   assert.doesNotMatch(header, /button|CompletionQuestion/)
   assert.doesNotMatch(actions, /回放|暂停|取消运行/)
   assert.doesNotMatch(source, /转为开发|<ActionMenu|changeWebsiteContext/)

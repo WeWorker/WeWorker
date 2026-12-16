@@ -5,6 +5,7 @@ const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
 const net = require('node:net')
+const http = require('node:http')
 const { spawn } = require('node:child_process')
 const { once } = require('node:events')
 const { bundleBackend, createEsbuildDefines } = require('../bundle-backend-ts.cjs')
@@ -84,7 +85,7 @@ test('final backend bundle contains embedded prompts and serves initialization c
   const outDir = createTempDirectory(t, 'weworker-backend-bundle-')
   const bundlePath = path.join(outDir, 'custom-server.cjs')
   const buildStartedAt = Date.now()
-  bundleBackend({ outDir, outFile: bundlePath, buildDefines: { providers: [], defaultProvider: 'test' } })
+  await bundleBackend({ outDir, outFile: bundlePath, buildDefines: { providers: [], defaultProvider: 'test' } })
 
   // A fresh output must not contain the retired profile configuration.
   assert.equal(fs.existsSync(path.join(outDir, 'query-routes.json')), false)
@@ -123,10 +124,8 @@ test('final backend bundle contains embedded prompts and serves initialization c
   await once(reservation, 'listening')
   const port = reservation.address().port
   await new Promise(resolve => reservation.close(resolve))
-  // Keep the production port and host validation together while isolating this
-  // fixture from any desktop client already running on the test machine.
-  assert.match(bundleSource, /LOCAL_HTTP_PORT = 8765;/)
-  fs.writeFileSync(bundlePath, bundleSource.replace('LOCAL_HTTP_PORT = 8765;', `LOCAL_HTTP_PORT = ${port};`))
+  // Use the production port override without rewriting the compiled bundle.
+  assert.ok(/Number\(process\.env\.WEWORK_PORT \|\| 8765\)/.test(bundleSource), 'missing default port')
   const child = spawn(process.execPath, ['--experimental-sqlite', '--require', preload, bundlePath], {
     cwd: outDir,
     windowsHide: true,
@@ -141,6 +140,7 @@ test('final backend bundle contains embedded prompts and serves initialization c
       APPDATA: home,
       LOCALAPPDATA: home,
       WEWORKER_PACKAGED: '1',
+      WEWORK_PORT: String(port),
       WEWORKER_RESOURCES_PATH: outDir,
       WEWORKER_HTTP_TOKEN: 'fixture-http-token',
       WEWORKER_TEST_MASTER_KEY: '0123456789abcdef0123456789abcdef',
@@ -166,6 +166,17 @@ test('final backend bundle contains embedded prompts and serves initialization c
       await new Promise(resolve => setTimeout(resolve, 100))
     }
     assert.equal(ready, true, `bundled backend did not start: ${spawnError || output}`)
+    const invalidHost = await new Promise((resolve, reject) => {
+      http.get({
+        hostname: '127.0.0.1', port, path: '/settings',
+        headers: { Host: '127.0.0.1:1', 'X-WeWorker-Auth': 'fixture-http-token' },
+        signal: AbortSignal.timeout(2000),
+      }, response => {
+        response.resume()
+        resolve(response.statusCode)
+      }).on('error', reject)
+    })
+    assert.equal(invalidHost, 403, 'host validation must enforce the selected port')
     for (const endpoint of ['/settings', '/settings/channels']) {
       const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
         headers: { 'X-WeWorker-Auth': 'fixture-http-token' },

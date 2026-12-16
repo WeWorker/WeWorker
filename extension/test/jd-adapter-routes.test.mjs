@@ -65,10 +65,12 @@ test('search-products opens the results for the requested keyword', async () => 
 });
 
 test('open-product loads the page through the host, by URL or SKU', async () => {
-  const done = (url) => ({ __webcli_navigation: { version: 1, url, resume: false, result: { status: 'success', productUrl: url } } });
-  assert.deepEqual(await runCommand('open-product', 'https://www.jd.com/', { url: '//item.jd.com/100001.html' }), done('https://item.jd.com/100001.html'));
-  assert.deepEqual(await runCommand('open-product', 'https://www.jd.com/', { sku: '100002' }), done('https://item.jd.com/100002.html'));
-  assert.deepEqual(await runCommand('open-product', 'https://item.jd.com/100002.html', { sku: '100002' }), { status: 'success', productUrl: 'https://item.jd.com/100002.html' });
+  const done = (url, sku) => ({ __webcli_navigation: { version: 1, url, resume: false, result: { status: 'success', productUrl: url, sku } } });
+  assert.deepEqual(await runCommand('open-product', 'https://www.jd.com/', { url: '//item.jd.com/100001.html' }), done('https://item.jd.com/100001.html', '100001'));
+  assert.deepEqual(await runCommand('open-product', 'https://www.jd.com/', { sku: '100002' }), done('https://item.jd.com/100002.html', '100002'));
+  assert.deepEqual(await runCommand('open-product', 'https://item.jd.com/100002.html', { sku: '100002' }), { status: 'success', productUrl: 'https://item.jd.com/100002.html', sku: '100002' });
+  assert.equal((await runCommand('open-product', 'https://www.jd.com/', { url: 'https://item.jd.com/100001.html', sku: '100002' })).error, 'Invalid URL');
+  assert.equal((await runCommand('open-product', 'https://www.jd.com/', { sku: '100002x' })).error, 'Invalid SKU');
   assert.equal((await runCommand('open-product', 'https://www.jd.com/', { url: 'https://www.example.com/item.jd.com/1.html' })).error, 'Invalid URL');
 });
 
