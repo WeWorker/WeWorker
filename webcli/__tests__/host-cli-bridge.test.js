@@ -147,13 +147,15 @@ describe('host CLI bridge', () => {
     const snapshot = { name: 'example.com', digest: 'c'.repeat(64), profile: 'public' };
     vi.mocked(resolveAdapterCall).mockReturnValue({ snapshot, adapter: { source: 'builtin', manifest: { match: ['example.com'] } },
       command: { id: 'list', safety: 'read', runtime: 'extension', execution: { type: 'api', runtime: 'background' } } });
-    for (const [inputCode, outputCode] of [['HOST_CLI_AUTH_UNCERTAIN', 'HOST_CLI_AUTH_UNCERTAIN'], ['HOST_CLI_UNSUPPORTED_PLATFORM', 'HOST_CLI_UNSUPPORTED_PLATFORM'], ['HOST_CLI_IDENTITY_UNVERIFIED', 'HOST_CLI_IDENTITY_UNVERIFIED'], ['HOST_CLI_SECRET_STORE_UNAVAILABLE', 'HOST_CLI_SECRET_STORE_UNAVAILABLE'], ['HOST_CLI_AUTH_BUSY', 'HOST_CLI_AUTH_BUSY'], ['PRIVATE_CODE', 'HOST_CLI_FAILED']]) {
+    const connectionCodes = ['HOST_CLI_CONNECTION_REQUIRED', 'HOST_CLI_CONNECTION_REVOKED', 'HOST_CLI_ACCESS_DENIED'];
+    for (const [inputCode, outputCode] of [...connectionCodes.map(code => [code, code]), ['HOST_CLI_AUTH_UNCERTAIN', 'HOST_CLI_AUTH_UNCERTAIN'], ['HOST_CLI_UNSUPPORTED_PLATFORM', 'HOST_CLI_UNSUPPORTED_PLATFORM'], ['HOST_CLI_IDENTITY_UNVERIFIED', 'HOST_CLI_IDENTITY_UNVERIFIED'], ['HOST_CLI_SECRET_STORE_UNAVAILABLE', 'HOST_CLI_SECRET_STORE_UNAVAILABLE'], ['HOST_CLI_AUTH_BUSY', 'HOST_CLI_AUTH_BUSY'], ['PRIVATE_CODE', 'HOST_CLI_FAILED']]) {
       vi.mocked(executeHostCli).mockImplementationOnce(async () => { throw Object.assign(new Error('synthetic-secret'), { code: inputCode }); });
       const pending = bridge._requestNow({ type: 'call_tool', toolName: 'example.com.list', adapterSnapshot: snapshot }, 2000);
       const parentId = sent.at(-1).id;
       await bridge._handleHostCliRequest({ parentId, id: 'helper', payload: { args: {} } }, ws);
       expect(responses.at(-1).code).toBe(outputCode);
       expect(JSON.stringify(responses.at(-1))).not.toContain('synthetic-secret');
+      if (connectionCodes.includes(inputCode)) expect(responses.at(-1).error).toMatch(/官方工具|没有访问权限/);
       if (inputCode === 'HOST_CLI_AUTH_UNCERTAIN') expect(responses.at(-1).error).toContain('could not be confirmed');
       bridge._handleExtensionMessage({ type: 'call_tool_result', id: parentId, result: true }, ws);
       await pending;
@@ -200,7 +202,8 @@ describe('host CLI bridge', () => {
   it('does not reinterpret classified host errors as login problems or replay them', async () => {
     const bridge = Object.create(WebSocketBridge.prototype);
     bridge._siteLogin = vi.fn();
-    for (const code of ['HOST_CLI_OUTCOME_UNKNOWN', 'HOST_CLI_AUTH_UNCERTAIN', 'HOST_CLI_CONFIRMATION_REQUIRED']) {
+    for (const code of ['HOST_CLI_CONNECTION_REQUIRED', 'HOST_CLI_CONNECTION_REVOKED', 'HOST_CLI_ACCESS_DENIED',
+      'HOST_CLI_OUTCOME_UNKNOWN', 'HOST_CLI_AUTH_UNCERTAIN', 'HOST_CLI_CONFIRMATION_REQUIRED']) {
       bridge._callToolInner = vi.fn().mockRejectedValue(Object.assign(new Error('stopped'), { code, fromExtension: true }));
       await expect(bridge._callToolWithLogin('example.com.write', {}, null)).rejects.toMatchObject({ code });
       expect(bridge._callToolInner).toHaveBeenCalledTimes(1);

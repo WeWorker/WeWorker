@@ -1810,6 +1810,7 @@ export class WebSocketBridge extends EventEmitter {
     } catch (error) {
       const permittedCodes = new Set(['HOST_CLI_UNAVAILABLE', 'HOST_CLI_CONTEXT_INVALID', 'HOST_CLI_ALREADY_CALLED',
         'HOST_CLI_INVALID_ARGUMENT', 'HOST_CLI_AUTH_UNCERTAIN', 'HOST_CLI_UNSUPPORTED_PLATFORM', 'HOST_CLI_SECRET_STORE_UNAVAILABLE', 'HOST_CLI_AUTH_BUSY',
+        'HOST_CLI_CONNECTION_REQUIRED', 'HOST_CLI_CONNECTION_REVOKED', 'HOST_CLI_ACCESS_DENIED',
         'HOST_CLI_IDENTITY_UNVERIFIED', 'HOST_CLI_CANCELLED', 'HOST_CLI_CONFIRMATION_REQUIRED', 'HOST_CLI_OUTCOME_UNKNOWN', 'HOST_CLI_REQUIRED_FIELDS', 'AUTH_REQUIRED']);
       const code = permittedCodes.has(error?.code) ? error.code : 'HOST_CLI_FAILED';
       // Provider exceptions can contain credentials or child output. Only send
@@ -1819,6 +1820,9 @@ export class WebSocketBridge extends EventEmitter {
         HOST_CLI_AUTH_BUSY: 'Credential setup is already running for this account. Retry shortly.',
         HOST_CLI_AUTH_UNCERTAIN: 'Credential creation or storage could not be confirmed. Check the service before retrying; automatic retry is disabled.',
         HOST_CLI_UNSUPPORTED_PLATFORM: 'Secure credential storage is unavailable on this platform.',
+        HOST_CLI_CONNECTION_REQUIRED: '请先连接官方工具，无需重新登录网站。',
+        HOST_CLI_CONNECTION_REVOKED: '官方工具授权已失效，请核实工具授权。',
+        HOST_CLI_ACCESS_DENIED: '当前账号没有访问权限，无需重新登录。',
         HOST_CLI_IDENTITY_UNVERIFIED: 'The current account or saved credential identity could not be verified.',
         HOST_CLI_OUTCOME_UNKNOWN: 'The write outcome is unknown. Check the target before retrying.',
         HOST_CLI_CONFIRMATION_REQUIRED: 'Confirmation is required before this operation.',
