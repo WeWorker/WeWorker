@@ -74,6 +74,14 @@ it.each(['cancel', 'timeout'])('releases the original lease after login %s witho
   expect(calls).toEqual(['allocate', 'login:first', 'release:first'])
 })
 
+it.each(['HOST_CLI_CONNECTION_REQUIRED', 'HOST_CLI_CONNECTION_REVOKED', 'HOST_CLI_ACCESS_DENIED',
+  'HOST_IDENTITY_MISMATCH', 'HOST_DEVICE_NETWORK', 'HOST_DEVICE_REVOKED'])('does not open a login page for %s', async code => {
+  const { calls, withDesktopHost } = await fixture(() => { throw Error('Unexpected login') })
+  const output = { stdout: JSON.stringify({ error: { code } }) }
+  expect(await withDesktopHost(request, async () => output)).toBe(output)
+  expect(calls).toEqual(['allocate', 'release:first'])
+})
+
 it('never renews a write when the session expires', async () => {
   const { calls, withDesktopHost } = await fixture(() => { throw Error('Unexpected login') })
   const run = vi.fn(async () => expired)

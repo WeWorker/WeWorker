@@ -37,7 +37,7 @@ function SiteAccounts({ entry, busy, change }) {
 }
 
 /** Settings → 网站登录: state per website, manual login, and auto-login preferences. */
-export default function SiteLoginSettings() {
+export default function SiteLoginSettings({ manageApps } = {}) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
@@ -70,7 +70,7 @@ export default function SiteLoginSettings() {
     // the existing login controls look as if they were removed.
     let disposed = false
     void refresh(false).then((initialStatus) => {
-      if (!disposed && initialStatus) void refresh(true)
+      if (!disposed && initialStatus && !initialStatus.device) void refresh(true)
     })
     const unsubscribe = api?.onSiteAuthEvent?.(() => { void refresh(false) })
     return () => {
@@ -81,13 +81,20 @@ export default function SiteLoginSettings() {
     }
   }, [api, refresh])
 
+  useEffect(() => {
+    if (status?.device?.state !== 'waiting') return
+    const timer = setTimeout(() => { void refresh(false) }, 2000)
+    return () => clearTimeout(timer)
+  }, [status, refresh])
+
   if (!api?.siteAuthControl) return null
   const act = async (key, work) => {
     setBusy(key)
     try {
       const result = await work()
       await refresh(false)
-      if (result === false || result?.ok === false || result?.logged_in === false) setError('请检查网站登录状态，并核对当前账号。')
+      if (key === 'connect_device' && !result?.ok) setError('未完成统一登录，本次连接已结束。')
+      else if (result === false || result?.ok === false || result?.logged_in === false) setError('请检查网站登录状态，并核对当前账号。')
     } catch (err) {
       setError(status?.mode === 'embedded'
         ? '操作未完成，请检查当前网站任务和账号。'
@@ -104,7 +111,22 @@ export default function SiteLoginSettings() {
     void act(entry.site, () => api.siteAuthControl('forget_credential', { site: entry.site }))
   }
 
-  const sites = status?.sites || []
+  const device = status?.device
+  const connecting = busy === 'connect_device' || device?.state === 'waiting'
+  const deviceState = connecting ? 'waiting' : device?.state
+  const descriptions = {
+    active: ['已连接', '使用支持统一登录的网站时，会自动核对当前身份。'],
+    expired: ['授权到期', '重新连接后即可继续查询。'],
+    none: ['未连接', '在官方页面核对设备指纹并确认一次，后续查询会复用授权。'],
+    waiting: ['等待确认', '请在官方页面核对设备指纹并确认，完成后会自动继续。'],
+    missing: ['缺少登录工具', '请联系管理员安装企业统一登录工具，然后刷新状态。'],
+    update: ['版本不匹配', '请联系管理员检查登录工具版本。'],
+    revoked: ['授权被撤销', '请先确认设备安全并联系管理员恢复授权。'],
+    disabled: ['设备不可用', '请联系管理员核实设备登记状态。'],
+  }
+  const [label, help] = descriptions[deviceState] || ['暂时无法连接', '请检查网络和登录工具后刷新。']
+  const sites = (status?.sites || []).filter(entry => !device || entry.flow || entry.accounts?.length)
+
   const embedded = status?.mode === 'embedded'
   const changeAccount = async (entry, action, account) => {
     if (busy || entry.flow || !embedded || entry.canManageAccounts !== true) return
@@ -140,12 +162,28 @@ export default function SiteLoginSettings() {
   }
   return (
     <div className="settings-group website-connections">
+      {device && (
+        <div className="settings-row device-login">
+          <div className="settings-row-main">
+            <div className="settings-row-text">
+              <div className="settings-row-title">OA 统一登录 <span role="status" data-connected={deviceState === 'active'}>{label}</span></div>
+              <div className="settings-row-desc">{help}</div>
+            </div>
+            <div className="settings-row-control">
+              {connecting ? <button className="settings-btn settings-btn-secondary" type="button"
+                onClick={() => act('cancel_device', () => api.siteAuthControl('cancel_device'))}>取消连接</button>
+                : ['none', 'expired'].includes(deviceState) && <button type="button" className="settings-btn settings-btn-primary"
+                  disabled={!!busy} onClick={() => act('connect_device', () => api.siteAuthControl('connect_device'))}>连接 OA</button>}
+            </div>
+          </div>
+        </div>
+      )}
       <div className="settings-row">
         <div className="settings-row-main">
           <div className="settings-row-text">
-            <div className="settings-row-title">网站登录</div>
+            <div className="settings-row-title">{device ? '单独连接' : '网站登录'}</div>
             <div className="settings-row-desc">
-              {embedded
+              {device ? '需要单独登录时，会在查询中打开对应网站。部分官方工具还需单独授权。' : embedded
                 ? '请在内置网页完成登录。账号由网站核对，验证之前不会继续查询。'
                 : '网站操作遇到未登录时，WeWorker 会自动打开登录页并在你完成后继续任务。'}
               {!embedded && status && !status.autologinSupported && ' 当前系统暂不支持保存密码，自动登录不可用。'}
@@ -157,60 +195,73 @@ export default function SiteLoginSettings() {
         </div>
         {error && <div role="alert" style={{ marginTop: 8, fontSize: 12, color: 'var(--error, #ef4444)' }}>{error}</div>}
       </div>
-      {status && !sites.length && <p>当前没有配置可连接的网站。</p>}
-      {sites.map((entry) => {
-        const state = describeLoginState(entry)
-        const manage = embedded && entry.canManageAccounts === true && Array.isArray(entry.accounts)
-        const auto = entry.autologin || {}
-        const autologinAllowed = !embedded && auto.allowed !== false && auto.mode !== 'off'
-        const control = action => act(entry.site, () => api.siteAuthControl(action, {
-          site: entry.site,
-          ...(manage && !entry.flow && entry.browserProfile ? { browserProfile: entry.browserProfile } : {}),
-        }))
-        return (
-          <div key={entry.site} className="settings-row">
-            <div className="settings-row-main">
-              <div className="settings-row-text">
-                <div className="settings-row-title">
-                  {entry.name}
-                  <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 500, color: STATE_COLORS[state.tone] }}>{state.text}</span>
-                </div>
-                <div className="settings-row-desc">{entry.site} · {embedded ? (manage && !entry.browserProfile ? '未选择账号' : entry.accountLabel || '账号待核实') : describeAutologin(entry)}</div>
-              </div>
-              <div className="settings-row-control" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                {embedded && entry.flow ? <>
-                  <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
-                    disabled={!!busy} onClick={() => control('show_login')}>查看网页</button>
-                  <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
-                    disabled={!!busy} onClick={() => control('check')}>我已登录</button>
-                  <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost"
-                    disabled={!!busy} onClick={() => control('cancel')}>取消登录</button>
-                </> : (!manage || entry.browserProfile) && <>
-                  {embedded && <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost" disabled={!!busy}
-                    onClick={() => control('check')}>重新验证</button>}
-                  <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" disabled={!!busy || !!entry.flow}
-                    onClick={() => control('login')}>登录</button>
-                </>}
-                {auto.supported && autologinAllowed && auto.configured && (
-                  <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost" disabled={busy === entry.site}
-                    onClick={() => setDialog({ site: entry.site, name: entry.name, autologinMode: auto.mode })}>更新密码</button>
-                )}
-                {!embedded && auto.supported && auto.configured && (
-                  <button data-app-button="action" data-variant="danger" type="button" className="settings-btn settings-btn-ghost" disabled={busy === entry.site} onClick={() => forget(entry)}>删除密码</button>
-                )}
-                {auto.supported && autologinAllowed && (
-                  <AppSwitch aria-label={`${entry.name} 自动登录`} checked={auto.enabled === true} disabled={busy === entry.site}
-                    onChange={(event) => toggleAutologin(entry, event.target.checked)} />
-                )}
-              </div>
-            </div>
-            {manage && <SiteAccounts entry={entry} busy={!!busy} change={(action, account) => changeAccount(entry, action, account)} />}
-          </div>
-        )
-      })}
+      {status && !device && !sites.length && <p>当前没有配置可连接的网站。</p>}
+      {device && sites.length > 0 && <details className="website-accounts" open={sites.some(entry => entry.flow) || undefined}>
+        <summary>管理网站账号（{sites.length}）</summary>
+        {renderSites()}
+      </details>}
+      {!device && renderSites()}
+      {device && manageApps && <div className="settings-row"><div className="settings-row-main">
+        <div className="settings-row-text"><div className="settings-row-title">外部应用访问</div>
+          <div className="settings-row-desc">仅已配对并获得授权的应用可以使用工具。本机查询无需配对。</div></div>
+        <button type="button" className="settings-btn settings-btn-secondary" onClick={manageApps}>管理授权</button>
+      </div></div>}
       {dialog && (
         <AutoLoginDialog site={dialog.site} name={dialog.name} autologinMode={dialog.autologinMode} onClose={() => setDialog(null)} onSaved={() => { void refresh(false) }} />
       )}
     </div>
   )
+
+  function renderSites() {
+    return sites.map((entry) => {
+      const state = describeLoginState(entry)
+      const manage = embedded && entry.canManageAccounts === true && Array.isArray(entry.accounts)
+      const auto = entry.autologin || {}
+      const autologinAllowed = !embedded && auto.allowed !== false && auto.mode !== 'off'
+      const control = action => act(entry.site, () => api.siteAuthControl(action, {
+        site: entry.site,
+        ...(manage && !entry.flow && entry.browserProfile ? { browserProfile: entry.browserProfile } : {}),
+      }))
+      return (
+        <div key={entry.site} className="settings-row">
+          <div className="settings-row-main">
+            <div className="settings-row-text">
+              <div className="settings-row-title">
+                {entry.name}
+                <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 500, color: STATE_COLORS[state.tone] }}>{state.text}</span>
+              </div>
+              <div className="settings-row-desc">{entry.site} · {embedded ? (manage && !entry.browserProfile ? '未选择账号' : entry.accountLabel || '账号待核实') : describeAutologin(entry)}</div>
+            </div>
+            <div className="settings-row-control" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              {embedded && entry.flow ? <>
+                <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+                  disabled={!!busy} onClick={() => control('show_login')}>查看网页</button>
+                <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+                  disabled={!!busy} onClick={() => control('check')}>我已登录</button>
+                <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost"
+                  disabled={!!busy} onClick={() => control('cancel')}>取消登录</button>
+              </> : (!manage || entry.browserProfile) && <>
+                {embedded && <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost" disabled={!!busy}
+                  onClick={() => control('check')}>重新验证</button>}
+                <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary" disabled={!!busy || !!entry.flow}
+                  onClick={() => control('login')}>登录</button>
+              </>}
+              {auto.supported && autologinAllowed && auto.configured && (
+                <button data-app-button="action" type="button" className="settings-btn settings-btn-ghost" disabled={busy === entry.site}
+                  onClick={() => setDialog({ site: entry.site, name: entry.name, autologinMode: auto.mode })}>更新密码</button>
+              )}
+              {!embedded && auto.supported && auto.configured && (
+                <button data-app-button="action" data-variant="danger" type="button" className="settings-btn settings-btn-ghost" disabled={busy === entry.site} onClick={() => forget(entry)}>删除密码</button>
+              )}
+              {auto.supported && autologinAllowed && (
+                <AppSwitch aria-label={`${entry.name} 自动登录`} checked={auto.enabled === true} disabled={busy === entry.site}
+                  onChange={(event) => toggleAutologin(entry, event.target.checked)} />
+              )}
+            </div>
+          </div>
+          {manage && <SiteAccounts entry={entry} busy={!!busy} change={(action, account) => changeAccount(entry, action, account)} />}
+        </div>
+      )
+    })
+  }
 }

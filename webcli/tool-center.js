@@ -36,7 +36,8 @@ export function planTool(adapter, command, args = {}) {
   const session = http ? !!command.http?.cookies : true;
   return { runner: toolkit ? 'toolkit' : http ? 'http' : usesBackgroundExecution(command, args) ? 'background' : 'page',
     auth: http && !session ? (command.http?.auth ? 'http' : 'none') : 'browser',
-    needsBrowserSession: session, needsPage: !http && !usesBackgroundExecution(command, args), accountRequired: session };
+    needsBrowserSession: session, needsPage: !http && !usesBackgroundExecution(command, args), accountRequired: session,
+    loginRequired: http ? session || !!command.http?.auth : adapter.manifest?.requires_auth !== false };
 }
 
 export async function runOfficial(match, args, { signal, accountId, credentials, markWriteDispatched, check } = {}) {
@@ -96,7 +97,7 @@ function snapshot(policy, host = {}) {
       profile: catalog.profile, digest: adapter.digest, schema: command.schema || {}, aliases: command.aliases || [],
       title: command.title || command.id, description: command.description || '', enabled, available, safety: command.safety,
       previousVersion: policy.versions[id],
-      reason: !available ? (plan.runner === 'blocked' ? '版本不兼容' : '需要已绑定的宿主') : undefined,
+      reason: !available ? (plan.runner === 'blocked' ? '版本不兼容' : '当前环境无法运行此工具') : undefined,
       canPreview: direct && plan.auth === 'none' && command.safety === 'read' && !command.schema?.required?.length,
       canGrantDesktop: direct && plan.accountRequired === true && command.safety === 'read',
       async invoke(context) {
@@ -131,8 +132,8 @@ function view(policy) {
   const agents = policy.agents.map(({ id, name }) => ({ id, name }));
   const accounts = [{ id: 'local', label: '本机免登录工具' }, ...policy.accounts.map(({ id, label }) => ({ id, label }))];
   return { revision, agents, accounts,
-    tools: tools.map(({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired, canGrantDesktop }) =>
-      ({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired, canGrantDesktop })),
+    tools: tools.map(({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired, loginRequired, canGrantDesktop }) =>
+      ({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired, loginRequired, canGrantDesktop })),
     grants: policy.grants.filter(grant => tools.some(tool => tool.id === grant.toolId && grant.identity === toolIdentity(tool)))
       .map(({ identity, ...grant }) => grant) };
 }

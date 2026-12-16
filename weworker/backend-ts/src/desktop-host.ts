@@ -78,7 +78,7 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
   // Only approved foreground chat writes can request a native file picker.
   const interactiveFiles = Boolean(workId && request.requireEmbedded && writeAuthorized && grant.write
     && (grant.runner === 'page' || grant.runner === 'background'))
-  let lease = await broker({ ...grant, sessionId, taskId: randomUUID(), interactiveFiles }, signal)
+  let lease = await broker({ ...grant, sessionId, taskId: randomUUID(), interactiveFiles }, signal, grant.write ? 5000 : 330000)
   for (let attempt = 0; ; attempt++) {
     if (!lease.id) throw denied('HOST_BINDING_CHANGED')
     const id = lease.id

@@ -44,3 +44,18 @@
     max-width: 100%;
   }
 }
+
+.device-login [role="status"] {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+
+.device-login [data-connected="true"] {
+  color: var(--success, #168052);
+}

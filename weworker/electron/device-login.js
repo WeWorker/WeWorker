@@ -1,0 +1,78 @@
+import { fail } from './browser-session.js'
+
+// The deployment owns the credential. Only a scoped read function can cross
+// into a task, never CLI output, request headers or an authenticated profile.
+export function deviceLogin(driver, dialog) {
+  if (!driver) return null
+  let checking
+  let pending
+  let controller
+  let generation = 0
+  const status = async () => {
+    if (pending) return { state: 'waiting' }
+    try {
+      checking ??= driver.status().finally(() => { checking = undefined })
+      const state = await checking
+      return { state: ['active', 'expired', 'none', 'revoked', 'disabled', 'missing', 'update'].includes(state) ? state : 'unavailable' }
+    } catch { return { state: 'unavailable' } }
+  }
+  const cancel = () => {
+    generation++
+    controller?.abort()
+  }
+  const connect = async () => {
+    if (!pending) {
+      const current = controller = new AbortController()
+      const { signal } = current
+      pending = (async () => {
+        const state = await driver.status()
+        if (state === 'active') return
+        if (!['expired', 'none'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
+        signal.throwIfAborted()
+        const fingerprint = await driver.fingerprint()
+        if (!/^[a-f0-9]{16,64}$/i.test(fingerprint)) fail('HOST_DEVICE_UNAVAILABLE', '设备信息无法验证。')
+        signal.throwIfAborted()
+        const { response } = await dialog.showMessageBox({
+          type: 'question', message: '连接 OA 后继续', buttons: ['取消', '打开官方授权页'],
+          defaultId: 0, cancelId: 0,
+          detail: '请核对设备指纹 ' + fingerprint + '，一致后在官方页面选择授权时长并确认。授权完成后会继续当前查询。',
+        })
+        if (response !== 1 || signal.aborted) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
+        await driver.authorize(signal)
+        signal.throwIfAborted()
+      })().finally(() => { pending = controller = undefined })
+    }
+    await pending
+  }
+  return {
+    status, cancel, connect,
+    waiting: () => Boolean(pending),
+    independent: site => driver.independent(site),
+    async bind(site, grant, signal, current) {
+      if (grant.write !== false || grant.runner !== 'background' || !site || !signal) return
+      const rule = driver.rule(site, grant)
+      if (!rule) return
+      const epoch = generation
+      const guard = () => {
+        if (signal.aborted || !current() || generation !== epoch) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
+      }
+      guard()
+      const { state } = await status()
+      guard()
+      if (state !== 'active') {
+        if (state === 'revoked' || state === 'disabled') fail('HOST_DEVICE_REVOKED', '设备授权已失效。')
+        if (!['none', 'expired', 'waiting'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
+        await connect()
+        guard()
+      }
+      const read = await driver.open(rule, signal)
+      guard()
+      return async (url, options) => {
+        guard()
+        const result = await read(url, options)
+        guard()
+        return result
+      }
+    },
+  }
+}

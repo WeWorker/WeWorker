@@ -40,7 +40,13 @@ export function createHostHelpers(match, args, send, controller = new AbortContr
           } });
       } catch (error) {
         const code = /^(HOST_CLI_[A-Z_]+|AUTH_REQUIRED)$/.test(error?.code) ? error.code : 'HOST_CLI_FAILED';
-        throw hostError(code, code === 'AUTH_REQUIRED' ? 'Sign in to the service before retrying.' : 'Host CLI operation failed; it was not retried.');
+        const message = {
+          HOST_CLI_CONNECTION_REQUIRED: '请先连接官方工具，无需重新登录网站。',
+          HOST_CLI_CONNECTION_REVOKED: '官方工具授权已失效，请核实工具授权。',
+          HOST_CLI_ACCESS_DENIED: '当前账号没有访问权限，无需重新登录。',
+          AUTH_REQUIRED: 'Sign in to the service before retrying.',
+        }[code];
+        throw hostError(code, message || 'Host CLI operation failed; it was not retried.');
       }
     }
     if (['backend_file_read', 'backend_xlsx_read'].includes(action)) {

@@ -16,6 +16,28 @@ export function isWebcliCall(tool: string, input: Record<string, unknown>) {
   return /(?:^|[\\/\s;|&'"(])(?:webcli|webgo)(?:\.(?:cmd|ps1|exe|sh))?["']?\s+call(?:\s|$)/i.test(String(input?.command ?? ''))
 }
 
+const connectionErrors: Record<string, string> = {
+  HOST_CLI_CONNECTION_REQUIRED: '此查询还需要连接官方工具。请在工具中心核对账号和授权范围，无需重复登录网站。',
+  HOST_CLI_CONNECTION_REVOKED: '官方工具授权已失效，请联系管理员恢复工具授权。无需重新登录网站。',
+  HOST_CLI_ACCESS_DENIED: '当前账号没有查看权限，请向管理员申请权限。无需重新登录。',
+  HOST_ACCESS_DENIED: '当前账号没有查看权限，请向管理员申请权限。无需重新登录。',
+  HOST_CLI_IDENTITY_UNVERIFIED: '工具账号与当前身份不一致。请核对账号后再查询。',
+  HOST_IDENTITY_MISMATCH: '网站返回的身份与当前账号不一致，已停止查询。',
+  HOST_DEVICE_REVOKED: '设备授权已失效，请先核实设备安全和授权状态。',
+  HOST_DEVICE_EXPIRED: '统一登录已到期，请在账号与连接中重新连接。',
+  HOST_DEVICE_NETWORK: '暂时无法连接网站，请检查网络。无需重新登录。',
+  HOST_DEVICE_UNVERIFIED: '无法核实网站身份或业务权限，本次查询已停止。',
+  HOST_DEVICE_UNAVAILABLE: '统一登录暂不可用，请在账号与连接中检查状态。',
+  HOST_DEVICE_CANCELLED: '已取消统一登录，未继续查询。',
+  HOST_LOGIN_CANCELLED: '已取消网站登录，未继续查询。',
+}
+function connectionIssue(value: unknown) {
+  const result = value as { ok?: boolean; error?: { code?: string }; code?: string }
+  if (result?.ok === true) return
+  const code = result?.error?.code ?? result?.code
+  if (code && Object.hasOwn(connectionErrors, code)) return { code, error: connectionErrors[code] }
+}
+
 type Selected = { revision: string; safety: 'read' | 'write'; boundRead?: boolean }
 type BusinessCall = { name: string; args: Record<string, unknown> }
 type DesktopView = { revision: string; tools: { id: string; enabled: boolean; available: boolean; safety: string; canGrantDesktop?: boolean }[] }
@@ -137,17 +159,22 @@ export class DesktopToolTurn {
         return result
       } catch (error) {
         if ((error as {code?: string})?.code === 'AUTH_REQUIRED') {
-          return { code: 'AUTH_REQUIRED', error: '请在工具中心核对本机对话的只读授权和账号登录状态。' }
+          return { code: 'AUTH_REQUIRED', error: '请在工具中心核对官方工具账号并授权本机对话读取。无需重新登录网站或配对外部应用。' }
         }
-        return { error: '读取未完成，请检查工具版本和授权状态。' }
+        return connectionIssue(error) ?? { error: '读取未完成，请检查工具版本和授权状态。' }
       }
     }
     try {
       const raw = await this.dispatch(call.name, JSON.stringify(call.args), this.workId,
         { signal: this.signal, writeAuthorized: write, requireEmbedded: true })
       this.signal.throwIfAborted()
-      return JSON.parse(raw) as unknown
-    } catch {
+      const output = JSON.parse(raw)
+      return (!write && connectionIssue(output)) || output
+    } catch (error) {
+      if (!write) {
+        const issue = connectionIssue(error)
+        if (issue) return issue
+      }
       return write ? { code: 'OUTCOME_UNKNOWN', error: '写入结果待核实，请先检查目标状态，禁止重试。' }
         : { error: '读取未完成，请检查工具和登录状态。' }
     }

@@ -83,7 +83,7 @@ export class EmbeddedTask {
       throw error
     }
     // A number of sites use the same root URL before and after login.
-    if (this.phase !== 'login' && (loginPath.test(url.pathname) || (isLogin && loginUrl.pathname !== '/'))) {
+    if (this.phase !== 'login' && (loginPath.test(url.pathname) || (isLogin && loginUrl.pathname !== '/' && this.grant.homepageUrl !== loginUrl.href))) {
       fail('AUTH_REQUIRED', '请在真实网站完成登录。')
     }
     return url
@@ -191,6 +191,11 @@ export class EmbeddedTask {
   }
 
   async helper(action, payload, grant, check = () => this.assertPage()()) {
+    if (this.deviceRead) {
+      if (action === 'cookies_get') return { cookies: [] }
+      if (action !== 'backend_fetch') fail('HOST_SCOPE_DENIED', 'Unsupported operation.')
+      return this.deviceRead(this.scope(payload.url, grant.origins), { ...(payload.options ?? payload), signal: this.signal })
+    }
     if (action === 'backend_fetch' || (action === 'browser_fetch' && !this.contents)) return sessionFetch(this.session, payload, this.scope, grant, this.signal)
     if (action === 'cookies_get') return readCookies(this.session, payload, this.scope, grant)
     if (action === 'download') {
@@ -262,6 +267,10 @@ export class EmbeddedTask {
     if (grant.resumed && !this.isCurrent()) fail('HOST_BINDING_CHANGED', '登录后任务已变化。')
     this.signal = signal
     const dispatch = async () => {
+      if (this.deviceRead && message.operation !== 'adapter.helper') {
+        if (message.operation === 'adapter.fetch') return this.helper('backend_fetch', message, grant)
+        fail('HOST_SCOPE_DENIED', 'Unsupported operation.')
+      }
       if (message.operation === 'browser') return this.browser(message.command, message.args || {}, grant)
       if (message.operation === 'adapter.fetch') return sessionFetch(this.session, message, this.scope, grant, signal)
       if (message.operation === 'adapter.helper') return this.helper(message.action, message.payload || {}, grant)
@@ -297,12 +306,8 @@ export class EmbeddedTask {
     if (action === 'show') return this.show()
     if (action === 'verify' && this.phase === 'login') {
       if (this.loginOffline || this.openingLogin) return false
-      if (!this.contents || !(await this.verify(this))) {
-        this.message = '仍未核实当前账号，请在网站完成登录后再试。'
-        return false
-      }
-      this.resolveLogin(true)
-      return true
+      this.verifying ??= this.verifyLogin().finally(() => { this.verifying = undefined })
+      return this.verifying
     }
     if (action === 'takeover' && this.phase === 'running' && this.contents && !this.offscreen && !this.pause) {
       this.pause = new Promise(resolve => { this.continue = resolve })
@@ -340,10 +345,20 @@ export class EmbeddedTask {
     fail('HOST_INVALID_TASK', '当前操作不可用。')
   }
 
+  async verifyLogin() {
+    if (!this.contents || !(await this.verify(this))) {
+      this.message = '等待网站确认登录状态，验证成功后将继续查询。'
+      return false
+    }
+    if (this.released || !this.isCurrent() || this.phase !== 'login') return false
+    this.resolveLogin(true)
+    return true
+  }
+
   async loadLogin() {
     const url = this.validate(this.grant.loginUrl)
     const page = this.createPage()
-    const interactive = this.grant.sessionId === 'settings'
+    const interactive = this.grant.sessionId === 'settings' || this.needsLogin === true
     this.loginOffline = false
     this.openingLogin = true
     try {
@@ -365,7 +380,7 @@ export class EmbeddedTask {
     } finally { this.openingLogin = false }
   }
 
-  async login() {
+  async login(autoVerify = false) {
     if (this.grant.write || !this.grant.loginUrl || this.pending || this.phase !== 'running' || this.released) fail('HOST_LOGIN_UNAVAILABLE', 'No login flow available.')
     this.closePage()
     this.violation = undefined
@@ -373,6 +388,20 @@ export class EmbeddedTask {
     const finished = new Promise(resolve => { this.resolveLogin = resolve })
     try {
       await this.loadLogin()
+      if (autoVerify && this.contents) {
+        // Login pages can complete in place. Only a successful read-only
+        // check may resume the task, never navigation or a cookie alone.
+        const poll = async () => {
+          while (!this.released && this.phase === 'login' && this.isCurrent()) {
+            await delay(4000, undefined, { signal: this.signal })
+            if (!this.isCurrent() || this.released || this.phase !== 'login') return
+            // Wait for the identity page to return before checking the site.
+            try { this.scope(this.contents.getURL(), this.grant.pageHosts) } catch { continue }
+            if (await this.action('verify')) return
+          }
+        }
+        void poll().catch(() => {})
+      }
       return await finished
     } finally {
       this.closePage()

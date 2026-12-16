@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module'
+import { deviceLogin } from './device-login.js'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -42,6 +44,16 @@ function loginScope(manifest) {
   const loginUrl = new URL(manifest.auth.login_url)
   if ((loginUrl.protocol !== 'https:' && !(loginUrl.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(loginUrl.hostname))) || loginUrl.username || loginUrl.password) fail('HOST_SCOPE_DENIED', '登录网址不受支持。')
   const loginHosts = [...origins, ...(manifest.auth.login_hosts || []), loginUrl.origin]
+  // A reviewed HTTPS homepage can carry an explicit non-default port.
+  if (manifest.homepage_url) {
+    const home = new URL(manifest.homepage_url)
+    if (home.protocol === 'https:' && home.port && manifest.match?.includes(home.hostname)
+        && !home.username && !home.password) {
+      loginHosts.push(home.origin)
+      pageHosts.push(home.origin)
+      origins.push(home.origin)
+    }
+  }
   return { origins, pageHosts, loginUrl: loginUrl.href, loginHosts, profile: manifest.profile, digest: manifest.digest }
 }
 
@@ -50,8 +62,9 @@ const stateKey = (site, accountId) => JSON.stringify([site.profile || 'public', 
 /** Local desktop authority. Only Backend receives the issuing key. Tasks use
  * separate per-invocation channels and only handles ever enter the renderer. */
 export async function createDesktopBrowserService({
-  electron, sdk, mode, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
+  electron, sdk, mode, identity, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
 }) {
+  const device = deviceLogin(identity, electron?.dialog)
   let selected = ''
   let selectionRevision = 0
   let picking = false
@@ -212,7 +225,7 @@ export async function createDesktopBrowserService({
     // Unknown is not a logout. Login and takeover still require explicit success.
     return result
   }
-  const allocate = async (input, internal = false) => {
+  const allocate = async (input, internal = false, requestSignal) => {
     if (tasks.size >= 32 || [...tasks.values()].some(task => task.grant.taskId === input.taskId)) {
       fail('HOST_BUSY', 'Task is already active.')
     }
@@ -267,6 +280,17 @@ export async function createDesktopBrowserService({
       isCurrent: () => !internal && (selected === grant.sessionId || grant.sessionId === 'settings'),
     })
     task.internal = internal
+    if (device && manifest && !internal && requestSignal && grant.manageAccount && !grant.write && !grant.resumed) {
+      const revision = selectionRevision
+      const current = () => !task.released && task.isCurrent() && revision === selectionRevision
+        && mode() === 'embedded' && siteFor(grant)?.name === manifest.name && !accounts.active(manifest.name)
+      // An explicitly selected website account always wins. Never substitute
+      // a device identity for it, or mix browser cookies with a managed read.
+      if (!accounts.active(manifest.name) && !drawers.has(manifest.name)) {
+        task.deviceRead = await device.bind(manifest, grant, requestSignal, current)
+        task.needsLogin = !task.deviceRead && task.isCurrent() && device.independent(manifest) && !!manifest.auth.check?.command
+      }
+    }
     if (!internal && grant.manageAccount) task.beginManual = () => {
       const restore = suspendAccount(task)
       if (enrolling.get(grant.siteName) === grant.accountId) enrolling.delete(grant.siteName)
@@ -304,6 +328,7 @@ export async function createDesktopBrowserService({
     const site = siteFor(task.grant)?.name
     if (!site) fail('HOST_LOGIN_UNAVAILABLE', '此网站尚未声明登录检查。')
     const { accountId, manageAccount, write, resumed } = task.grant
+    if (task.deviceRead) fail('HOST_DEVICE_EXPIRED', '统一登录未通过，请检查连接状态。')
     if (write || resumed || task.phase !== 'running' || task.pending || task.released) {
       fail('HOST_LOGIN_UNAVAILABLE', '此任务不能再请求登录。')
     }
@@ -312,7 +337,7 @@ export async function createDesktopBrowserService({
       ...(status === 'failed' && { message: '请检查网络。如果网站不允许内置登录，可在「设置 → 浏览器」选择其他模式后重新发起任务。' }) })
     send('waiting_user')
     try {
-      const verified = await task.login()
+      const verified = await task.login(device?.independent(siteFor(task.grant)) === true)
       send(verified ? 'logged_in' : 'cancelled')
       return { verified }
     } catch {
@@ -347,7 +372,23 @@ export async function createDesktopBrowserService({
       } catch (error) { close(); throw error }
     }
     if (mode() !== 'embedded') return { legacy: true }
-    const lease = await allocate(request)
+    const revision = selectionRevision
+    const lease = await allocate(request, false, signal)
+    const task = get(lease.id)
+    if (task.needsLogin) {
+      signal.addEventListener('abort', task.close, { once: true })
+      try {
+        if (signal.aborted || !task.isCurrent() || revision !== selectionRevision || !(await login(task)).verified
+          || !task.isCurrent() || signal.aborted || revision !== selectionRevision || mode() !== 'embedded'
+          || accounts.active(task.grant.siteName) !== task.grant.accountId) fail('HOST_LOGIN_CANCELLED', '登录已取消。')
+        const next = await allocate({ ...task.grant, taskId: randomUUID(), resumed: true })
+        if (signal.aborted || revision !== selectionRevision) {
+          tasks.get(next.id)?.close()
+          fail('HOST_BINDING_CHANGED', '任务已变化。')
+        }
+        return next
+      } finally { task.close() }
+    }
     if (signal.aborted) tasks.get(lease.id)?.close()
     return lease
   }, { maxBytes: 3 * 1024 * 1024 })
@@ -363,7 +404,14 @@ export async function createDesktopBrowserService({
     tasks: () => [...tasks.values()].filter(task => !task.internal).map(task => task.status()),
     hide() { targets?.hide(); for (const task of tasks.values()) task.hide() },
     select(sessionId) {
-      if (sessionId !== selected) { targets?.hide(); selectionRevision++ }
+      if (sessionId !== selected) {
+        if (device?.waiting() && selected) device.cancel()
+        targets?.hide()
+        selectionRevision++
+        for (const task of tasks.values()) {
+          if (task.grant.sessionId !== 'settings' && (task.deviceRead || task.phase === 'login')) task.close()
+        }
+      }
       selected = typeof sessionId === 'string' ? sessionId : ''
       for (const task of tasks.values()) if (task.grant.sessionId !== selected) task.hide()
     },
@@ -373,6 +421,10 @@ export async function createDesktopBrowserService({
       return await task.action(action)
     },
     async siteAuth(action, { site, browserProfile, refresh }) {
+      if (device && action === 'connect_device') {
+        try { await device.connect(); return { ok: true } } catch { return { ok: false } }
+      }
+      if (device && action === 'cancel_device') { device.cancel(); return { ok: true } }
       const entries = siteEntries()
       const pending = name => [...tasks.values()].find(task => task.grant.siteName === name
         && task.grant.manageAccount && task.phase === 'login' && task.isCurrent())
@@ -397,7 +449,7 @@ export async function createDesktopBrowserService({
           rows.push({ site: name, name, ...account, state: account.accounts.find(row => row.selected)?.state || 'unknown', flow: pending(name) ? 'waiting_user' : null,
             autologin: { mode: 'off', allowed: false, supported: false } })
         }
-        return { mode: 'embedded', sites: rows, autologinSupported: false }
+        return { mode: 'embedded', sites: rows, autologinSupported: false, ...(device && { device: await device.status() }) }
       }
       const manifest = entries.get(site)
       if (!manifest) fail('HOST_LOGIN_UNAVAILABLE', '无法核实该网站或账号。')
@@ -437,6 +489,7 @@ export async function createDesktopBrowserService({
       return { site, status: 'waiting_user' }
     },
     close() {
+      device?.cancel()
       for (const site of drawers.keys()) retireDrawer(site)
       targets?.close()
       for (const task of tasks.values()) task.close?.()
@@ -457,6 +510,8 @@ export async function startDesktopBrowser({ electron, repoRoot, mode, notify, us
   let sites
   return createDesktopBrowserService({
     electron, sdk, mode, notify, stateDir, userFilesDir,
+    identity: fs.existsSync(new URL('./device-provider.cjs', import.meta.url))
+      ? createRequire(import.meta.url)('./device-provider.cjs') : null,
     profile: env.WEWORKER_BUILD_PROFILE,
     sites: () => sites ??= sdk.builtinBrowserSites(env),
     drawerSites: () => sdk.builtinDrawerSites(env),

@@ -565,7 +565,7 @@ ipcMain.handle('site-auth:control', async (_event, action, payload) => {
   assertMainWindow(_event)
   const request = sanitizeSiteAuthRequest(action, payload)
   if (embedded()) return desktopBrowser.siteAuth(request.action, request.extra)
-  if (['add_account', 'select_account', 'disconnect'].includes(action)) throw new Error('仅内置浏览器支持管理网站账号。')
+  if (['connect_device', 'cancel_device', 'add_account', 'select_account', 'disconnect'].includes(action)) throw new Error('仅内置浏览器支持管理网站账号。')
   return browserClient.authRequest(request.action, request.extra, { timeoutMs: 60_000 })
 })
 let lastAuthNotification = null

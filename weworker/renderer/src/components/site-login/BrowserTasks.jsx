@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react'
 import '../welcome/tool-center.css'
 
 const phases = {
-  login: '请在网站中登录，完成后核对账号并继续读取。',
+  login: '请在打开的网站中登录。验证通过后会继续查询。',
   manual: '你正在接管网页，自动操作已暂停。',
   paused: '页面已变化，请先停止任务，核对网站状态。',
   running: '正在处理网站任务',

@@ -231,6 +231,31 @@ test('ignores the old session response if it resolves after switching', async t 
   assert.doesNotMatch(document.body.textContent, /旧会话/)
 })
 
+test('one device connection, passive status, independent account management and external grants', async t => {
+  installApi(t, () => Response.json(snapshot))
+  let state = 'expired'
+  const calls = []
+  window.electronAPI.siteAuthControl = async action => {
+    if (action === 'status') return {
+      mode: 'embedded', device: { state },
+      sites: [{ site: 'example.org', name: '未使用的网站', accounts: [] }],
+    }
+    calls.push(action)
+    state = 'active'
+    return { ok: true }
+  }
+  await mount(t, ToolCenter)
+  await click(button('网站连接'))
+  assert.deepEqual(calls, [])
+  assert.match(document.body.textContent, /授权到期/)
+  assert.doesNotMatch(document.body.textContent, /未使用的网站|登记宿主|外部 Agent/)
+  await click(button('连接 OA'))
+  assert.deepEqual(calls, ['connect_device'])
+  assert.match(document.body.textContent, /已连接/)
+  await click(button('管理授权'))
+  assert.match(document.body.textContent, /分开管理/)
+})
+
 test('keeps signed-in tools separate from account-free grants and uses the existing login interface', async t => {
   installApi(t, () => Response.json({
     ...snapshot, accounts: [{ id: 'local', label: '免登录' }],
@@ -250,7 +275,7 @@ test('keeps signed-in tools separate from account-free grants and uses the exist
   }
   await mount(t, ToolCenter)
   await click(document.querySelector('.tc-summary'))
-  assert.match(document.body.textContent, /需要宿主先登记可用账号/)
+  assert.match(document.body.textContent, /暂无可授权账号/)
   assert.equal(button('授予只读权限'), undefined)
   assert.equal(document.querySelector('select'), null)
   await click(button('网站连接'))

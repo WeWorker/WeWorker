@@ -87,13 +87,13 @@ function ToolDetail({ tool, data, busy, apply, result, id }) {
     <div className="tc-detail" id={id}>
       <p>{tool.description || '暂无用途说明'}</p>
       <p>来源 {sources[tool.source] || tool.source || '待核实'} · 版本 {tool.previousVersion && tool.previousVersion !== tool.version ? tool.previousVersion + ' → ' : ''}{tool.version || '待检查'}</p>
-      <p role="status">{tool.accountRequired ? '需要绑定账号' : '账号要求以工具声明为准'} · 站点验证 {result || '待检查'}</p>
+      <p role="status">{(tool.loginRequired ?? tool.accountRequired) ? (tool.canGrantDesktop ? '需要官方工具授权' : '使用时检查登录状态') : '无需登录'} · 站点验证 {result || '待检查'}</p>
       {tool.reason && <p>{tool.reason}</p>}
       <button type="button" disabled={busy} onClick={toggle}>{tool.enabled ? '禁用工具' : '启用工具'}</button>
       {tool.enabled && (
         <>
-          <h4>使用范围</h4>
-          {!accounts.length ? <p>需要宿主先登记可用账号。</p> : (
+          <h4>{tool.canGrantDesktop ? '本机与外部应用授权' : '外部应用授权'}</h4>
+          {!accounts.length ? <p>{tool.canGrantDesktop ? '尚未连接官方工具账号。请联系管理员开通后，再授权本机对话读取。' : '暂无可授权账号。本机查询无需配对外部应用。'}</p> : (
             <div className="tc-controls">
               <label>账号
                 <select value={accountId} disabled={busy} onChange={event => setAccountId(event.target.value)}>
@@ -105,11 +105,11 @@ function ToolDetail({ tool, data, busy, apply, result, id }) {
                 onClick={() => apply({ action: 'preview', toolId: tool.id, accountId })}>试用只读操作</button>}
             </div>
           )}
-          {!callers.length ? <p>需要宿主先登记可信的外部 Agent。</p> : accounts.length > 0 && (
+          {!callers.length ? <p>尚未配对外部应用。本机查询无需配对。</p> : accounts.length > 0 && (
             <div className="tc-controls">
-              <label>{tool.canGrantDesktop ? '授权对象' : '外部 Agent'}
+              <label>{tool.canGrantDesktop ? '授权对象' : '外部应用'}
                 <select value={agentId} disabled={busy} onChange={event => setAgentId(event.target.value)}>
-                  <option value="">选择调用方</option>
+                  <option value="">选择应用</option>
                   {callers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
               </label>
@@ -197,7 +197,7 @@ export default function ToolCenter() {
         </nav>
         {section !== 'sites' && <button type="button" disabled={busy} onClick={() => refresh()}>{busy ? '处理中…' : '刷新目录'}</button>}
       </div>
-      {section === 'sites' ? <SiteLoginSettings /> : (
+      {section === 'sites' ? <SiteLoginSettings manageApps={() => setSection('grants')} /> : (
         <>
           {error && <p role="alert">{error}</p>}
           {section === 'tools' && data && (
@@ -228,7 +228,7 @@ export default function ToolCenter() {
           )}
           {section === 'grants' && data && (
             <>
-              <p>在工具目录中选择工具、账号和调用方来授权。更换范围时，请先撤销旧授权。</p>
+              <p>在工具目录中选择工具和授权对象。外部应用的权限与本机对话分开管理。</p>
               <GrantList {...data} busy={busy} apply={apply} />
             </>
           )}
