@@ -9,6 +9,32 @@ import { sanitizeSiteAuthRequest } from '../site-auth-ipc.js'
 const site = 'example.com'
 const denied = { code: 'HOST_ACCOUNT_UNAVAILABLE' }
 
+test('a brief file lock retries the same account snapshot and a lasting lock never switches identity', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'account-lock-'))
+  const accounts = websiteAccounts(root, 'public')
+  const first = accounts.pending(site)
+  const second = accounts.pending(site)
+  accounts.verify(site, first)
+  accounts.verify(site, second)
+  const rename = fs.renameSync
+  const moved = []
+  let locked = 2
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    moved.push(src)
+    if (locked-- > 0) throw Object.assign(new Error('fixture busy'), { code: 'EBUSY' })
+    return rename(src, dest)
+  })
+  accounts.select(site, first)
+  assert.equal(moved.length, 3)
+  assert.equal(new Set(moved).size, 1)
+  assert.equal(websiteAccounts(root, 'public').active(site), first)
+  locked = Infinity
+  assert.throws(() => accounts.select(site, second), denied)
+  assert.ok(moved.length <= 7)
+  assert.equal(accounts.active(site), first)
+  assert.equal(websiteAccounts(root, 'public').active(site), first)
+})
+
 test('only verified website partitions can be selected, and retired ones never silently return', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-accounts-'))
   const accounts = websiteAccounts(root, 'public')

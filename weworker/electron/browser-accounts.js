@@ -8,6 +8,21 @@ const invalid = () => fail('HOST_ACCOUNT_UNAVAILABLE', '无法确认当前网站
 const name = number => '账号 ' + number
 const empty = () => ({ sequence: 0, selected: '', entries: [] })
 
+function replaceSnapshot(tmp, target) {
+  // A scanner can briefly hold either file just after close on Windows.
+  // Retry only the same local rename, never the login or upstream request.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, target)
+      return
+    } catch (error) {
+      const busy = error.code === 'EBUSY' || (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code))
+      if (!busy || attempt >= 3) invalid()
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 * (2 ** attempt))
+    }
+  }
+}
+
 /** Website connections are local, profile-specific references. Removing a
  * reference retires its partition. No browser data is copied or erased. */
 export function websiteAccounts(directory, profile) {
@@ -41,7 +56,7 @@ export function websiteAccounts(directory, profile) {
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
       const tmp = target + '.' + randomUUID()
       fs.writeFileSync(tmp, JSON.stringify({ version: 1, profile, records: [...next] }), { mode: 0o600, flag: 'wx' })
-      fs.renameSync(tmp, target)
+      replaceSnapshot(tmp, target)
     }
     records = next
   }

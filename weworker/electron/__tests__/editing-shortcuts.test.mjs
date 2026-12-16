@@ -12,6 +12,13 @@ async function openWindow(platform) {
   const calls = { menu: 'default', options: null, contextMenu: null, popup: null }
   const context = {
     process: { platform, env: { WEWORKER_E2E: '1' } },
+    electron: {},
+    browserDrawer: null,
+    createBrowserDrawer: (host, window, sites) => {
+      assert.equal(window, calls.window)
+      assert.equal(typeof sites, 'function')
+      return { window }
+    },
     Menu: {
       buildFromTemplate: items => Object.assign(items, {
         popup: options => { calls.contextMenu = items; calls.popup = options },
@@ -33,6 +40,7 @@ async function openWindow(platform) {
     path, fs: { existsSync: () => false },
   }
   await vm.runInNewContext(`${createWindow}\ncreateWindow()`, context)
+  assert.equal(context.browserDrawer.window, calls.window)
   return calls
 }
 
