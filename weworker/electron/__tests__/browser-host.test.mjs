@@ -113,6 +113,30 @@ test('a package or profile change invalidates a trusted discovery and a login bi
   assert.equal((await issue({ ...grant, taskId: randomUUID(), profile: 'other' })).error.code, 'HOST_BINDING_CHANGED')
 })
 
+test('inconclusive login checks cannot enroll an account or report a logout', async t => {
+  const site = { name: 'example.com', profile: 'public', digest: 'a'.repeat(64),
+    commands: [{ id: 'probe', safety: 'read', runtime: 'extension' }],
+    match: ['example.com'], auth: { login_url: 'https://example.com/login', check: { command: 'probe' } } }
+  let reply
+  const host = await createDesktopBrowserService({ sdk, mode: () => 'embedded', profile: 'public',
+    sites: new Map([[site.name, site]]), checkCommand: async () => reply })
+  t.after(() => host.close())
+  const check = async value => {
+    reply = value
+    const { logged_in } = await host.siteAuth('check', { site: site.name })
+    const { sites } = await host.siteAuth('status', {})
+    assert.equal(host.busy(), false)
+    return [logged_in, sites[0].state, sites[0].accounts.length]
+  }
+  assert.deepEqual(await check({ logged_in: null }), [null, 'unknown', 0])
+  assert.deepEqual(await check({ logged_in: true, identity: 'example' }), [true, 'logged_in', 1])
+  for (const unknown of [undefined, null, {}, { logged_in: 'true' }, { logged_in: null }]) {
+    assert.deepEqual(await check(unknown), [null, 'unknown', 1])
+  }
+  assert.deepEqual(await check({ logged_in: false }), [false, 'logged_out', 1])
+  assert.deepEqual(await check(false), [false, 'logged_out', 1])
+})
+
 test('confirmation markers cannot authorize writes, alter nested business data or change the bound identity', async () => {
   for (const marker of [undefined, false, true]) {
     const grant = { ...invocation(), write: true }

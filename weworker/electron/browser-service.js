@@ -141,7 +141,8 @@ export async function createDesktopBrowserService({
         taskId: randomUUID(), writeAuthorized: false, files: [], allowQueryPost: true }, true)
       try {
         const verified = await checkCommand(tool, probe.env, task.signal)
-        result = verified === true || verified?.logged_in === true
+        const status = typeof verified === 'boolean' ? verified : verified?.logged_in
+        result = typeof status === 'boolean' ? status : null
         identity = verified?.identity
       } finally { tasks.get(probe.id)?.close() }
     }
@@ -153,7 +154,8 @@ export async function createDesktopBrowserService({
       if (result && previous !== task.grant.accountId) targets?.forget(manifest.name)
     }
     states.set(stateKey(manifest, task.grant.accountId), result === true ? 'logged_in' : result === false ? 'logged_out' : 'unknown')
-    return result === true
+    // Unknown is not a logout. Login and takeover still require explicit success.
+    return result
   }
   const allocate = async (input, internal = false) => {
     if (tasks.size >= 32 || [...tasks.values()].some(task => task.grant.taskId === input.taskId)) {
@@ -391,12 +393,13 @@ export async function startDesktopBrowser({ electron, repoRoot, mode, notify, us
           env: childEnv, timeout: 30000, maxBuffer: 256 * 1024, windowsHide: true, signal,
         })
         const body = JSON.parse(stdout)
-        if (body.ok !== true || body.result?.logged_in !== true) return false
+        if (body.ok !== true || typeof body.result?.logged_in !== 'boolean') return null
+        if (!body.result.logged_in) return false
         const value = body.result
         const identity = [value.user_id, value.uid, value.id, value.user_name, value.username, value.email]
           .find(field => typeof field === 'string' && field.trim() || Number.isSafeInteger(field))
         return { logged_in: true, identity: identity === undefined ? undefined : String(identity) }
-      } catch { return false }
+      } catch { return null }
     },
   })
 }
