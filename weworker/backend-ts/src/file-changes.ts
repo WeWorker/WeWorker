@@ -92,6 +92,22 @@ export function withoutSymlinks(file: string): boolean {
     current = parent
   }
 }
+// Some Windows volumes report a padded size for the path. Only the opened
+// file describes the bytes a reader can actually consume.
+export function openRecordedFile(file: string) {
+  if (!withoutSymlinks(file)) throw new Error('Unsafe file path')
+  const entry = fs.lstatSync(file)
+  if (!entry.isFile()) throw new Error('Expected a regular file')
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0))
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile() || entry.ino !== stat.ino || entry.dev !== stat.dev) throw new Error('File changed')
+    return { fd, stat, entry }
+  } catch (error) {
+    fs.closeSync(fd)
+    throw error
+  }
+}
 export function comparable(snapshot: FileSnapshot): boolean {
   return snapshot.state === 'text' || snapshot.state === 'missing'
 }
@@ -127,16 +143,24 @@ export class FileChangeStore {
   }
 
   snapshot(file: string): FileSnapshot {
+    let fd: number | undefined
     try {
-      if (!withoutSymlinks(file)) return { state: 'unavailable' }
-      const stat = fs.lstatSync(file)
-      if (!stat.isFile()) return { state: 'unavailable' }
+      const opened = openRecordedFile(file)
+      fd = opened.fd
+      const { stat, entry } = opened
       const meta = { size: stat.size, modifiedAt: stat.mtimeMs }
       if (stat.size > MAX_SNAPSHOT_BYTES) return { state: 'too_large', ...meta }
-      const content = fs.readFileSync(file)
-      if (content.length > MAX_SNAPSHOT_BYTES) return { state: 'too_large', ...meta }
-      const finalStat = fs.statSync(file)
-      if (finalStat.size !== stat.size || finalStat.mtimeMs !== stat.mtimeMs) return { state: 'unavailable', ...meta }
+      const content = Buffer.alloc(stat.size)
+      for (let offset = 0; offset < content.length;) {
+        const count = fs.readSync(fd, content, offset, content.length - offset, offset)
+        if (!count) return { state: 'unavailable', ...meta }
+        offset += count
+      }
+      const finalStat = fs.fstatSync(fd)
+      const current = fs.lstatSync(file)
+      if (finalStat.size !== stat.size || finalStat.mtimeMs !== stat.mtimeMs || !current.isFile()
+        || current.dev !== entry.dev || current.ino !== entry.ino || current.size !== entry.size
+        || current.mtimeMs !== entry.mtimeMs) return { state: 'unavailable', ...meta }
       const hash = createHash('sha256').update(content).digest('hex')
       if (content.includes(0)) return { state: 'binary', hash, ...meta }
       try {
@@ -149,6 +173,8 @@ export class FileChangeStore {
       catch { return { state: 'binary', hash, ...meta } }
     } catch (error) {
       return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unavailable' }
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd)
     }
   }
 

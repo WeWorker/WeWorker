@@ -1659,6 +1659,21 @@ def create_app(
         from webwright.server.file_changes import FileChangeJournal
         exploration = task_store.read_exploration(exploration_id)
         file = FileChangeJournal(Path(exploration['output_dir'])).artifact(record_id, int(request.args.get('file', '0')))
+        entry = file.stat()
+        stream = file.open('rb')
+        try:
+            stat = os.fstat(stream.fileno())
+            if not os.path.samestat(entry, stat):
+                raise FileNotFoundError('Artifact changed')
+            if entry.st_size != stat.st_size:
+                # Use the logical length on filesystems with padded path sizes.
+                response = send_file(stream, download_name=file.name, as_attachment=True)
+                response.content_length = stat.st_size
+                return response
+        except BaseException:
+            stream.close()
+            raise
+        stream.close()
         return send_file(file, as_attachment=True)
 
     @app.get("/api/explorations/<exploration_id>/messages")

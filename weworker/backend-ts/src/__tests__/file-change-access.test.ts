@@ -34,6 +34,7 @@ it('downloads only an actual recorded file in the requested conversation', async
   const response = await get(`/works/example-work/file-changes/${id}/artifact?file=0`)
   expect(response.status).toBe(200)
   expect(response.headers.get('content-disposition')).toContain('attachment')
+  expect(response.headers.get('content-length')).toBe('6')
   expect(Buffer.from(await response.arrayBuffer())).toEqual(fs.readFileSync(file))
   expect((await get(`/works/other-work/file-changes/${id}/artifact`)).status).toBe(404)
   expect((await get(`/works/example-work/file-changes/${id}/artifact?file=100`)).status).toBe(404)

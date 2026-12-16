@@ -23,6 +23,16 @@ function event(type: string, id: string, tool = 'Edit', input: object = { file_p
 const invoke = (hook: any, input: any) => hook(input, input.tool_use_id, { signal: new AbortController().signal })
 
 describe('file change records', () => {
+  it('measures binary snapshots and the comparison limit in readable bytes', () => {
+    const file = path.join(workspace, 'attachment.pdf')
+    for (const size of [0, 6, 512 * 1024, 512 * 1024 + 1]) {
+      fs.writeFileSync(file, Buffer.alloc(size))
+      expect(store.snapshot(file)).toMatchObject({
+        size, state: size === 0 ? 'text' : size > 512 * 1024 ? 'too_large' : 'binary',
+      })
+    }
+  })
+
   it('observes custom tools, generated binary files and build outputs without a mutation-name whitelist', async () => {
     const hooks = createFileChangeHooks({ store, binding, canRead: async () => true })
     await invoke(hooks.preToolUse, event('PreToolUse', 'generate', 'mcp__example__generate_report', {}))

@@ -1,7 +1,7 @@
 import type { Express } from 'express'
 import fs from 'node:fs'
 import path from 'node:path'
-import { comparable, diffFileLines, fileChangeOperation, fileChanges, FileChangeStore, summarizeFileChange, withoutSymlinks, type FileSnapshot } from './file-changes.js'
+import { comparable, diffFileLines, fileChangeOperation, fileChanges, FileChangeStore, openRecordedFile, summarizeFileChange, type FileSnapshot } from './file-changes.js'
 
 const pageInteger = (value: unknown, fallback: number, maximum: number) => {
   if (value === undefined) return fallback
@@ -17,9 +17,21 @@ export function registerFileChangeRoutes(app: Express, options: { store?: FileCh
     if (!options.workExists(req.params.id)) { res.status(404).json({ detail: '对话不存在' }); return }
     try {
       const file = store.read(req.params.id, req.params.changeId)?.files[pageInteger(req.query.file, 0, 10_000)]
-      if (!file || !path.isAbsolute(file.path) || !withoutSymlinks(file.path) || !fs.statSync(file.path).isFile()) {
+      if (!file || !path.isAbsolute(file.path)) {
         res.status(404).json({ detail: '当前文件不存在或不可读取' }); return
       }
+      const { fd, entry, stat } = openRecordedFile(file.path)
+      if (entry.size !== stat.size) {
+        // sendFile derives Content-Length from the path, which would leave
+        // clients waiting past EOF on a volume reporting padded sizes.
+        const stream = fs.createReadStream(file.path, { fd, autoClose: true, end: Math.max(0, stat.size - 1) })
+        res.once('close', () => stream.destroy())
+        stream.once('error', () => res.destroy())
+        res.attachment(path.basename(file.path)).set('Content-Length', String(stat.size))
+        stream.pipe(res)
+        return
+      }
+      fs.closeSync(fd)
       res.download(file.path, path.basename(file.path), error => { if (error && !res.headersSent) res.status(404).json({ detail: '当前文件不可读取' }) })
     } catch { res.status(404).json({ detail: '当前文件不可读取' }) }
   })

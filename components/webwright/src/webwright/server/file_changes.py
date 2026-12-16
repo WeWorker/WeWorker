@@ -28,17 +28,22 @@ def snapshot(file: Path) -> dict:
     try:
         if not safe_path(file) or (file.exists() and not file.is_file()):
             return {'state': 'unavailable'}
-        stat = file.stat()
-        meta = {'size': stat.st_size, 'modifiedAt': stat.st_mtime_ns / 1_000_000}
-        if stat.st_size > MAX_BYTES:
-            return {'state': 'too_large', **meta}
+        entry = file.stat()
         with file.open('rb') as stream:
+            # A directory entry can include padding on Windows. The file
+            # handle reports the logical size used for reads and comparisons.
+            stat = os.fstat(stream.fileno())
+            if not os.path.samestat(entry, stat):
+                return {'state': 'unavailable'}
+            meta = {'size': stat.st_size, 'modifiedAt': stat.st_mtime_ns / 1_000_000}
+            if stat.st_size > MAX_BYTES:
+                return {'state': 'too_large', **meta}
             raw = stream.read(MAX_BYTES + 1)
-        after = file.stat()
-        if (stat.st_size, stat.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            after = os.fstat(stream.fileno())
+        if (not safe_path(file) or not os.path.samestat(entry, file.stat())
+                or (stat.st_size, stat.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
+                or len(raw) != stat.st_size):
             return {'state': 'unavailable', **meta}
-        if len(raw) > MAX_BYTES:
-            return {'state': 'too_large', **meta}
         meta['hash'] = hashlib.sha256(raw).hexdigest()
         if b'\0' in raw:
             return {'state': 'binary', **meta}

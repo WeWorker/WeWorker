@@ -33,6 +33,21 @@ def test_records_text_binary_deletion_and_noop_with_persistent_snapshots(tmp_pat
     assert journal.list()[-1]['files'][0]['operation'] == 'delete'
 
 
+def test_download_length_matches_readable_binary_content(tmp_path):
+    store, _, client = setup_records(tmp_path)
+    journal = FileChangeJournal(store.task_dir('exp_example'))
+    record = journal.begin('run_one', 1)
+    content = b'%PDF\x00\x01'
+    (journal.root / 'report.pdf').write_bytes(content)
+    journal.finish(record)
+    route = '/api/explorations/exp_example/file-changes/' + record['id'] + '/artifact?file=0'
+    with client.get(route) as response:
+        assert response.status_code == 200
+        assert response.content_length == len(content)
+        assert response.data == content
+        assert 'attachment' in response.headers['Content-Disposition']
+
+
 def test_routes_share_chat_contract_and_isolate_records(tmp_path):
     store, _, client = setup_records(tmp_path)
     journal = FileChangeJournal(store.task_dir('exp_example'))

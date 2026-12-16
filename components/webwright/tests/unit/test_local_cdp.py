@@ -10,13 +10,14 @@ import pytest
 from webwright.utils import local_cdp
 
 
-def test_default_user_data_dir_uses_webwright_home_on_windows() -> None:
+def test_default_user_data_dir_uses_webwright_home_on_windows(tmp_path: Path) -> None:
+    home = tmp_path / "webwright-home"
     result = local_cdp.default_user_data_dir(
         platform_name="nt",
-        environ={"WEBWRIGHT_HOME": "/tmp/webwright-home"},
+        environ={"WEBWRIGHT_HOME": str(home)},
     )
 
-    assert result == Path("/tmp/webwright-home/browser/profile").resolve()
+    assert result == (home / "browser" / "profile").resolve()
 
 
 def test_default_user_data_dir_uses_explicit_browser_profile() -> None:
