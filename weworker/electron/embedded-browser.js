@@ -191,6 +191,9 @@ export class EmbeddedTask {
   }
 
   async helper(action, payload, grant, check = () => this.assertPage()()) {
+    if (this.official && (action !== 'cookies_get' || payload.url !== this.official.origin + '/')) {
+      fail('HOST_SCOPE_DENIED', '此工具只能核实指定网站身份。')
+    }
     if (this.deviceRead) {
       if (action === 'cookies_get') return { cookies: [] }
       if (action !== 'backend_fetch') fail('HOST_SCOPE_DENIED', 'Unsupported operation.')
@@ -266,6 +269,7 @@ export class EmbeddedTask {
     if (this.released || this.phase !== 'running') fail('HOST_BUSY', 'This task is not ready.')
     if (grant.resumed && !this.isCurrent()) fail('HOST_BINDING_CHANGED', '登录后任务已变化。')
     this.signal = signal
+    if (this.official && (message.operation !== 'adapter.helper' || !this.isCurrent())) fail('HOST_SCOPE_DENIED', '此工具仅支持后台读取。')
     const dispatch = async () => {
       if (this.deviceRead && message.operation !== 'adapter.helper') {
         if (message.operation === 'adapter.fetch') return this.helper('backend_fetch', message, grant)
@@ -396,7 +400,7 @@ export class EmbeddedTask {
             await delay(4000, undefined, { signal: this.signal })
             if (!this.isCurrent() || this.released || this.phase !== 'login') return
             // Wait for the identity page to return before checking the site.
-            try { this.scope(this.contents.getURL(), this.grant.pageHosts) } catch { continue }
+            try { this.scope(this.contents.getURL(), this.official ? [new URL(this.grant.loginUrl).origin] : this.grant.pageHosts) } catch { continue }
             if (await this.action('verify')) return
           }
         }

@@ -87,6 +87,7 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
       const env: Record<string, string> = { WEBCLI_HOST_ENDPOINT: lease.env.WEBCLI_HOST_ENDPOINT,
         WEBCLI_HOST_TOKEN: lease.env.WEBCLI_HOST_TOKEN, WEBCLI_HOST_CONTEXT_V1: '1' }
       if (lease.env.WEBCLI_HOST_STATE_DIR) env.WEBCLI_HOST_STATE_DIR = lease.env.WEBCLI_HOST_STATE_DIR
+      if (grant.runner === 'provider' && !grant.write && lease.env.WEBCLI_HOST_USER_READ === '1') env.WEBCLI_HOST_USER_READ = '1'
       if (grant.runner === 'toolkit') {
         for (const channel of ['TARGET', 'MODE']) {
           const urlKey = 'WEBCLI_' + channel + '_ENDPOINT'

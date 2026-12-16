@@ -179,12 +179,25 @@ export async function createDesktopBrowserService({
     targets?.forget(siteName)
     return accounts.suspend(siteName, accountId)
   }
-  const siteFor = grant => {
+  const sourceFor = grant => {
     const tool = grant.toolId || grant.tool
     return [...siteEntries().values()].find(site => site.digest === grant.digest && site.profile === grant.profile
       && (site.commands.some(command => tool === site.name + '.' + command.id)
         || (grant.sessionId === 'settings' && tool === site.name + '.login')))
   }
+  // Reviewed read-only providers may authenticate against the same site.
+  // Keep command ownership and digest on the original package.
+  const officialFor = grant => {
+    if (!identity?.officialSession || grant.write !== false || grant.runner !== 'provider') return
+    const source = sourceFor(grant)
+    if (!source) return
+    const binding = identity.officialSession(source, grant, siteEntries())
+    if (binding && binding.site.name !== source.name && accounts.active(source.name)) {
+      fail('HOST_CLI_IDENTITY_UNVERIFIED', '请核对当前工具账号。')
+    }
+    return binding
+  }
+  const siteFor = grant => officialFor(grant)?.site || sourceFor(grant)
   const get = id => {
     const task = tasks.get(id)
     if (!task) fail('HOST_TASK_EXPIRED', '任务已结束。')
@@ -197,11 +210,16 @@ export async function createDesktopBrowserService({
     const check = manifest.auth?.check
     let result = null
     let identity
-    if (check?.cookies) {
+    if (task.official) {
+      const subject = await task.official.verify(task.session, task.signal)
+      if (!subject) return false
+      identity = subject
+      result = true
+    } else if (check?.cookies) {
       const { href: url } = sdk.scopedBrowserUrl(check.cookies.url, task.grant.loginHosts)
       result = cookieStatus(check.cookies, await task.session.cookies.get({ url }))
     }
-    if (result !== false && check?.command) {
+    if (!task.official && result !== false && check?.command) {
       const command = manifest.commands.find(item => item.id === check.command)
       if (command?.safety !== 'read' || command.runtime !== 'extension' || !checkCommand) return false
       const tool = manifest.name + '.' + command.id
@@ -218,6 +236,7 @@ export async function createDesktopBrowserService({
     if (result === true && task.grant.manageAccount) {
       const previous = accounts.describe(manifest.name, () => 'unknown').browserProfile
       result = accounts.verify(manifest.name, task.grant.accountId, identity)
+      if (!result && task.official) fail('HOST_CLI_IDENTITY_UNVERIFIED', '当前账号已变化。')
       if (result) enrolling.delete(manifest.name)
       if (result && previous !== task.grant.accountId) targets?.forget(manifest.name)
     }
@@ -236,7 +255,8 @@ export async function createDesktopBrowserService({
     if (grant.tool === 'screenshot') {
       grant.destination = await screenshotDestination(grant.trustedDirectory || userFilesDir, grant.args.path)
     }
-    const manifest = siteFor(grant)
+    const official = officialFor(grant)
+    const manifest = official?.site || sourceFor(grant)
     if (manifest) {
       const known = loginScope(manifest)
       grant.siteName = manifest.name
@@ -280,6 +300,13 @@ export async function createDesktopBrowserService({
       isCurrent: () => !internal && (selected === grant.sessionId || grant.sessionId === 'settings'),
     })
     task.internal = internal
+    if (official) {
+      if (internal || !grant.manageAccount || !task.isCurrent() || drawers.has(manifest.name)
+        || !grant.origins.includes(official.origin)) fail('HOST_BINDING_CHANGED', '当前工具连接已变化。')
+      task.official = official
+      grant.origins = [official.origin]
+      grant.pageHosts = []
+    }
     if (device && manifest && !internal && requestSignal && grant.manageAccount && !grant.write && !grant.resumed) {
       const revision = selectionRevision
       const current = () => !task.released && task.isCurrent() && revision === selectionRevision
@@ -321,7 +348,13 @@ export async function createDesktopBrowserService({
     if (grant.runner === 'toolkit' && targets) {
       try { control = await targets.channel(grant) } catch (error) { task.close(); throw error }
     }
-    return { id: task.id, env: { ...channel.env, WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
+    if (official && !grant.resumed) {
+      try {
+        task.needsLogin = !(await verify(task))
+        if (task.released || requestSignal?.aborted || !task.isCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
+      } catch (error) { task.close(); throw error }
+    }
+    return { id: task.id, env: { ...channel.env, ...(official && { WEBCLI_HOST_USER_READ: '1' }), WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
       ...(stateDir ? { WEBCLI_HOST_STATE_DIR: stateDir } : {}) } }
   }
   const login = async task => {
@@ -337,7 +370,7 @@ export async function createDesktopBrowserService({
       ...(status === 'failed' && { message: '请检查网络。如果网站不允许内置登录，可在「设置 → 浏览器」选择其他模式后重新发起任务。' }) })
     send('waiting_user')
     try {
-      const verified = await task.login(device?.independent(siteFor(task.grant)) === true)
+      const verified = await task.login(!!task.official || device?.independent(siteFor(task.grant)) === true)
       send(verified ? 'logged_in' : 'cancelled')
       return { verified }
     } catch {
@@ -409,7 +442,7 @@ export async function createDesktopBrowserService({
         targets?.hide()
         selectionRevision++
         for (const task of tasks.values()) {
-          if (task.grant.sessionId !== 'settings' && (task.deviceRead || task.phase === 'login')) task.close()
+          if (task.grant.sessionId !== 'settings' && (task.deviceRead || task.official || task.phase === 'login')) task.close()
         }
       }
       selected = typeof sessionId === 'string' ? sessionId : ''

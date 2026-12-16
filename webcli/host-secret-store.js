@@ -2,7 +2,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, rename, link, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { defaultBackend } from './credential-vault.js';
 import { createKeychainSecretStore } from './host-keychain-store.js';
@@ -49,13 +49,23 @@ export function createHostSecretStore({
   backend,
   platform = process.platform,
   keychainLoad,
+  systemUserReadOnly = false,
 } = {}) {
-  const hostState = process.env.WEBCLI_HOST_STATE_DIR;
+  // A trusted provider can explicitly use this user's standalone namespace
+  // for a verified read. Never search multiple stores, migrate or write.
+  if (systemUserReadOnly) {
+    const home = userInfo().homedir;
+    if (!path.isAbsolute(home)) throw fail('SECRET_STORE_INVALID_PATH', 'Invalid user home.');
+    directory = path.join(home, '.webcli', 'host-secrets');
+  }
+  const expose = store => systemUserReadOnly
+    ? Object.freeze({ getSecret: store.getSecret, withAccountLock }) : Object.freeze(store);
+  const hostState = !systemUserReadOnly && process.env.WEBCLI_HOST_STATE_DIR;
   const namespace = hostState
     ? `embedded:${createHash('sha256').update(JSON.stringify([assertIdentifier(scope), resolveHostStateDirectory()])).digest('hex')}`
     : assertIdentifier(scope);
   const withAccountLock = (key, fn, options) => withHostAccountLock(JSON.stringify(['host-lifecycle', namespace, assertIdentifier(key)]), fn, options);
-  if (platform === 'darwin' && backend === undefined) return Object.freeze({ ...createKeychainSecretStore({scope:namespace, load:keychainLoad}), withAccountLock });
+  if (platform === 'darwin' && backend === undefined) return expose({ ...createKeychainSecretStore({scope:namespace, load:keychainLoad}), withAccountLock });
   backend ??= defaultBackend(platform);
   const root = path.resolve(directory);
 
@@ -151,5 +161,5 @@ export function createHostSecretStore({
     try { await unlink(file.path); return true; }
     catch (error) { if (error.code === 'ENOENT') return false; throw fail('SECRET_STORE_IO', 'Host secret could not be removed.'); }
   }
-  return Object.freeze({ getSecret, putSecret, deleteSecret, withAccountLock });
+  return expose({ getSecret, putSecret, deleteSecret, withAccountLock });
 }

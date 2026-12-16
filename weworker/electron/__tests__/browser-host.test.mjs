@@ -386,3 +386,34 @@ test('exploration has a mode-only capability and cannot auto-launch a second bro
   assert.equal(outputs[1].error.code, 'HOST_UNSUPPORTED_RUNTIME')
   assert.equal(attempts, 0)
 })
+
+test('reviewed official reads pin a shared account and reject identity change', async t => {
+  const site = { name: 'example.com', profile: 'public', digest: 'b'.repeat(64), commands: [{ id: 'read' }],
+    match: ['example.com'], auth: { login_url: 'https://example.com/login' } }
+  const sessions = []
+  const electron = { session: { fromPartition: partition => ({
+    partition, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+    webRequest: { onBeforeRequest() {} },
+  }) } }
+  let subject = 'fixture'
+  const identity = { officialSession: () => ({ site, origin: 'https://example.com',
+    async verify(session) { sessions.push(session.partition); return subject } }), independent: () => false }
+  const host = await createDesktopBrowserService({ sdk, electron, identity, mode: () => 'embedded',
+    profile: 'public', sites: new Map([[site.name, site]]) })
+  t.after(() => host.close())
+  host.select('one')
+  const issue = body => fetch(host.backendEnv.WEBCLI_DESKTOP_ENDPOINT, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + host.backendEnv.WEBCLI_DESKTOP_TOKEN },
+    body: JSON.stringify(body),
+  }).then(response => response.json())
+  const read = () => issue({ ...invocation(), origins: ['https://example.com'], toolId: 'example.com.read',
+    digest: site.digest, runner: 'provider', write: false })
+  for (let n = 0; n < 2; n++) {
+    const lease = await read()
+    assert.equal(lease.env?.WEBCLI_HOST_USER_READ, '1')
+    await issue({ release: lease.id })
+  }
+  assert.equal(sessions[0], sessions[1])
+  subject = 'changed'
+  assert.equal((await read()).error.code, 'HOST_CLI_IDENTITY_UNVERIFIED')
+})

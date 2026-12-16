@@ -22,6 +22,13 @@ const backend = {
 };
 
 describe('host secret store', () => {
+  it('exposes no mutation method for an existing system user grant', () => {
+    vi.stubEnv('WEBCLI_HOST_STATE_DIR', os.tmpdir());
+    const store = createHostSecretStore({ scope: 'fixture-provider', backend, systemUserReadOnly: true });
+    expect(Object.keys(store).sort()).toEqual(['getSecret', 'withAccountLock']);
+    expect(Object.isFrozen(store)).toBe(true);
+  });
+
   it('keeps embedded host secrets separate from standalone state and from other hosts', async () => {
     const directory = await fixture();
     expect(resolveHostStateDirectory({})).toBe(path.join(os.homedir(), '.webcli'));
