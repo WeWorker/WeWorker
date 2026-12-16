@@ -2607,8 +2607,13 @@ async function connectToNativeHost() {
 
   try {
     await loadBrowserInstance();
+    const address = browserBridgeUrl(WS_URL);
+    if (!address) {
+      isConnecting = false;
+      return;
+    }
     console.log("[WebMCP] Attempting to connect to native host...");
-    ws = new WebSocket(browserBridgeUrl(WS_URL));
+    ws = new WebSocket(address);
   } catch (err) {
     console.warn("[WebMCP] Failed to create WebSocket:", err.message);
     isConnecting = false;
@@ -2629,6 +2634,8 @@ async function connectToNativeHost() {
     // 每次连接都重新读取 WeWorker 浏览器标记，避免启动时错过存储变更事件。
     await loadBrowserInstance();
     if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+    const address = browserBridgeUrl(WS_URL);
+    if (!address || socket.url !== new URL(address).href) { socket.close(); return; }
     sendToNative(buildExtensionHello());
 
     chrome.tabs.query({}, (tabs) => {
@@ -9584,13 +9591,14 @@ initInstalledAdapterIds();
 // 预加载静态工具路由（fallback 用，避免短主机名路由错误）
 loadStaticToolRoutes();
 connectToNativeHost();
-// The desktop may write the WeWorker 浏览器 marker while this worker is already connected:
-// repeat the hello so the bridge can switch to this browser.
+// A managed worker is dormant until the host supplies this launch's binding.
 watchBrowserInstance(() => {
-  if (ws && ws.url !== new URL(browserBridgeUrl(WS_URL)).href) {
+  const address = browserBridgeUrl(WS_URL);
+  if (ws && (!address || ws.url !== new URL(address).href)) {
     ws.close();
     return;
   }
+  if (!ws && address) { void connectToNativeHost(); return; }
   if (ws && ws.readyState === WebSocket.OPEN) sendToNative(buildExtensionHello());
 });
 // Clicking WeWorker 浏览器 in the taskbar must show the window, not an invisible off-screen one.

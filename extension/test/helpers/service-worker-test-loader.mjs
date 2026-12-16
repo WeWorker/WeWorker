@@ -61,7 +61,7 @@ export function browserInstanceBindings(context) {
   return {
     browserBridgeUrl: browserInstance.browserBridgeUrl,
     browserInstanceHelloFields: browserInstance.browserInstanceHelloFields,
-    loadBrowserInstance: () => browserInstance.loadBrowserInstance(context.chrome?.storage?.local),
+    loadBrowserInstance: () => browserInstance.loadBrowserInstance(context.chrome?.storage),
     watchBrowserInstance: (onChange) => browserInstance.watchBrowserInstance(onChange, context.chrome?.storage?.onChanged ? context.chrome.storage : noEvents),
     createBrowserTab: (props) => browserInstance.createBrowserTab(props, context.chrome),
     focusBrowserWindow: (windowId) => browserInstance.focusBrowserWindow(windowId, context.chrome),

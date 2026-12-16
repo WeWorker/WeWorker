@@ -162,16 +162,18 @@ function fakeBrowser({ handlers = {}, exitOnLaunch = null, bounds = { left: OFFS
   }
   const defaultHandlers = {
     'Browser.getVersion': () => ({ product: 'Chrome/155.0.0.0' }),
+    'Extensions.getExtensions': () => ({ extensions: [] }),
     'Extensions.loadUnpacked': () => ({ id: 'abcdefghijklmnopabcdefghijklmnop' }),
     'Target.createTarget': () => ({ targetId: 'page-1' }),
     'Browser.getWindowForTarget': () => ({ windowId: 9, bounds: { ...windowBounds } }),
     'Browser.setWindowBounds': (params) => { Object.assign(windowBounds, params.bounds); return {} },
-    'Target.getTargets': () => ({ targetInfos: [
+    'Target.getTargets': () => ({ targetInfos: requests.some(call => call.method === 'Extensions.loadUnpacked') ? [
       { targetId: 'page-1', type: 'page', url: 'about:blank' },
       { targetId: 'sw-1', type: 'service_worker', url: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/background/service-worker.js' },
-    ] }),
+    ] : [] }),
     'Target.attachToTarget': () => ({ sessionId: 'session-1' }),
-    'Runtime.evaluate': (params) => ({ result: { value: params.expression.includes('api.getAllPrefs') ? { configured: true } : 'ok' } }),
+    'Runtime.evaluate': (params) => ({ result: { value: params.expression.includes('api.getAllPrefs') ? { configured: true }
+      : params.expression.includes('chrome.storage.local.get(null)') ? '{}' : 'ok' } }),
   }
   const respond = (message) => {
     setImmediate(() => {
@@ -205,6 +207,7 @@ function manager(options = {}) {
     browserHome,
     extensionDir: 'extensionDir' in options ? options.extensionDir : 'C:/weworker-fixtures/extension',
     instanceToken: 'fixture-instance-token-0123456789abcdef',
+    extensionDigest: () => 'fixture-build',
     discoverEndpoint: async () => 'ws://127.0.0.1:12345/devtools/browser/fixture',
     platform: 'win32',
     findExecutable: options.findExecutable ?? (() => ({ path: 'C:/weworker-fixtures/chrome.exe', name: 'Chrome' })),
@@ -315,18 +318,16 @@ test('the CDP pipe parses split frames, routes events and fails pending calls on
   await assert.rejects(cdp.send('Browser.getVersion'), /closed/)
 })
 
-test('marks the extension from inside its service worker, waiting for it to be ready', async () => {
-  let targetsCalls = 0
+test('marks only the extension landing page, waiting for its APIs to be ready', async () => {
   let evaluations = 0
   const sent = []
   const cdp = {
     async send(method, params, sessionId) {
       sent.push([method, sessionId ?? null])
-      if (method === 'Target.getTargets') {
-        targetsCalls += 1
-        return { targetInfos: targetsCalls < 2 ? [] : [{ targetId: 'sw', type: 'service_worker', url: 'chrome-extension://extid/background/service-worker.js' }] }
+      if (method === 'Target.attachToTarget') {
+        assert.equal(params.targetId, 'fixture-owned')
+        return { sessionId: 's1' }
       }
-      if (method === 'Target.attachToTarget') return { sessionId: 's1' }
       if (method === 'Runtime.evaluate') {
         evaluations += 1
         assert.match(params.expression, new RegExp(BROWSER_INSTANCE_STORAGE_KEY))
@@ -338,11 +339,11 @@ test('marks the extension from inside its service worker, waiting for it to be r
       return {}
     },
   }
-  await markExtensionInstance(cdp, 'extid', { kind: 'dedicated', token: 'fixture-token' }, { pollMs: 1 })
+  await markExtensionInstance(cdp, 'extid', { kind: 'dedicated', token: 'fixture-token' }, { targetId: 'fixture-owned', pollMs: 1 })
   assert.equal(evaluations, 3)
   assert.deepEqual(sent.at(-1), ['Target.detachFromTarget', null])
-  const failing = { send: async (method) => (method === 'Target.getTargets' ? { targetInfos: [] } : {}) }
-  await assert.rejects(markExtensionInstance(failing, 'extid', {}, { timeoutMs: 5, pollMs: 1 }), /did not start/)
+  const failing = { send: async () => ({ result: { value: '__weworker_extension_storage_not_ready__' } }) }
+  await assert.rejects(markExtensionInstance(failing, 'extid', {}, { timeoutMs: 5, pollMs: 1 }), /did not become ready/)
 })
 
 test('starts the browser off-screen with the extension and its instance marker, then stops it gracefully', async () => {
@@ -373,6 +374,21 @@ test('the managed browser writes the selected Bridge port into its extension mar
   await instance.start()
   const marker = launches[0].browser.requests.find(r => r.method === 'Runtime.evaluate' && r.params.expression.includes('fixture-instance-token'))
   assert.match(marker.params.expression, /"bridgePort":43711/)
+  const writes = {}
+  const save = area => ({ set: async value => { writes[area] = JSON.parse(JSON.stringify(value)) } })
+  const context = { chrome: { storage: { local: save('local'), session: save('session') } }, location: { href: 'https://example.com/' } }
+  await runInNewContext(marker.params.expression, context)
+  assert.deepEqual(writes, {})
+  context.location.href = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/dedicated-browser/index.html'
+  await runInNewContext(marker.params.expression, context)
+  assert.deepEqual(writes.local, { [BROWSER_INSTANCE_STORAGE_KEY]: { kind: 'dedicated' } })
+  assert.equal(writes.session[BROWSER_INSTANCE_STORAGE_KEY].bridgePort, 43711)
+  assert.equal(writes.session[BROWSER_INSTANCE_STORAGE_KEY].token, 'fixture-instance-token-0123456789abcdef')
+  const calls = launches[0].browser.requests
+  const guard = calls.findIndex(call => call.method === 'Target.setAutoAttach' && call.params.waitForDebuggerOnStart === true)
+  assert.ok(guard >= 0 && guard < calls.findIndex(call => call.method === 'Extensions.loadUnpacked'))
+  assert.deepEqual(calls[guard].params.filter, [{ type: 'service_worker' }])
+  assert.ok(calls.findIndex(call => call.method === 'Target.setAutoAttach' && call.params.autoAttach === false) > calls.indexOf(marker))
   await instance.stop()
 })
 
@@ -400,7 +416,7 @@ test('a changed extension build is reinstalled once, keeping its local storage',
   assert.ok(first.methods().indexOf('Target.closeTarget') < first.methods().indexOf('Extensions.loadUnpacked'))
   assert.ok(first.methods().indexOf('Extensions.uninstall') < first.methods().lastIndexOf('Extensions.loadUnpacked'))
   assert.equal(first.methods().filter((method) => method === 'Extensions.loadUnpacked').length, 2)
-  assert.ok(handlers.evaluated.some((expression) => expression === 'chrome.storage.local.set({"siteMemories":{"example.com":{"captureCount":2}}}).then(() => \'ok\')'))
+  assert.ok(handlers.evaluated.some(expression => expression.includes('chrome.storage.local.set({"siteMemories":{"example.com":{"captureCount":2}}})')))
   assert.equal(readLoadedExtensionBuild(browserHome), 'build-1')
   await instance.stop()
 
@@ -410,6 +426,37 @@ test('a changed extension build is reinstalled once, keeping its local storage',
   assert.equal(second.methods().includes('Extensions.uninstall'), false)
   assert.equal(second.methods().filter((method) => method === 'Extensions.loadUnpacked').length, 1)
   await again.instance.stop()
+})
+
+test('other targets or installed extensions prevent worker binding on a nonempty browser', async () => {
+  for (const handlers of [
+    { 'Target.getTargets': () => ({ targetInfos: [{ type: 'page', url: 'https://example.com/' }] }) },
+    { 'Extensions.getExtensions': () => ({ extensions: [{ name: 'fixture-unrelated' }] }) },
+  ]) {
+    const browser = fakeBrowser({ handlers })
+    const { instance } = manager({ browsers: [browser] })
+    await instance.start()
+    assert.equal(browser.methods().includes('Target.setAutoAttach'), false)
+    assert.equal(browser.methods().includes('Extensions.loadUnpacked'), false)
+    await instance.stop()
+  }
+})
+
+test('an existing profile must not start an unverifiable or stale worker', async () => {
+  for (const digest of [null, 'different']) {
+    const browserHome = tempDir()
+    fs.mkdirSync(path.join(browserHome, 'profile'))
+    const handlers = storageHandlers({ weworkerBrowserInstance: { kind: 'dedicated', bridgePort: 43210, token: 'fixture-old' } })
+    handlers['Extensions.uninstall'] = () => { throw Error('unsupported') }
+    const browser = fakeBrowser({ handlers })
+    const { instance } = manager({ browserHome, browsers: [browser], overrides: { extensionDigest: () => digest } })
+    await instance.start()
+    assert.notEqual(instance.getStatus().status, 'running')
+    assert.equal(browser.methods().includes('Extensions.loadUnpacked'), !!digest)
+    assert.equal(browser.requests.some(r => r.method === 'Target.setAutoAttach' && !r.params.autoAttach), false)
+    assert.equal(handlers.evaluated.some(value => value.includes('fixture-old')), false)
+    await instance.stop()
+  }
 })
 
 test('a browser that cannot reinstall the extension still starts and retries next time', async () => {

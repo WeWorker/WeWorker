@@ -2,8 +2,8 @@
  * Which browser this extension runs in.
  *
  * In WeWorker 浏览器 (the Chrome instance the desktop app starts with its own
- * profile and an off-screen window) the desktop writes a marker into local
- * storage. The extension then:
+ * profile and an off-screen window) the desktop writes a marker into session
+ * storage. A persistent flag only tells the extension to wait for it. Then:
  * - sends the marker's token in `extension_hello`, so the bridge prefers this
  *   connection over an extension in the user's own Chrome;
  * - never focuses windows or creates focused ones, so automation never takes
@@ -13,6 +13,8 @@
 export const BROWSER_INSTANCE_STORAGE_KEY = 'weworkerBrowserInstance';
 
 let current = null;
+let waitingForHost = false;
+let revision = 0;
 
 export function normalizeBrowserInstance(value) {
   if (!value || typeof value !== 'object') return null;
@@ -24,15 +26,30 @@ export function normalizeBrowserInstance(value) {
 }
 
 export function browserBridgeUrl(defaultUrl = 'ws://localhost:3711') {
+  if (waitingForHost) return null;
   return current?.bridgePort ? `ws://127.0.0.1:${current.bridgePort}` : defaultUrl;
 }
 
-export async function loadBrowserInstance(storage = chrome.storage.local) {
+export async function loadBrowserInstance(storage = chrome.storage) {
+  const started = revision;
+  let marker = null;
+  let managed = true;
   try {
-    const stored = await storage.get(BROWSER_INSTANCE_STORAGE_KEY);
-    current = normalizeBrowserInstance(stored?.[BROWSER_INSTANCE_STORAGE_KEY]);
+    const stored = await storage.local.get(BROWSER_INSTANCE_STORAGE_KEY);
+    // Older installations saved an instance token and port here. The old
+    // port may already belong to someone else. Only the kind is durable.
+    managed = stored?.[BROWSER_INSTANCE_STORAGE_KEY]?.kind === 'dedicated';
+    if (managed) {
+      const live = await storage.session.get(BROWSER_INSTANCE_STORAGE_KEY);
+      marker = normalizeBrowserInstance(live?.[BROWSER_INSTANCE_STORAGE_KEY]);
+    }
   } catch {
-    current = null;
+    // Do not connect to a fallback endpoint when the binding is unreadable.
+    managed = true;
+  }
+  if (revision === started) {
+    current = marker?.bridgePort ? marker : null;
+    waitingForHost = managed && !current;
   }
   return current;
 }
@@ -40,8 +57,11 @@ export async function loadBrowserInstance(storage = chrome.storage.local) {
 /** Calls `onChange` when the desktop writes or clears the marker. */
 export function watchBrowserInstance(onChange, storageApi = chrome.storage) {
   storageApi.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !(BROWSER_INSTANCE_STORAGE_KEY in changes)) return;
-    current = normalizeBrowserInstance(changes[BROWSER_INSTANCE_STORAGE_KEY].newValue);
+    if (area !== 'session' || !(BROWSER_INSTANCE_STORAGE_KEY in changes)) return;
+    revision++;
+    const marker = normalizeBrowserInstance(changes[BROWSER_INSTANCE_STORAGE_KEY].newValue);
+    current = marker?.bridgePort ? marker : null;
+    waitingForHost = !current;
     onChange(current);
   });
 }
@@ -117,5 +137,6 @@ export function revealWindowOnUserFocus(api = chrome) {
 
 /** Test hook. */
 export function setBrowserInstanceForTest(value) {
+  waitingForHost = false;
   current = normalizeBrowserInstance(value);
 }

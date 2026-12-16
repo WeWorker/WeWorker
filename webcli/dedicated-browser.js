@@ -25,8 +25,8 @@
  *   Chrome exits when that pipe closes, so a Bridge that dies (even when
  *   force-killed) leaves no browser behind.
  *
- * The extension learns that it runs here through a marker in its local
- * storage. It then avoids window focus changes, and the Bridge prefers it over
+ * The extension waits for the current browser session's marker. It then
+ * avoids window focus changes, and the Bridge prefers it over
  * an extension that may also be installed in the user's own Chrome.
  *
  * Process rules: only the process started by this manager is stopped. A
@@ -53,7 +53,7 @@ export const DEFAULT_IDLE_STOP_MS = 30 * 60_000;
 
 const READY_TIMEOUT_MS = 20_000;
 const COMMAND_TIMEOUT_MS = 15_000;
-const EXTENSION_WORKER_TIMEOUT_MS = 15_000;
+const EXTENSION_PAGE_TIMEOUT_MS = 15_000;
 const EXTENSION_CONNECT_TIMEOUT_MS = 20_000;
 const QUICK_EXIT_MS = 8_000;
 const STABLE_RUN_MS = 60_000;
@@ -343,44 +343,46 @@ async function withTimeout(promise, ms, message) {
   }
 }
 
-/** Evaluate in the extension's service worker; returns the value, or throws with `label`. */
+/** Use only a landing page created by this launch. The worker is still paused
+ * and cannot use an earlier Bridge address while its storage is prepared. */
 const EXTENSION_STORAGE_NOT_READY = '__weworker_extension_storage_not_ready__';
 
-async function evaluateInExtensionWorker(cdp, extensionId, expression, label, { timeoutMs = EXTENSION_WORKER_TIMEOUT_MS, pollMs = 250 } = {}) {
+async function evaluateInExtensionPage(cdp, extensionId, expression, label, { targetId, timeoutMs = EXTENSION_PAGE_TIMEOUT_MS, pollMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
-  let worker;
-  while (!worker) {
-    const { targetInfos = [] } = await cdp.send('Target.getTargets');
-    worker = targetInfos.find((target) => target.type === 'service_worker' && target.url.startsWith(`chrome-extension://${extensionId}/`));
-    if (!worker) {
-      if (Date.now() > deadline) throw new Error('Extension service worker did not start');
-      await wait(pollMs);
-    }
-  }
-  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: worker.targetId, flatten: true });
+  const url = `chrome-extension://${extensionId}/dedicated-browser/index.html`;
+  const temporary = !targetId;
+  if (temporary) ({ targetId } = await cdp.send('Target.createTarget', { url, background: true }));
+  let sessionId;
   try {
+    ({ sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true }));
+    const guarded = `location.href === ${JSON.stringify(url)} && globalThis.chrome?.storage?.local
+      ? (${expression}) : ${JSON.stringify(EXTENSION_STORAGE_NOT_READY)}`;
     for (;;) {
-      const response = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+      const response = await cdp.send('Runtime.evaluate', { expression: guarded, awaitPromise: true, returnByValue: true }, sessionId);
       const value = response?.result?.value;
       if (!response?.exceptionDetails && value !== undefined && value !== EXTENSION_STORAGE_NOT_READY) return value;
       const description = value === EXTENSION_STORAGE_NOT_READY
         ? 'extension storage API did not become ready'
         : response?.exceptionDetails?.exception?.description || '';
-      // The worker target appears before Chrome finishes binding extension APIs.
+      // The page target appears before Chrome finishes binding extension APIs.
       const shouldRetry = value === EXTENSION_STORAGE_NOT_READY || description.includes('chrome is not defined');
       if (!shouldRetry || Date.now() > deadline) throw new Error(`${label}: ${description || 'no result'}`);
       await wait(pollMs);
     }
   } finally {
-    await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    if (sessionId) await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    if (temporary) await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
   }
 }
 
-/** Write the instance marker from inside the extension's service worker (no browser-context CDP API needed). */
+/** Keep only the browser kind across restarts. Never trust the previous port. */
 export async function markExtensionInstance(cdp, extensionId, marker, options = {}) {
+  const persistent = JSON.stringify({ [BROWSER_INSTANCE_STORAGE_KEY]: { kind: 'dedicated' } });
   const storage = JSON.stringify({ [BROWSER_INSTANCE_STORAGE_KEY]: marker });
-  const expression = `globalThis.chrome?.storage?.local?.set ? globalThis.chrome.storage.local.set(${storage}).then(() => 'ok') : ${JSON.stringify(EXTENSION_STORAGE_NOT_READY)}`;
-  const value = await evaluateInExtensionWorker(cdp, extensionId, expression, 'Failed to mark the extension instance', options);
+  const expression = `globalThis.chrome?.storage?.session?.set && globalThis.chrome.storage.local?.set
+    ? chrome.storage.local.set(${persistent}).then(() => chrome.storage.session.set(${storage})).then(() => 'ok')
+    : ${JSON.stringify(EXTENSION_STORAGE_NOT_READY)}`;
+  const value = await evaluateInExtensionPage(cdp, extensionId, expression, 'Failed to mark the extension instance', options);
   if (value !== 'ok') throw new Error('Failed to mark the extension instance: no result');
 }
 
@@ -427,18 +429,15 @@ export function writeLoadedExtensionBuild(browserHome, digest, fileSystem = fs) 
  */
 export async function refreshChangedExtension(cdp, { extensionDir, extensionId, digest, loadedDigest, log = () => {}, workerOptions } = {}) {
   if (!digest || digest === loadedDigest) return { extensionId, refreshed: false };
-  let saved = null;
-  try {
-    saved = await evaluateInExtensionWorker(cdp, extensionId, 'chrome.storage.local.get(null).then((items) => JSON.stringify(items))', 'Failed to read extension storage', workerOptions);
-  } catch (error) {
-    log(`[browser] extension storage not carried over: ${error.message}`);
-  }
+  const saved = await evaluateInExtensionPage(cdp, extensionId, 'chrome.storage.local.get(null).then((items) => JSON.stringify(items))', 'Failed to read extension storage', workerOptions);
+  const items = JSON.parse(saved);
+  if (!items || typeof items !== 'object' || Array.isArray(items)) throw new Error('无法核实专用浏览器扩展状态');
+  if (items?.[BROWSER_INSTANCE_STORAGE_KEY]) items[BROWSER_INSTANCE_STORAGE_KEY] = { kind: 'dedicated' };
   await cdp.send('Extensions.uninstall', { id: extensionId });
   const { id } = await cdp.send('Extensions.loadUnpacked', { path: extensionDir });
-  if (typeof saved === 'string' && saved !== '{}') {
-    // `saved` is JSON produced by the worker itself, so it is a valid object literal.
-    await evaluateInExtensionWorker(cdp, id, `chrome.storage.local.set(${saved}).then(() => 'ok')`, 'Failed to restore extension storage', workerOptions)
-      .catch((error) => log(`[browser] ${error.message}`));
+  if (id !== extensionId) throw new Error('专用浏览器扩展标识已改变');
+  if (Object.keys(items).length) {
+    await evaluateInExtensionPage(cdp, id, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => 'ok')`, 'Failed to restore extension storage', workerOptions);
   }
   log('[browser] extension updated to the current build');
   return { extensionId: id, refreshed: true };
@@ -564,6 +563,7 @@ export class DedicatedBrowserManager {
     if (!executable) return this._setStatus('unavailable', '未找到 Chrome 或 Microsoft Edge');
     this._browserName = executable.name;
     this._setStatus('starting');
+    const fresh = !fs.existsSync(this._userDataDir);
     fs.mkdirSync(this._userDataDir, { recursive: true });
 
     const run = { ready: false, startedAt: this._now() };
@@ -582,6 +582,10 @@ export class DedicatedBrowserManager {
 
     try {
       const version = await withTimeout(cdp.send('Browser.getVersion'), READY_TIMEOUT_MS, 'Browser did not respond');
+      // Only the new, empty dedicated process is eligible for startup binding.
+      const { targetInfos } = await cdp.send('Target.getTargets');
+      const { extensions } = await cdp.send('Extensions.getExtensions');
+      if (targetInfos.length || extensions.length) throw new Error('专用浏览器已存在其他页面或扩展，无法隔离连接');
       try {
         const http = await configureHttpNavigation(cdp, { browserName: executable.name });
         if (!http.configured) this._log(`[browser] HTTP confirmation setting unchanged (${http.reason})`);
@@ -589,15 +593,21 @@ export class DedicatedBrowserManager {
         // Enterprise policy or an unsupported Settings API must not prevent startup.
         this._log('[browser] HTTP confirmation setting unavailable; manual confirmation may be needed');
       }
-      let { id: extensionId } = await cdp.send('Extensions.loadUnpacked', { path: this._extensionDir });
       let digest = this._extensionDigest();
+      if (!fresh && !digest) throw new Error('无法核实专用浏览器扩展版本');
+      // Chrome can run cached extension code before loadUnpacked resolves.
+      await cdp.send('Target.setAutoAttach', {
+        autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'service_worker' }],
+      });
+      let { id: extensionId } = await cdp.send('Extensions.loadUnpacked', { path: this._extensionDir });
       try {
         ({ extensionId } = await refreshChangedExtension(cdp, {
           extensionDir: this._extensionDir, extensionId, digest,
           loadedDigest: readLoadedExtensionBuild(this._browserHome), log: this._log,
         }));
       } catch (error) {
-        // An older browser without Extensions.uninstall keeps the cached worker; retried next start.
+        // Only a just-created profile has no old worker to reconnect.
+        if (!fresh) throw error;
         this._log(`[browser] could not update the extension: ${error.message}`);
         digest = null;
         ({ id: extensionId } = await cdp.send('Extensions.loadUnpacked', { path: this._extensionDir }));
@@ -610,8 +620,9 @@ export class DedicatedBrowserManager {
       const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId });
       this._windowId = windowId;
       await markExtensionInstance(cdp, extensionId, { kind: 'dedicated', token: this._instanceToken,
-        ...(this._bridgePort ? { bridgePort: this._bridgePort } : {}),
-      });
+        bridgePort: this._bridgePort ?? 3711,
+      }, { targetId });
+      await cdp.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true });
       if (digest) writeLoadedExtensionBuild(this._browserHome, digest);
       run.ready = true;
       this._readyAt = this._now();

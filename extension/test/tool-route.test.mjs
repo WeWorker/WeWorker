@@ -10,14 +10,34 @@ import { runServiceWorkerInContext } from "./helpers/service-worker-test-loader.
 
 const ROOT = process.cwd();
 
-test('native connection waits for the stored browser instance and uses its bridge port', async () => {
+test('native connection waits for a current session binding instead of reusing a previous port', async () => {
   let resolveStorage;
   const stored = new Promise(resolve => { resolveStorage = resolve; });
-  const worker = loadServiceWorker({ storageGet: () => stored });
+  const worker = loadServiceWorker({
+    storageGet: async () => ({ weworkerBrowserInstance: { kind: 'dedicated', token: 'fixture-old', bridgePort: 43712 } }),
+    sessionGet: () => stored,
+  });
   assert.equal(worker.websocketInstances.length, 0);
   resolveStorage({ weworkerBrowserInstance: { kind: 'dedicated', token: 'test-instance-token', bridgePort: 43711 } });
   const socket = await worker.getNativeSocket();
   assert.equal(socket.url, 'ws://127.0.0.1:43711/');
+});
+
+test('a new dedicated installation waits for its binding without opening a default socket', async () => {
+  const value = { kind: 'dedicated', token: 'fixture-token', bridgePort: 43711 };
+  let live = {};
+  const worker = loadServiceWorker({
+    storageGet: async () => ({ weworkerBrowserInstance: { kind: 'dedicated' } }),
+    sessionGet: async () => live,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(worker.websocketInstances.length, 0);
+  live = { weworkerBrowserInstance: value };
+  const [listener] = worker.context.chrome.storage.onChanged.listeners;
+  listener({ weworkerBrowserInstance: { newValue: value } }, 'session');
+  const socket = await worker.getNativeSocket();
+  assert.equal(socket.url, 'ws://127.0.0.1:43711/');
+  assert.equal(worker.websocketInstances.length, 1);
 });
 
 test('native connection uses the default bridge port without a browser instance marker', async () => {
@@ -149,7 +169,7 @@ function makeEvent() {
   };
 }
 
-function loadServiceWorker({ tabs = [], tabResponse = null, staticAdapters = {}, managedCatalog = null, cookies = [], storageGet = async () => ({}) } = {}) {
+function loadServiceWorker({ tabs = [], tabResponse = null, staticAdapters = {}, managedCatalog = null, cookies = [], storageGet = async () => ({}), sessionGet = async () => ({}) } = {}) {
   const runtimeOnMessage = makeEvent();
   const sentToTabs = [];
   const nativeMessages = [];
@@ -221,6 +241,8 @@ function loadServiceWorker({ tabs = [], tabResponse = null, staticAdapters = {},
       setPanelBehavior() {},
     },
     storage: {
+      onChanged: makeEvent(),
+      session: { get: sessionGet },
       local: {
         get: storageGet,
         set: async () => {},

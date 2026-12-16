@@ -54,14 +54,19 @@ test('accepts only a complete WeWorker browser marker', () => {
   assert.equal(normalizeBrowserInstance('dedicated'), null);
 });
 
-test('loads the marker and adds its token to the hello', async () => {
-  const storage = { get: async (key) => ({ [key]: { kind: 'dedicated', token: 'fixture-token' } }) };
-  await loadBrowserInstance(storage);
+test('only the live session can contribute a port or proof to a managed hello', async () => {
+  const local = { get: async key => ({ [key]: { kind: 'dedicated', token: 'fixture-old', bridgePort: 42424 } }) };
+  const session = { get: async key => ({ [key]: { kind: 'dedicated', token: 'fixture-token', bridgePort: 43711 } }) };
+  await loadBrowserInstance({ local, session });
   assert.equal(isDedicatedBrowser(), true);
   assert.deepEqual(browserInstanceHelloFields(), { instanceToken: 'fixture-token' });
-  await loadBrowserInstance({ get: async () => { throw new Error('unavailable'); } });
-  assert.equal(isDedicatedBrowser(), false);
-  assert.deepEqual(browserInstanceHelloFields(), {});
+  for (const get of [async () => ({}), async () => { throw new Error('unavailable'); },
+    async key => ({ [key]: { kind: 'dedicated', token: 'fixture-invalid' } })]) {
+    await loadBrowserInstance({ local, session: { get } });
+    assert.equal(isDedicatedBrowser(), false);
+    assert.equal(browserBridgeUrl(), null);
+    assert.deepEqual(browserInstanceHelloFields(), {});
+  }
 });
 
 test('reacts when the desktop writes the marker later', () => {
@@ -71,10 +76,15 @@ test('reacts when the desktop writes the marker later', () => {
   watchBrowserInstance((value) => seen.push(value), { onChanged: { addListener: (fn) => { listener = fn; } } });
   listener({ other: { newValue: 1 } }, 'local');
   listener({ [BROWSER_INSTANCE_STORAGE_KEY]: { newValue: { kind: 'dedicated', token: 't' } } }, 'sync');
-  assert.equal(seen.length, 0);
   listener({ [BROWSER_INSTANCE_STORAGE_KEY]: { newValue: { kind: 'dedicated', token: 't' } } }, 'local');
-  assert.deepEqual(seen, [{ kind: 'dedicated', token: 't' }]);
+  assert.equal(seen.length, 0);
+  const marker = { kind: 'dedicated', token: 'fixture', bridgePort: 43711 };
+  listener({ [BROWSER_INSTANCE_STORAGE_KEY]: { newValue: marker } }, 'session');
+  assert.deepEqual(seen, [marker]);
   assert.equal(isDedicatedBrowser(), true);
+  listener({ [BROWSER_INSTANCE_STORAGE_KEY]: {} }, 'session');
+  assert.equal(browserBridgeUrl(), null);
+  assert.deepEqual(browserInstanceHelloFields(), {});
 });
 
 test('outside WeWorker browser tabs and focus behave exactly as before', async () => {
