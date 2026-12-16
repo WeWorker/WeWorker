@@ -454,6 +454,9 @@ export async function createDesktopBrowserService({
       return await task.action(action)
     },
     async siteAuth(action, { site, browserProfile, refresh }) {
+      if (device && action === 'logout_device') return device.logout(() => {
+        for (const task of tasks.values()) if (task.deviceRead) task.close()
+      })
       if (device && action === 'connect_device') {
         try { await device.connect(); return { ok: true } } catch { return { ok: false } }
       }

@@ -11,7 +11,7 @@ const ACCOUNT_ACTIONS = new Set(['select_account', 'disconnect'])
 const ACTIONS = new Set(['status', 'check', 'login', 'show_login', 'cancel', 'refresh_qr', 'set_autologin', 'save_credential', 'forget_credential', 'add_account', ...ACCOUNT_ACTIONS])
 
 export function sanitizeSiteAuthRequest(action, payload = {}) {
-  if (action === 'connect_device' || action === 'cancel_device') return { action, extra: {} }
+  if (action === 'logout_device' || action === 'connect_device' || action === 'cancel_device') return { action, extra: {} }
   if (!ACTIONS.has(action)) throw new Error('Unsupported login action.')
   const input = payload && typeof payload === 'object' ? payload : {}
   if (action === 'status') return { action, extra: { refresh: input.refresh === true } }

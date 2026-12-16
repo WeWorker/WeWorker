@@ -8,7 +8,9 @@ export function deviceLogin(driver, dialog) {
   let pending
   let controller
   let generation = 0
+  let exiting = false
   const status = async () => {
+    if (exiting) return { state: 'disconnecting' }
     if (pending) return { state: 'waiting' }
     try {
       checking ??= driver.status().finally(() => { checking = undefined })
@@ -20,14 +22,32 @@ export function deviceLogin(driver, dialog) {
     generation++
     controller?.abort()
   }
+  const logout = async invalidate => {
+    if (pending || exiting || !driver.logout) return { ok: false }
+    exiting = true
+    try {
+      const { response } = await dialog.showMessageBox({
+        type: 'warning', message: '退出 OA 统一登录？',
+        detail: '将撤销本机的 OA 设备授权，使用同一授权的其他工具也会受影响。下次连接需要重新授权。不会重置设备密钥。',
+        buttons: ['取消', '退出登录'], defaultId: 0, cancelId: 0,
+      })
+      if (response !== 1) return { ok: true, cancelled: true }
+      cancel()
+      invalidate()
+      await driver.logout()
+      return { ok: ['revoked', 'none', 'expired'].includes(await driver.status()) }
+    } catch { return { ok: false } }
+    finally { exiting = false }
+  }
   const connect = async () => {
+    if (exiting) fail('HOST_DEVICE_UNAVAILABLE', '正在退出登录。')
     if (!pending) {
       const current = controller = new AbortController()
       const { signal } = current
       pending = (async () => {
         const state = await driver.status()
         if (state === 'active') return
-        if (!['expired', 'none'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
+        if (!['expired', 'none', 'revoked'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
         signal.throwIfAborted()
         const fingerprint = await driver.fingerprint()
         if (!/^[a-f0-9]{16,64}$/i.test(fingerprint)) fail('HOST_DEVICE_UNAVAILABLE', '设备信息无法验证。')
@@ -45,7 +65,7 @@ export function deviceLogin(driver, dialog) {
     await pending
   }
   return {
-    status, cancel, connect,
+    status, cancel, connect, logout,
     waiting: () => Boolean(pending),
     independent: site => driver.independent(site),
     async bind(site, grant, signal, current) {

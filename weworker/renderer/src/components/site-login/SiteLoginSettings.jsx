@@ -93,7 +93,8 @@ export default function SiteLoginSettings({ manageApps } = {}) {
     try {
       const result = await work()
       await refresh(false)
-      if (key === 'connect_device' && !result?.ok) setError('未完成统一登录，本次连接已结束。')
+      if (key === 'logout_device' && !result?.ok) setError('无法确认退出结果，请刷新 OA 状态。')
+      else if (key === 'connect_device' && !result?.ok) setError('未完成统一登录，本次连接已结束。')
       else if (result === false || result?.ok === false || result?.logged_in === false) setError('请检查网站登录状态，并核对当前账号。')
     } catch (err) {
       setError(status?.mode === 'embedded'
@@ -121,7 +122,8 @@ export default function SiteLoginSettings({ manageApps } = {}) {
     waiting: ['等待确认', '请在官方页面核对设备指纹并确认，完成后会自动继续。'],
     missing: ['缺少登录工具', '请联系管理员安装企业统一登录工具，然后刷新状态。'],
     update: ['版本不匹配', '请联系管理员检查登录工具版本。'],
-    revoked: ['授权被撤销', '请先确认设备安全并联系管理员恢复授权。'],
+    revoked: ['未连接', '设备授权已撤销。点击连接 OA 重新授权。'],
+    disconnecting: ['正在退出', '请稍候。'],
     disabled: ['设备不可用', '请联系管理员核实设备登记状态。'],
   }
   const [label, help] = descriptions[deviceState] || ['暂时无法连接', '请检查网络和登录工具后刷新。']
@@ -172,7 +174,9 @@ export default function SiteLoginSettings({ manageApps } = {}) {
             <div className="settings-row-control">
               {connecting ? <button className="settings-btn settings-btn-secondary" type="button"
                 onClick={() => act('cancel_device', () => api.siteAuthControl('cancel_device'))}>取消连接</button>
-                : ['none', 'expired'].includes(deviceState) && <button type="button" className="settings-btn settings-btn-primary"
+                : deviceState === 'active' ? <button type="button" className="settings-btn settings-btn-secondary"
+                  disabled={!!busy} onClick={() => act('logout_device', () => api.siteAuthControl('logout_device'))}>退出登录</button>
+                : ['none', 'expired', 'revoked'].includes(deviceState) && <button type="button" className="settings-btn settings-btn-primary"
                   disabled={!!busy} onClick={() => act('connect_device', () => api.siteAuthControl('connect_device'))}>连接 OA</button>}
             </div>
           </div>

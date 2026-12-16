@@ -58,3 +58,40 @@ test('cancelling a pending authorization blocks dispatch even if the driver late
   await assert.rejects(bind())
   assert.equal(calls.includes('ticket'), false)
 })
+
+test('only explicit confirmation revokes the device and invalidates old reads before reauthorization', async () => {
+  let state = 'active', response = 0, logout = 0, closed = 0
+  const driver = {
+    status: async () => state,
+    rule: () => ({}), open: async () => async () => 'ok',
+    logout: async () => { logout++; state = 'revoked' },
+    fingerprint: async () => '0123456789abcdef',
+    authorize: async () => { state = 'active' },
+  }
+  const device = deviceLogin(driver, { showMessageBox: async options => {
+    assert.equal(options.cancelId, 0)
+    return { response }
+  } })
+  const read = () => device.bind({}, { runner: 'background', write: false }, new AbortController().signal, () => true)
+  const before = await read()
+  assert.equal((await device.logout(() => closed++)).cancelled, true)
+  assert.equal(await before(), 'ok')
+  assert.equal(logout + closed, 0)
+  response = 1
+  assert.deepEqual(await device.logout(() => closed++), { ok: true })
+  assert.equal(logout, 1)
+  assert.equal(closed, 1)
+  await assert.rejects(before(), { code: 'HOST_BINDING_CHANGED' })
+  await assert.rejects(read(), { code: 'HOST_DEVICE_REVOKED' })
+  await device.connect()
+  assert.equal(await (await read())(), 'ok')
+})
+
+test('logout cannot report success on network failure or an unchanged active grant', async () => {
+  const { device, driver } = fixture('active')
+  driver.logout = async () => { throw Error('fixture') }
+  assert.deepEqual(await device.logout(() => {}), { ok: false })
+  driver.logout = async () => {}
+  assert.deepEqual(await device.logout(() => {}), { ok: false })
+  assert.deepEqual(await device.status(), { state: 'active' })
+})

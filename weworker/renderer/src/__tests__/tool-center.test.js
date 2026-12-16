@@ -241,7 +241,7 @@ test('one device connection, passive status, independent account management and 
       sites: [{ site: 'example.org', name: '未使用的网站', accounts: [] }],
     }
     calls.push(action)
-    state = 'active'
+    state = action === 'logout_device' ? 'revoked' : 'active'
     return { ok: true }
   }
   await mount(t, ToolCenter)
@@ -251,6 +251,10 @@ test('one device connection, passive status, independent account management and 
   assert.doesNotMatch(document.body.textContent, /未使用的网站|登记宿主|外部 Agent/)
   await click(button('连接 OA'))
   assert.deepEqual(calls, ['connect_device'])
+  await click(button('退出登录'))
+  assert.match(document.body.textContent, /设备授权已撤销/)
+  await click(button('连接 OA'))
+  assert.deepEqual(calls, ['connect_device', 'logout_device', 'connect_device'])
   assert.match(document.body.textContent, /已连接/)
   await click(button('管理授权'))
   assert.match(document.body.textContent, /分开管理/)
