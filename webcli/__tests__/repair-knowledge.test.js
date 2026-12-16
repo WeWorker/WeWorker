@@ -1,8 +1,8 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { rmSync, writeFileSync } from 'node:fs'
+import fs, { rmSync, writeFileSync } from 'node:fs'
 import { loadKnowledge, recordExperience, searchExperience, injectContext, entryKey, KNOWLEDGE_LIMIT, pickPlaybooks, repairStats } from '../repair/knowledge.js'
 
 // mkdtemp 临时根统一登记,afterAll 一次性清理(与 repair-verify.test.js 同惯例)
@@ -18,6 +18,30 @@ async function tmpFile(name = 'knowledge.json') {
 const ENTRY = { site: 'articles', runtime: 'wewright', symptom: 'exited with code 1: TypeError title', rootCause: 'SSO 过期后 fetch 返回登录页', fixStrategy: '先探登录态,失效返回 needs-login 引导', outcome: 'fixed' }
 
 describe('recordExperience', () => {
+  afterEach(() => vi.restoreAllMocks())
+  it('临时占用只重试同一份快照的替换，命中次数只加一次', async () => {
+    const f = await tmpFile()
+    recordExperience(f, ENTRY)
+    const write = vi.spyOn(fs, 'writeFileSync')
+    const rename = vi.spyOn(fs, 'renameSync')
+    for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+      rename.mockImplementationOnce(() => { throw Object.assign(new Error(code), { code }) })
+    }
+    recordExperience(f, ENTRY)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(rename).toHaveBeenCalledTimes(4)
+    for (const call of rename.mock.calls) expect(call).toEqual([write.mock.calls[0][0], f])
+    expect(loadKnowledge(f).entries[0].hits).toBe(2)
+  })
+  it.each([['EPERM', 5], ['ENOENT', 1]])('%s 失败保留原库并抛出原错误', async (code, calls) => {
+    const f = await tmpFile()
+    recordExperience(f, ENTRY)
+    const failure = Object.assign(new Error(code), { code })
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw failure })
+    expect(() => recordExperience(f, ENTRY)).toThrow(failure)
+    expect(rename).toHaveBeenCalledTimes(calls)
+    expect(loadKnowledge(f).entries[0].hits).toBe(1)
+  })
   it('新增 + 同 pattern 去重合并(hits+1)', async () => {
     const f = await tmpFile()
     recordExperience(f, ENTRY, '2026-11-23T00:00:00Z')
@@ -33,7 +57,8 @@ describe('recordExperience', () => {
     const { entries } = loadKnowledge(f)
     expect(entries.length).toBe(KNOWLEDGE_LIMIT)
     expect(entries.some((e) => e.symptom === 'fresh-latest')).toBe(true)
-    expect(entries.some((e) => e.symptom === 'old-00')).toBe(false)
+    expect(entries.some((e) => e.symptom === 'old-0')).toBe(false)
+    expect(entries.at(-1).symptom).toBe('old-1')
   })
   it('failed 合并不抹已知修法(保留 fixStrategy/rootCause/outcome,记 lastOutcome)', async () => {
     const f = await tmpFile()

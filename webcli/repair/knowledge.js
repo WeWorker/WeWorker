@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export const KNOWLEDGE_LIMIT = 200;
 
@@ -41,6 +41,21 @@ function cleanPlaybook(pb) {
     detectSnippet: String(pb.detectSnippet || "").slice(0, 1500),
     fixTemplate: String(pb.fixTemplate || "").slice(0, 2000),
   };
+}
+
+function saveKnowledge(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  // Windows 可能短暂占用文件。只替换本次快照，不重复合并条目。
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return fs.renameSync(tmp, file);
+    } catch (error) {
+      if (attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** attempt);
+    }
+  }
 }
 
 export function recordExperience(file, entry, now = new Date().toISOString(), meta = null) {
@@ -81,11 +96,7 @@ export function recordExperience(file, entry, now = new Date().toISOString(), me
   // LRU:主键 date 降序(新→旧),hits 降序仅平局裁决;超限裁尾,刚沉淀的经验永不被裁
   data.entries.sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.hits || 0) - (a.hits || 0));
   if (data.entries.length > KNOWLEDGE_LIMIT) data.entries = data.entries.slice(0, KNOWLEDGE_LIMIT);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  // 原子写:先落 tmp 再 rename,避免写一半损坏
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  saveKnowledge(file, data);
   return clean;
 }
 
