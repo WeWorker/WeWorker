@@ -614,7 +614,8 @@ async function createWindow({ show = true } = {}) {
     },
   })
 
-  browserDrawer = createBrowserDrawer(electron, mainWindow, () => desktopBrowser.drawerSites())
+  browserDrawer = createBrowserDrawer(electron, mainWindow, () => desktopBrowser.drawerSites(),
+    (url, changed) => desktopBrowser.bindDrawer(url, changed))
   mainWindow.webContents.on('context-menu', (_event, params) => {
     if (!params.isEditable) return
     const { editFlags } = params

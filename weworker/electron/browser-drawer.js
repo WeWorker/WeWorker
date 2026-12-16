@@ -64,15 +64,16 @@ function boundsFor(win, bounds) {
   return x >= 0 && y >= 64 && right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null
 }
 
-// This view belongs only to the main window and never gets an automation
-// channel, account binding, preload script or a separately focusable window.
-export function createBrowserDrawer(electron, win, builtinSites) {
+// The main process chooses the Session. No account ID, automation capability
+// or preload script is exposed to either the website or the renderer.
+export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
   let selected = ''
   let current
   function close() {
     const entry = current
     if (!entry) return
     current = null
+    entry.binding?.close()
     if (!win.isDestroyed()) win.contentView.removeChildView(entry.view)
     if (!entry.page.isDestroyed()) entry.page.close({ waitForBeforeUnload: false })
   }
@@ -84,21 +85,21 @@ export function createBrowserDrawer(electron, win, builtinSites) {
     if (!current || win.isDestroyed()) return
     const bounds = boundsFor(win, current.bounds)
     if (bounds) current.view.setBounds(bounds)
-    current.view.setVisible(Boolean(bounds))
+    current.view.setVisible(Boolean(bounds) && !current.busy)
   }
-  function open(id) {
-    const sites = drawerSites(builtinSites())
-    const session = bindSession(electron.session, ['drawer', randomUUID()], false)
+  function open(id, binding, bounds, sites = drawerSites(builtinSites())) {
+    const session = binding?.session || bindSession(electron.session, ['drawer', randomUUID()], false)
     const view = new electron.WebContentsView({ webPreferences: {
       session, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false,
       webSecurity: true, webviewTag: false, devTools: false, disableDialogs: true, allowRunningInsecureContent: false,
     } })
     const page = view.webContents
-    const entry = current = { id, view, page, sites, address: '', message: '', loading: false }
+    const entry = current = { id, view, page, sites, binding, bounds, address: '', message: '', loading: false }
     const publish = () => {
       if (entry !== current || win.isDestroyed() || page.isDestroyed()) return
       win.webContents.send('browser:drawer-state', {
-        id, address: entry.address, loading: entry.loading, message: entry.message,
+        id, address: entry.address, loading: entry.loading, shared: Boolean(entry.binding), busy: Boolean(entry.busy),
+        message: entry.busy ? '对话正在使用此网站，任务结束后可继续浏览。' : entry.message,
         shortcuts: entry.address ? [] : sites.shortcuts,
         back: page.navigationHistory.canGoBack(), forward: page.navigationHistory.canGoForward(),
       })
@@ -108,7 +109,22 @@ export function createBrowserDrawer(electron, win, builtinSites) {
       entry.message = message
       publish()
     }
-    guardWebsite(page, drawerUrl, () => entry.error(blocked))
+    entry.changed = state => {
+      if (current !== entry) return
+      if (state === 'retired') {
+        close()
+        open(id)
+        current.error('网站账号已更改，请重新打开网址。')
+        return
+      }
+      entry.busy = state === 'busy'
+      layout()
+      publish()
+    }
+    guardWebsite(page, (value, top) => {
+      const url = drawerUrl(value)
+      if (top && binding && !binding.allowsNavigation(url)) invalid()
+    }, () => entry.error(binding ? '链接不属于此网站或其登录页，请从地址栏打开。' : blocked))
     page.on('did-start-navigation', (_event, _url, inPlace, top) => {
       if (!top || inPlace) return
       entry.message = ''
@@ -128,21 +144,24 @@ export function createBrowserDrawer(electron, win, builtinSites) {
     page.on('did-navigate-in-page', (event, url, top) => { if (top) committed(event, url) })
     page.on('did-stop-loading', () => { entry.loading = false; publish() })
     page.on('did-fail-load', (_event, code, _description, _url, top) => {
-      if (top && code !== -3) entry.error(code === -20 ? blocked : failed)
+      if (top && code !== -3 && !entry.message) entry.error(code === -20 ? blocked : failed)
     })
     page.on('render-process-gone', () => entry.error('网页意外停止，请重新打开网址。'))
     page.on('destroyed', () => { if (current === entry) close() })
     view.setVisible(false)
     win.contentView.addChildView(view)
+    if (bounds) layout()
     publish()
+    return entry
   }
   function command({ action, sessionId, id, value }) {
     if (sessionId !== selected || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) invalid()
     if (action === 'open' && !current) open(id)
     if (!current || current.id !== id) invalid()
-    const entry = current
+    let entry = current
     const { page } = entry
     const history = page.navigationHistory
+    if (entry.busy && !['open', 'close', 'layout', 'submitDraft'].includes(action)) return false
     switch (action) {
       case 'open': return
       case 'submitDraft':
@@ -156,11 +175,26 @@ export function createBrowserDrawer(electron, win, builtinSites) {
       case 'navigate': {
         let url
         try { url = entry.sites.resolve(value) } catch { return entry.error(blocked) }
+        if (bindDrawer && !entry.binding?.matches(url)) {
+          const { bounds, sites } = entry
+          let binding
+          try {
+            binding = bindDrawer(url, state => entry.changed(state))
+            if (binding || entry.binding) {
+              close()
+              entry = open(id, binding, bounds, sites)
+            }
+          } catch (error) {
+            binding?.close()
+            if (!current) entry = open(id)
+            return entry.error(error.code === 'HOST_BUSY' ? '请等待网站任务结束后重试。' : '请先在网站连接中核实或选择账号。')
+          }
+        }
         entry.address = url.origin + url.pathname
         entry.pendingUrl = url.href
         entry.loading = true
         entry.message = ''
-        page.loadURL(url.href).catch(error => {
+        entry.page.loadURL(url.href).catch(error => {
           if (error.code !== 'ERR_ABORTED' && !entry.message && entry.pendingUrl === url.href) entry.error(failed)
         })
         return true

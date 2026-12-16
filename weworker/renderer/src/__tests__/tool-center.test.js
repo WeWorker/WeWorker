@@ -47,6 +47,38 @@ function button(text) {
 
 const click = element => act(async () => element.click())
 
+test('the drawer distinguishes shared login, a paused view and temporary browsing', async t => {
+  const Drawer = (await vite.ssrLoadModule('/src/components/site-login/BrowserDrawerButton.jsx')).default
+  const requests = []
+  let publish
+  window.electronAPI = {
+    browserDrawer: async request => { requests.push(request) },
+    onBrowserDrawerState: handler => { publish = handler; return () => { publish = null } },
+  }
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} }
+  globalThis.MutationObserver = window.MutationObserver
+  t.after(() => {
+    delete globalThis.ResizeObserver
+    delete globalThis.MutationObserver
+  })
+  await mount(t, () => React.createElement('div', { className: 'workspace-toolbar' },
+    React.createElement(Drawer, { sessionId: 'one' })))
+  await click(document.querySelector('[aria-label="打开内置浏览器"]'))
+  const { id } = requests.find(request => request.action === 'open')
+  const show = state => act(async () => publish({ id, address: 'https://example.org/', ...state }))
+  await show({ shared: true })
+  assert.match(document.querySelector('aside header').textContent, /与对话共享登录/)
+  await show({ shared: true, busy: true, message: '对话正在使用此网站' })
+  assert.ok(document.querySelector('aside form[inert]'))
+  assert.equal(document.querySelector('aside [role="status"]').textContent, '对话正在使用此网站')
+  await show({ shared: false })
+  assert.equal(document.querySelector('aside form[inert]'), null)
+  assert.match(document.querySelector('aside header').textContent, /临时浏览/)
+  await click(document.querySelector('[aria-label="关闭网页并结束浏览"]'))
+  assert.equal(requests.at(-1).action, 'close')
+  assert.equal(publish, null)
+})
+
 async function mount(t, Component, props = {}) {
   const root = createRoot(document.getElementById('test'))
   const render = next => act(async () => root.render(React.createElement(Component, next)))

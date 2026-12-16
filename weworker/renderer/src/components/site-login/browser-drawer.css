@@ -27,6 +27,7 @@
 }
 .browser-drawer strong { font-weight: 550; }
 .browser-drawer > header strong { margin-left: 5px; }
+.browser-drawer > header span { margin-left: 8px; color: var(--text-secondary); font-size: 12px; }
 .browser-drawer__space { flex: 1; }
 .browser-drawer > form {
   padding: 4px 12px 10px;
@@ -75,6 +76,7 @@
   font-size: 12px;
   line-height: 1.5;
 }
+.browser-drawer__notice[role="status"] { color: var(--text-secondary); }
 .browser-drawer__page {
   flex: 1;
   min-height: 0;

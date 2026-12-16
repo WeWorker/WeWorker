@@ -137,6 +137,72 @@ test('inconclusive login checks cannot enroll an account or report a logout', as
   assert.deepEqual(await check(false), [false, 'logged_out', 1])
 })
 
+test('a drawer and background task share only the selected site partition, including after restart', async t => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drawer-bind-'))
+  const site = { name: 'example.com', profile: 'public', digest: 'a'.repeat(64), match: ['example.com'],
+    runtime_allowed_hosts: ['api.example.com'],
+    auth: { login_url: 'https://login.example.org/', check: { command: 'probe' } },
+    commands: [{ id: 'read', runtime: 'extension', safety: 'read' }, { id: 'probe', runtime: 'extension', safety: 'read' }] }
+  const sites = new Map([[site.name, site]])
+  const sessions = new Map()
+  const electron = { session: { fromPartition(partition) {
+    if (!sessions.has(partition)) sessions.set(partition, {
+      partition, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+      webRequest: { onBeforeRequest() {} },
+    })
+    return sessions.get(partition)
+  } } }
+  let identity = 'first'
+  const start = () => createDesktopBrowserService({ electron, sites, stateDir, profile: 'public', mode: () => 'embedded',
+    sdk: { ...sdk, async createBrowserHost(options) {
+      if (options.invocation.tool === 'example.com.read') observed.push(options.driver.session)
+      return sdk.createBrowserHost(options)
+    } }, checkCommand: async () => ({ logged_in: true, identity }) })
+  const observed = [], events = []
+  let host = await start()
+  t.after(() => host.close())
+  const bind = value => host.bindDrawer(new URL(value), event => events.push(event))
+  const issue = body => fetch(host.backendEnv.WEBCLI_DESKTOP_ENDPOINT, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + host.backendEnv.WEBCLI_DESKTOP_TOKEN },
+    body: JSON.stringify(body),
+  }).then(response => response.json())
+  const read = () => issue({ ...invocation(), profile: site.profile, digest: site.digest, runner: 'background', write: false })
+  for (const url of ['http://example.com:8000/', 'https://login.example.org/', 'https://other.example.com/']) {
+    assert.equal(bind(url), null)
+  }
+  const first = bind('http://example.com/home')
+  assert.equal(first.matches(new URL('https://example.com/')), true)
+  assert.equal(first.allowsNavigation(new URL('https://login.example.org/')), true)
+  assert.equal(first.allowsNavigation(new URL('https://api.example.com/')), false)
+  assert.equal(first.allowsNavigation(new URL('https://example.com:8443/')), false)
+  assert.equal(first.allowsNavigation(new URL('http://login.example.org/')), false)
+  assert.match(first.session.partition, /^persist:website-/)
+  const lease = await read()
+  assert.ok(lease.id)
+  assert.deepEqual(observed, [first.session])
+  assert.equal(events.at(-1), 'busy')
+  await issue({ release: lease.id })
+  assert.equal(events.at(-1), 'ready')
+  first.close()
+  host.close()
+  host = await start()
+  const second = bind('https://example.com/')
+  assert.equal(second.session, first.session)
+  second.close()
+  assert.deepEqual(await host.siteAuth('check', { site: site.name }), { logged_in: true })
+  const known = bind('https://example.com/')
+  const ok = await read()
+  assert.ok(ok.id)
+  await issue({ release: ok.id })
+  identity = 'different'
+  assert.equal((await read()).error.code, 'HOST_ACCOUNT_UNAVAILABLE')
+  assert.equal(observed.length, 2)
+  await host.siteAuth('disconnect', { site: site.name, browserProfile: known.accountId })
+  assert.equal(events.at(-1), 'retired')
+  assert.throws(() => bind('https://example.com/'), { code: 'HOST_ACCOUNT_UNAVAILABLE' })
+  assert.equal((await read()).error.code, 'HOST_ACCOUNT_UNAVAILABLE')
+})
+
 test('confirmation markers cannot authorize writes, alter nested business data or change the bound identity', async () => {
   for (const marker of [undefined, false, true]) {
     const grant = { ...invocation(), write: true }

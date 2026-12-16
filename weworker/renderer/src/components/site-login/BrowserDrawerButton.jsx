@@ -105,6 +105,7 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
       }}>
       <header>
         <Globe size={15} aria-hidden="true" /><strong>内置浏览器</strong>
+        {state.address && <span>{state.shared ? '与对话共享登录' : '临时浏览'}</span>}
         <div className="browser-drawer__space" />
         <Tool label={wide ? '还原宽度' : '展开到全宽'} onClick={() => setWide(!wide)}>
           {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
@@ -112,7 +113,7 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
         <Tool label="收起内置浏览器" onClick={collapse}><ChevronRight size={17} /></Tool>
         <Tool label="关闭网页并结束浏览" onClick={close}><X size={17} /></Tool>
       </header>
-      <form onSubmit={event => { event.preventDefault(); go(field.current.value.trim()) }} aria-label="网页导航">
+      <form onSubmit={event => { event.preventDefault(); go(field.current.value.trim()) }} aria-label="网页导航" inert={state.busy ? '' : undefined}>
         <Tool label="后退" disabled={!state.back} onClick={() => command('back')}><ArrowLeft size={16} /></Tool>
         <Tool label="前进" disabled={!state.forward} onClick={() => command('forward')}><ArrowRight size={16} /></Tool>
         {state.loading
@@ -126,12 +127,12 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
           <Tool type="submit" label="前往"><ArrowRight size={15} /></Tool>
         </div>
       </form>
-      {state.message && <div className="browser-drawer__notice" role="alert">{state.message}</div>}
+      {state.message && <div className="browser-drawer__notice" role={state.busy ? 'status' : 'alert'}>{state.message}</div>}
       <div className="browser-drawer__page" ref={slot} aria-busy={Boolean(state.loading)}>
         {!state.address && <div className="browser-drawer__welcome">
           <Globe size={32} strokeWidth={1.4} aria-hidden="true" />
           <strong>在当前对话中浏览网页</strong>
-          <p>输入网址，按回车打开。浏览记录和登录状态仅在此处使用，网页内容不会自动发给助手。</p>
+          <p>在这里登录内置网站后，对话可以使用同一账号查询。网页内容不会自动发给助手。</p>
           <p>收起可保留网页。关闭或切换对话后结束浏览。</p>
           {state.shortcuts?.length > 0 && <label className="browser-drawer__sites">
             <select aria-label="打开内置网站" value="" onChange={event => go(event.target.value)}>

@@ -75,3 +75,75 @@ test('a stale view, non-current conversation or unknown operation cannot access 
   win.emit('closed')
   assert.equal(closed, 1)
 })
+
+test('manual navigation reuses the site view, confines redirects and retires stale accounts', () => {
+  const states = [], views = [], closed = []
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send: (_, state) => states.push(state), getZoomFactor: () => 1 }),
+    isDestroyed: () => false, getContentSize: () => [800, 600],
+    contentView: { addChildView: view => views.push(view), removeChildView: view => closed.push(view) },
+  })
+  const electron = {
+    session: { fromPartition: () => ({ setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      webRequest: { onBeforeRequest() {} } }) },
+    WebContentsView: class {
+      constructor({ webPreferences }) {
+        assert.equal(webPreferences.sandbox, true)
+        this.session = webPreferences.session
+      }
+      webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, close() {},
+        async loadURL(url) { this.emit('did-navigate', {}, url) },
+        setWindowOpenHandler() {}, navigationHistory: { canGoBack: () => false, canGoForward: () => false } })
+      setBounds() {}
+      setVisible(visible) { this.visible = visible }
+    },
+  }
+  const releases = []
+  let change
+  const bind = (url, changed) => {
+    const { hostname } = url
+    if (url.port || !['example.com', 'example.org'].includes(hostname)) return null
+    change = changed
+    return { session: { hostname }, close: () => releases.push(hostname),
+      matches: next => !next.port && next.hostname === hostname,
+      allowsNavigation: next => [hostname, 'login.example.org'].includes(next.hostname) }
+  }
+  const drawer = createBrowserDrawer(electron, win, () => new Map(), bind)
+  const id = randomUUID()
+  const send = (action, value) => drawer.command({ id, sessionId: '', action, value })
+  send('open')
+  send('layout', { x: 10, y: 100, width: 400, height: 420 })
+  send('navigate', 'example.com')
+  const original = views.at(-1)
+  assert.equal(original.session.hostname, 'example.com')
+  send('navigate', 'example.com/info?q=private')
+  assert.equal(views.at(-1), original)
+  assert.equal(states.at(-1).address, 'https://example.com/info')
+  assert.equal(states.at(-1).shared, true)
+  let blocked = 0
+  const redirect = (host, top) => original.webContents.emit('will-redirect',
+    { preventDefault: () => blocked++ }, 'https://' + host, false, top)
+  redirect('login.example.org', true)
+  redirect('example.net', false)
+  assert.equal(blocked, 0)
+  redirect('example.net', true)
+  assert.equal(blocked, 1)
+  change('busy')
+  assert.equal(original.visible, false)
+  assert.equal(send('navigate', 'example.org'), false)
+  change('ready')
+  assert.equal(original.visible, true)
+  const stale = change
+  send('navigate', 'example.org')
+  stale('retired')
+  assert.equal(views.at(-1).session.hostname, 'example.org')
+  send('navigate', 'example.org:8443')
+  assert.equal(states.at(-1).shared, false)
+  assert.deepEqual(releases, ['example.com', 'example.org'])
+  send('navigate', 'example.com')
+  change('retired')
+  assert.equal(states.at(-1).address, '')
+  assert.match(states.at(-1).message, /账号已更改/)
+  drawer.close()
+  assert.deepEqual(views, closed)
+})

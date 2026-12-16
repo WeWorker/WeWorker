@@ -41,7 +41,8 @@ export function websiteAccounts(directory, profile) {
         for (const item of record.entries) {
           if (!validId(item.id) || seen.has(item.id) || !Number.isSafeInteger(item.number) || item.number < 1
             || item.number > record.sequence || (item.identity && !/^[a-f0-9]{64}$/.test(item.identity))
-            || (item.requiresCheck !== undefined && item.requiresCheck !== true)) invalid()
+            || (item.requiresCheck !== undefined && item.requiresCheck !== true)
+            || (item.manualCheck !== undefined && (item.manualCheck !== true || !item.requiresCheck || !item.identity))) invalid()
           seen.add(item.id)
         }
         if (record.selected !== '' && !seen.has(record.selected)) invalid()
@@ -66,11 +67,12 @@ export function websiteAccounts(directory, profile) {
   }
   // Manual sign-in may replace the cookies even when the user later cancels.
   // Keep the original identity binding, but never reuse an unchecked partition.
-  const suspend = (site, id) => {
+  const suspend = (site, id, manualCheck = false) => {
     const record = read(site)
     const entry = record.entries.find(row => row.id === id)
-    if (!entry || entry.requiresCheck) return
-    const blocked = { ...entry, requiresCheck: true }
+    if (!entry || (entry.requiresCheck && (!entry.manualCheck || manualCheck))) return
+    const blocked = { id, number: entry.number, identity: entry.identity, requiresCheck: true,
+      ...(manualCheck ? { manualCheck: true } : {}) }
     save(site, { ...record, entries: record.entries.map(row => row === entry ? blocked : row) })
     // Only the task that initiated an unchanged handoff can restore its own
     // binding. A replacement, recheck or disconnect invalidates this callback.
@@ -95,6 +97,28 @@ export function websiteAccounts(directory, profile) {
       return record.selected || undefined
     },
     suspend,
+    // Opening a built-in site reserves a browser profile, not proof of login.
+    // A disconnected or suspended account must never fall back to another ID.
+    browse(site, initialId) {
+      const record = read(site)
+      if (!record.sequence) {
+        if (!validId(initialId)) invalid()
+        save(site, { sequence: 1, selected: initialId, entries: [{ id: initialId, number: 1 }] })
+        return initialId
+      }
+      const entry = current(site)
+      if (!entry || (entry.requiresCheck && !entry.manualCheck)) invalid()
+      if (entry.identity) suspend(site, entry.id, true)
+      return entry.id
+    },
+    manualCheck(site) {
+      const entry = current(site)
+      return entry?.manualCheck ? entry.id : undefined
+    },
+    guardManual(site, id) {
+      const entry = current(site)
+      if (entry?.id === id && entry.identity && !entry.requiresCheck) suspend(site, id, true)
+    },
     pending(site) {
       if (read(site).entries.length >= 32) fail('HOST_ACCOUNT_LIMIT', '该网站的账号数量已达上限。')
       return randomUUID()

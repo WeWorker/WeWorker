@@ -7,7 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { screenshotDestination } from './browser-screenshot.js'
 import { EmbeddedTask } from './embedded-browser.js'
-import { cookieStatus, fail } from './browser-session.js'
+import { bindSession, cookieStatus, fail } from './browser-session.js'
 import { buildAdapterEnvironment } from './adapter-environment.js'
 import { websiteAccounts } from './browser-accounts.js'
 import { createBrowserTargets } from './browser-targets.js'
@@ -102,6 +102,61 @@ export async function createDesktopBrowserService({
     return enrolling.get(site)
   }
   const busy = site => targets?.busy(site) || [...tasks.values()].some(task => task.grant.siteName === site)
+  const drawers = new Map()
+  const retireDrawer = site => {
+    const binding = drawers.get(site)
+    if (binding) {
+      binding.close()
+      binding.changed('retired')
+    }
+  }
+  function bindDrawer(url, changed) {
+    if (mode() !== 'embedded') fail('HOST_BINDING_CHANGED', '浏览器模式已变化。')
+    // Only explicit top-level navigation can select a profile. Helper hosts,
+    // identity providers, arbitrary ports and suffix matches confer no access.
+    const match = (site, url) => {
+      if (!(site.match || []).includes(url.hostname) || site.enabled === false) return false
+      if (url.protocol === 'https:' && !url.port) return true
+      let home
+      try { home = new URL(site.homepage_url) } catch {}
+      if (home && site.match.includes(home.hostname)) return home.origin === url.origin
+      const login = new URL(site.auth.login_url)
+      if (login.hostname === url.hostname) return login.origin === url.origin
+      return url.protocol === 'http:' && !url.port
+    }
+    const resolve = url => [...siteEntries().values()].filter(site => match(site, url))
+    const matches = resolve(url)
+    if (matches.length !== 1) return null
+    const site = matches[0]
+    const name = site.name
+    const { loginUrl } = loginScope(site)
+    const loginHosts = [new URL(loginUrl).origin, ...(site.auth.login_hosts || [])]
+    if (busy(name)) fail('HOST_BUSY', '该网站仍有任务在运行。')
+    const existing = drawers.get(name)
+    if (existing) fail('HOST_BUSY', '该网站已打开。')
+    const id = accounts.browse(name, accounts.describe(name, () => 'unknown').browserProfile || provisional(name))
+    enrolling.delete(name)
+    targets?.forget(name)
+    states.delete(stateKey(site, id))
+    const binding = {
+      site: name, changed, accountId: id,
+      matches(url) {
+        const next = resolve(url)
+        return next.length === 1 && next[0].name === name && next[0].digest === site.digest
+      },
+      allowsNavigation(url) {
+        if (this.matches(url)) return true
+        try { sdk.scopedBrowserUrl(url.href, loginHosts); return true } catch { return false }
+      },
+      session: bindSession(electron.session, [site.profile || 'public', id], true),
+      close() {
+        if (drawers.get(name) !== binding) return
+        drawers.delete(name)
+      },
+    }
+    drawers.set(name, binding)
+    return binding
+  }
   const suspendAccount = task => {
     const { siteName, accountId, manageAccount } = task.grant
     if (targets?.busy(siteName) || [...tasks.values()].some(other => other !== task && other.grant.accountId === accountId)) {
@@ -175,6 +230,20 @@ export async function createDesktopBrowserService({
       grant.loginUrl = known.loginUrl
       grant.loginHosts = known.loginHosts
       if (!grant.accountId) {
+        // A drawer can replace the signed-in identity. Recheck an existing
+        // identity proof before issuing any capability for that partition.
+        const pending = accounts.manualCheck(manifest.name)
+        if (pending) {
+          if (busy(manifest.name)) fail('HOST_BUSY', '网站账号正在核实。')
+          const lease = await allocate({ sessionId: 'settings', taskId: randomUUID(), tool: manifest.name + '.login',
+            ...known, args: {}, accountId: pending, manageAccount: true }, true)
+          const check = get(lease.id)
+          try {
+            if (await verify(check) !== true || accounts.active(manifest.name) !== pending) {
+              fail('HOST_ACCOUNT_UNAVAILABLE', '网站账号已变化，请在网站连接中重新核实。')
+            }
+          } finally { check.close() }
+        }
         grant.accountId = accounts.active(manifest.name) || provisional(manifest.name)
         grant.manageAccount = true
       }
@@ -206,8 +275,23 @@ export async function createDesktopBrowserService({
     if (!internal && grant.interactiveFiles === true && grant.sessionId !== 'settings') task.selectFiles = selectFiles
     tasks.set(task.id, task)
     let control
+    const drawer = drawers.get(grant.siteName)
+    if (drawer) drawer.changed('busy')
+    const release = () => {
+      control?.close()
+      tasks.delete(task.id)
+      if (drawer && drawers.get(grant.siteName) === drawer && !busy(grant.siteName)) {
+        if (!internal) {
+          // Never expose the page for further edits unless a future task will
+          // recheck the identity, including after an application restart.
+          try { accounts.guardManual(grant.siteName, drawer.accountId) }
+          catch { retireDrawer(grant.siteName); return }
+        }
+        drawer.changed('ready')
+      }
+    }
     const channel = await sdk.createBrowserHost({ invocation: grant, driver: task, timeoutMs,
-      onRelease: () => { control?.close(); tasks.delete(task.id) } }).catch(error => { tasks.delete(task.id); throw error })
+      onRelease: release }).catch(error => { release(); throw error })
     task.close = channel.close
     task.signal = channel.signal
     if (grant.runner === 'toolkit' && targets) {
@@ -275,6 +359,7 @@ export async function createDesktopBrowserService({
     busy: () => tasks.size > 0 || Boolean(targets?.busy()),
     invalidateTargets: () => targets?.invalidate(),
     drawerSites,
+    bindDrawer,
     tasks: () => [...tasks.values()].filter(task => !task.internal).map(task => task.status()),
     hide() { targets?.hide(); for (const task of tasks.values()) task.hide() },
     select(sessionId) {
@@ -318,6 +403,7 @@ export async function createDesktopBrowserService({
       if (!manifest) fail('HOST_LOGIN_UNAVAILABLE', '无法核实该网站或账号。')
       if (['add_account', 'select_account', 'disconnect'].includes(action)) {
         if (busy(site)) fail('HOST_BUSY', '请等待该网站的任务结束再修改账号。')
+        retireDrawer(site)
         if (action === 'disconnect') {
           accounts.disconnect(site, browserProfile)
           targets?.forget(site)
@@ -351,6 +437,7 @@ export async function createDesktopBrowserService({
       return { site, status: 'waiting_user' }
     },
     close() {
+      for (const site of drawers.keys()) retireDrawer(site)
       targets?.close()
       for (const task of tasks.values()) task.close?.()
       probe.close()

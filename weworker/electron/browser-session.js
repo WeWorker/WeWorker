@@ -36,7 +36,7 @@ export function bindSession(session, accountId, persistent) {
 
 export function guardWebsite(contents, validate, onViolation, resource) {
   const owner = (url, top) => {
-    try { validate(url) } catch (error) {
+    try { validate(url, top) } catch (error) {
       if (top) onViolation(error)
       throw error
     }
@@ -46,14 +46,14 @@ export function guardWebsite(contents, validate, onViolation, resource) {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-attach-webview', event => event.preventDefault())
   const guard = (event, url, _inPlace, mainFrame) => {
-    try { validate(url) } catch (error) {
+    try { validate(url, mainFrame !== false) } catch (error) {
       event.preventDefault()
       if (mainFrame !== false) onViolation(error)
     }
   }
   contents.on('will-navigate', guard)
   contents.on('will-redirect', guard)
-  contents.on('did-navigate', (_event, url) => { try { validate(url) } catch (error) { onViolation(error) } })
+  contents.on('did-navigate', (_event, url) => { try { validate(url, true) } catch (error) { onViolation(error) } })
 }
 
 const trustedBackgroundRead = grant => grant.allowQueryPost === true && grant.write === false
