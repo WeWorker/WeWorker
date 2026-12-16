@@ -18,6 +18,7 @@ export function isWebcliCall(tool: string, input: Record<string, unknown>) {
 
 const connectionErrors: Record<string, string> = {
   HOST_CLI_CONNECTION_REQUIRED: '此查询还需要连接官方工具。请在工具中心核对账号和授权范围，无需重复登录网站。',
+  HOST_CLI_CONNECTION_REJECTED: '官方工具未通过验证，请检查工具授权、访问范围和本机时间。无需重新登录网站。',
   HOST_CLI_CONNECTION_REVOKED: '官方工具授权已失效，请联系管理员恢复工具授权。无需重新登录网站。',
   HOST_CLI_ACCESS_DENIED: '当前账号没有查看权限，请向管理员申请权限。无需重新登录。',
   HOST_ACCESS_DENIED: '当前账号没有查看权限，请向管理员申请权限。无需重新登录。',

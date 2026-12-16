@@ -47,7 +47,7 @@ it('requires separate explicit desktop grants and never inherits a signing agent
   expect(() => openToolSession({ agentId: chat, accountId: 'alpha' })).toThrow();
   registerToolAgent({ ...caller, id: 'outside' });
   await grant({ agentId: 'outside' });
-  await expect(readDesktopProvider(await req())).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  await expect(readDesktopProvider(await req())).rejects.toMatchObject({ code: 'HOST_CLI_CONNECTION_REQUIRED' });
   for (const patch of [{ accountId: 'local' }, { toolId: 'example.com.save', safety: 'write' },
     { toolId: 'example.com.browser' }]) await expect(grant(patch)).rejects.toMatchObject({ code: 'INVALID_GRANT' });
   const { grants } = await grant();
@@ -62,7 +62,7 @@ it('requires separate explicit desktop grants and never inherits a signing agent
   const revoke = () => change({ action: 'revoke', grantId: grants.find(g => g.agentId === chat).id });
   executeHostCli.mockImplementationOnce(async () => { await revoke(); return { id: 'late' }; });
   await expect(readDesktopProvider(bound)).rejects.toMatchObject({ code: 'REDISCOVER_REQUIRED' });
-  await expect(readDesktopProvider(await req())).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  await expect(readDesktopProvider(await req())).rejects.toMatchObject({ code: 'HOST_CLI_CONNECTION_REQUIRED' });
   await grant({ accountId: 'beta' });
   await expect(readDesktopProvider(bound)).rejects.toMatchObject({ code: 'REDISCOVER_REQUIRED' });
   expect(executeHostCli).toHaveBeenCalledTimes(2);

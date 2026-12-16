@@ -45,7 +45,7 @@ export async function runOfficial(match, args, { signal, accountId, credentials,
   const plan = planTool(adapter, command, args);
   if (plan.runner !== 'provider' || !usesBackgroundExecution(command, args)) fail('HOST_CLI_UNAVAILABLE');
   if (plan.needsBrowserSession && !credentials) fail('AUTH_REQUIRED');
-  if (plan.accountRequired && !accountId && !credentials) fail('AUTH_REQUIRED');
+  if (plan.accountRequired && !accountId && !credentials) fail('HOST_CLI_CONNECTION_REQUIRED');
   if (command.safety === 'write' && !markWriteDispatched) fail('WRITE_NOT_AUTHORIZED');
   const id = adapter.name + '.' + command.id;
   const input = prepareArguments(args, command.schema);
@@ -259,7 +259,7 @@ export async function readDesktopProvider({ toolId, revision, args, signal }) {
   if (!tool?.enabled || !tool.available || !tool.canGrantDesktop) fail('TOOL_UNAVAILABLE');
   const allowed = grants.filter(g => g.agentId === DESKTOP_CHAT && g.toolId === toolId && g.safety === 'read'
     && g.identity === toolIdentity(tool) && Date.parse(g.expiresAt) > Date.now());
-  if (allowed.length !== 1 || allowed[0].accountId === 'local') fail('AUTH_REQUIRED');
+  if (allowed.length !== 1 || allowed[0].accountId === 'local') fail('HOST_CLI_CONNECTION_REQUIRED');
   const session = createToolSession({ agentId: DESKTOP_CHAT, accountId: allowed[0].accountId,
     signal, snapshot: current, audit: (id, category) => recordCategory(paths, id, category) });
   return session.readProvider({ id: toolId, profile: tool.profile, digest: tool.digest, args });

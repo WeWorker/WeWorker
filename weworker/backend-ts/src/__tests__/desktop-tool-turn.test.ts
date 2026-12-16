@@ -27,6 +27,8 @@ describe('desktop tool authorization', () => {
     const dispatch = vi.fn<typeof runWebcliCallEx>()
     const find = async () => ({ revision: 'r1', safety: 'read' as const, boundRead: true })
     const read = vi.fn().mockResolvedValueOnce({ id: '0042' }).mockRejectedValueOnce({ code: 'AUTH_REQUIRED' })
+      .mockRejectedValueOnce({ code: 'HOST_CLI_CONNECTION_REQUIRED' })
+      .mockRejectedValueOnce({ code: 'HOST_CLI_CONNECTION_REJECTED' })
     const turn = new DesktopToolTurn('work', 'ask', undefined, undefined, find, dispatch, read)
     const input = { name: 'example.com.list', args: { record: '0042' } }
     expect(await turn.call(input, 'work')).toHaveProperty('error')
@@ -35,6 +37,10 @@ describe('desktop tool authorization', () => {
       expect((await turn.prepare(input, id))!(input, true)).toBe(true)
       const result = await turn.call(input, 'work')
       expect(result).toMatchObject(id === 'approved' ? { id: '0042' } : { code: 'AUTH_REQUIRED' })
+    }
+    for (const code of ['HOST_CLI_CONNECTION_REQUIRED', 'HOST_CLI_CONNECTION_REJECTED']) {
+      expect((await turn.prepare(input, code))!(input, true)).toBe(true)
+      expect(await turn.call(input, 'work')).toMatchObject({ code, error: expect.stringContaining('网站') })
     }
     expect(read).toHaveBeenCalledWith({ toolId: input.name, args: input.args, revision: 'r1', signal: turn.signal })
     expect(dispatch).not.toHaveBeenCalled()
