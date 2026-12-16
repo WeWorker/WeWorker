@@ -24,6 +24,7 @@ const disconnected = (mode, detail) => ({ mode, status: 'bridge_unavailable', br
 export class BrowserControlClient {
   constructor({
     url = BRIDGE_URL,
+    mode,
     log = () => {},
     WebSocketImpl = globalThis.WebSocket,
     reconnectMs = 2_000,
@@ -31,6 +32,8 @@ export class BrowserControlClient {
     attachTimeoutMs = 5_000,
   } = {}) {
     this._url = url
+    this._mode = mode
+    this._attached = false
     this._log = log
     this._WebSocket = WebSocketImpl
     this._reconnectMs = reconnectMs
@@ -43,7 +46,7 @@ export class BrowserControlClient {
     this._nextId = 0
     this._listeners = new Set()
     this._authListeners = new Set()
-    this._status = disconnected(DEFAULT_BROWSER_MODE, '正在连接 Bridge')
+    this._status = disconnected(normalizeBrowserMode(mode?.()), '正在连接 Bridge')
   }
 
   /** Last known status; `bridge_unavailable` while the Bridge cannot be reached. */
@@ -68,7 +71,7 @@ export class BrowserControlClient {
   }
 
   get connected() {
-    return this._ws?.readyState === OPEN
+    return this._ws?.readyState === OPEN && (!this._mode || this._attached)
   }
 
   /** A user switching from embedded may select their own browser. Set that
@@ -85,6 +88,13 @@ export class BrowserControlClient {
     finally { clearTimeout(timer); this._initial = null }
   }
 
+  /** Release the legacy browser before persisting a switch to the embedded
+   * host. The compatibility Bridge stays passive, without editing CLI state. */
+  async enterEmbedded() {
+    const result = await this.request('set_mode', { mode: 'system' })
+    if (result?.mode !== 'system') throw new Error('未能确认浏览器已停止。')
+  }
+
   start() {
     if (!this._stopped) return
     this._stopped = false
@@ -98,6 +108,7 @@ export class BrowserControlClient {
     this._reconnectTimer = null
     const ws = this._ws
     this._ws = null
+    this._attached = false
     this._failPending(new Error('Bridge connection closed'))
     try { ws?.close() } catch {}
   }
@@ -108,7 +119,10 @@ export class BrowserControlClient {
   }
 
   _send(type, action, extra, { timeoutMs = this._requestTimeoutMs } = {}) {
-    if (!this.connected) return Promise.reject(new Error('Bridge 未连接，WeWorker 浏览器暂不可用'))
+    const attaching = type === 'browser_control' && (action === 'attach_mode' || action === 'select_mode')
+    if (!this.connected && !(attaching && this._ws?.readyState === OPEN)) {
+      return Promise.reject(new Error('Bridge 未连接，WeWorker 浏览器暂不可用'))
+    }
     const id = `desktop-${++this._nextId}`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -141,15 +155,24 @@ export class BrowserControlClient {
     ws.addEventListener('open', () => {
       if (this._ws !== ws) return
       const initial = this._initial
-      const attach = () => this.request('attach', {}, { timeoutMs: this._attachTimeoutMs })
-      const result = initial ? this.request('set_mode', { mode: initial.mode }).then(attach) : attach()
+      const mode = initial?.mode ?? this._mode?.()
+      // Legacy attach starts the Bridge's default browser immediately. A
+      // desktop with a saved choice must never try it after a failed bind.
+      const result = this._mode || initial
+        ? this.request(initial ? 'select_mode' : 'attach_mode', { mode }, { timeoutMs: initial ? this._requestTimeoutMs : this._attachTimeoutMs })
+          .then(status => {
+            if (this._ws !== ws || status?.mode !== mode) throw new Error('桌面浏览器模式不一致。')
+            this._attached = true
+            this._setStatus(status)
+          })
+        : this.request('attach', {}, { timeoutMs: this._attachTimeoutMs })
       if (initial) result.then(initial.ready.resolve, initial.ready.reject)
       result
         .catch((error) => {
           if (this._ws !== ws) return
           // An older Bridge (for example a standalone webcli daemon) ignores browser_control.
           this._log(`[browser] bridge does not manage WeWorker browser: ${error.message}`)
-          this._setStatus(disconnected(this._status.mode, '当前运行的 Bridge 不支持 WeWorker 浏览器，请更新 webcli 或重启 WeWorker'))
+          this._setStatus(disconnected(mode || this._status.mode, '当前运行的 Bridge 不支持 WeWorker 浏览器，请更新 webcli 或重启 WeWorker'))
         })
     })
     ws.addEventListener('message', (event) => {
@@ -157,16 +180,16 @@ export class BrowserControlClient {
       let msg
       try { msg = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data)) } catch { return }
       if (msg?.type === 'browser_control_result' || msg?.type === 'auth_control_result') {
-        if (msg.browser) this._setStatus(msg.browser)
         const entry = this._pending.get(msg.id)
         if (!entry) return
+        if (msg.browser && this.connected) this._setStatus(msg.browser)
         this._pending.delete(msg.id)
         clearTimeout(entry.timer)
         if (msg.ok) entry.resolve(msg.type === 'auth_control_result' ? msg.result : msg.browser)
         else entry.reject(new Error(msg.error || '操作失败'))
-      } else if (msg?.type === 'browser_status' && msg.browser) {
+      } else if (msg?.type === 'browser_status' && msg.browser && this.connected) {
         this._setStatus(msg.browser)
-      } else if (msg?.type === 'auth_event' && typeof msg.site === 'string') {
+      } else if (msg?.type === 'auth_event' && typeof msg.site === 'string' && this.connected) {
         for (const listener of this._authListeners) {
           try { listener(msg) } catch {}
         }
@@ -175,6 +198,7 @@ export class BrowserControlClient {
     ws.addEventListener('close', () => {
       if (this._ws !== ws) return
       this._ws = null
+      this._attached = false
       this._failPending(new Error('Bridge connection closed'))
       this._setStatus(disconnected(this._status.mode, 'Bridge 未运行'))
       this._scheduleReconnect()

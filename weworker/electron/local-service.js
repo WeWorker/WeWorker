@@ -18,18 +18,19 @@ export function isPortOccupied(port, host = '127.0.0.1') {
   })
 }
 
-export async function probeHttpJson(url, timeout = 1500, token = '') {
+export async function probeHttpJson(url, timeout = 1500, token = '', active = () => true) {
   const deadline = Date.now() + timeout
-  while (Date.now() < deadline) {
+  while (active() && Date.now() < deadline) {
     try {
       const attemptTimeout = Math.max(1, Math.min(500, deadline - Date.now()))
       const response = await fetch(url, {
         headers: token ? { 'X-WeWorker-Auth': token } : undefined,
+        redirect: 'error',
         signal: AbortSignal.timeout(attemptTimeout),
       })
       if (response.ok) {
         const payload = await response.json()
-        return payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : null
+        return active() && payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : null
       }
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 100))
@@ -43,24 +44,28 @@ export function isStandaloneWeWorkerBackend(payload) {
     && !String(payload?.backend_instance_id || '').trim()
 }
 
-export async function waitForHttpInstance(url, timeout, token = '', expectedInstanceId = '') {
+export async function waitForHttpInstance(url, timeout, token = '', expectedInstanceId = '', active = () => true) {
   const deadline = Date.now() + timeout
   let lastStatus = 0
   let lastInstanceId = ''
   while (Date.now() < deadline) {
+    if (!active()) throw new Error('Backend startup cancelled')
     try {
       const response = await fetch(url, {
         headers: token ? { 'X-WeWorker-Auth': token } : undefined,
+        redirect: 'error',
+        signal: AbortSignal.timeout(Math.max(1, Math.min(1500, deadline - Date.now()))),
       })
       lastStatus = response.status
-      if (response.ok) {
+      if (response.ok && active()) {
         if (!expectedInstanceId) return
         const payload = await response.json()
         lastInstanceId = String(payload?.backend_instance_id || '')
-        if (lastInstanceId === expectedInstanceId) return
+        if (active() && lastInstanceId === expectedInstanceId) return
       }
     } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 250))
+    if (!active()) throw new Error('Backend startup cancelled')
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(250, deadline - Date.now()))))
   }
   const details = expectedInstanceId
     ? ` (last status ${lastStatus || 'unreachable'}, instance ${lastInstanceId || 'unknown'})`

@@ -69,7 +69,7 @@ export function resolveBrowserHome({ env = process.env, home = os.homedir() } = 
   return env.WEWORKER_BROWSER_HOME ? path.resolve(env.WEWORKER_BROWSER_HOME) : path.join(home, '.weworker', 'browser');
 }
 
-// ── Mode configuration (shared by the desktop settings and `webcli browser mode`) ──
+// ── Standalone mode configuration. A desktop-owned Bridge uses its own selection. ──
 
 /** `WEWORKER_BROWSER_MODE` fixes the mode (tests, managed setups); otherwise config.json decides. */
 export function readBrowserMode({ env = process.env, browserHome = resolveBrowserHome({ env }), fileSystem = fs } = {}) {
@@ -923,7 +923,14 @@ export class BrowserHost {
     this._pollMs = pollMs;
     this._token = null;
     this._manager = null;
-    this._modeState = readBrowserMode({ env, browserHome });
+    const desktopMode = env.WEWORKER_DESKTOP_BROWSER_MODE;
+    this._desktop = desktopMode === 'embedded' || BROWSER_MODES.includes(desktopMode);
+    // Embedded tasks have their own host. Keep the compatibility Bridge passive
+    // until the desktop explicitly selects an external browser.
+    this._modeState = this._desktop
+      ? { mode: (env.WEWORKER_BROWSER_MODE || desktopMode) === 'dedicated' ? 'dedicated' : 'system',
+          locked: !!env.WEWORKER_BROWSER_MODE }
+      : readBrowserMode({ env, browserHome });
     this._attached = new Set();
     this._idleTimer = null;
     this._listeners = new Set();
@@ -1044,11 +1051,12 @@ export class BrowserHost {
 
   async setMode(mode) {
     if (this._modeState.locked) throw new Error('浏览器模式由环境变量 WEWORKER_BROWSER_MODE 固定，无法修改');
+    if (!BROWSER_MODES.includes(mode)) throw new Error('无效的浏览器模式');
     await this.changeBrowser(async () => {
-      const next = writeBrowserMode(mode, { browserHome: this._browserHome });
-      this._modeState = { mode: next, locked: false };
-      if (next === 'system') await this._manager?.stop();
+      if (mode === 'system') await this._manager?.stop();
       else if (this._attached.size > 0) await this.manager.start();
+      const next = this._desktop ? mode : writeBrowserMode(mode, { browserHome: this._browserHome });
+      this._modeState = { mode: next, locked: false };
       this.notify();
     });
   }
@@ -1061,7 +1069,18 @@ export class BrowserHost {
       case 'attach':
         if (client) this.attach(client);
         break;
+      case 'select_mode':
+      case 'attach_mode':
+        // Only an explicit switch may change the mode. A reconnect must
+        // match the existing selection before attach can launch a browser.
+        if (!this._desktop || client?.readyState !== 1) throw new Error('桌面浏览器服务未连接');
+        if (action === 'select_mode' && this.mode !== params.mode) await this.setMode(params.mode);
+        this.assertStable();
+        if (client.readyState !== 1 || this.mode !== params.mode) throw new Error('桌面浏览器模式已变更，请重新连接');
+        this.attach(client);
+        break;
       case 'set_mode':
+        if (this._desktop && !this._attached.has(client)) throw new Error('桌面浏览器服务未连接');
         await this.setMode(params.mode);
         break;
       case 'start':

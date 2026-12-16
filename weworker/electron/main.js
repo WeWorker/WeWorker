@@ -278,7 +278,8 @@ let desktopBrowser
 let browserMode = desktopBrowserMode({ userData: app.getPath('userData') })
 const embedded = () => browserMode === 'embedded'
 const browserStatus = () => embedded() ? { mode: 'embedded', status: desktopBrowser ? 'running' : 'error', browser: 'Chromium', extensionConnected: false } : browserClient.getStatus()
-const browserClient = new BrowserControlClient({ log, url: () => `ws://127.0.0.1:${servicePorts.bridge}` })
+bridgeManager.browserMode = () => browserMode
+const browserClient = new BrowserControlClient({ log, mode: () => browserMode, url: () => `ws://127.0.0.1:${servicePorts.bridge}` })
 const pythonManager = new NodeManager(log, logFile, httpAuthToken, webwrightHome, webwrightModelToken, explorationInstanceId, servicePorts)
 // Optional build-time deployment configuration; the normal public build uses device authorization.
 const hubLoginProfile = readPackagedHubPassportProfile(app.isPackaged)
@@ -507,6 +508,7 @@ ipcMain.handle('app-settings:set', async (_event, patch = {}) => {
     if (mode !== browserStatus().mode) {
       if (mode === 'dedicated') keepFocusWhileBrowserStarts()
       if (mode === 'embedded') {
+        await browserClient.enterEmbedded()
         saveDesktopBrowserMode(app.getPath('userData'), mode)
         browserClient.stop()
       } else {

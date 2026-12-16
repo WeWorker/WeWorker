@@ -93,12 +93,26 @@ export class BridgeManager {
     this._log = log || console.log
     this._reportDir = reportDir || os.tmpdir()
     this._stopping = false
+    this._starting = false
     this._restartTimer = null
     this._restartAttempts = 0
   }
 
-  async start() {
-    if (this._process && (this._status === 'starting' || this._status === 'running')) return
+  start() {
+    if (this._starting) return this._starting.promise
+    if (this._process) return Promise.resolve()
+    const attempt = this._starting = {}
+    attempt.promise = this._startInternal(attempt).catch(error => {
+      if (this._starting !== attempt) return
+      this._status = 'error'
+      throw error
+    }).finally(() => {
+      if (this._starting === attempt) this._starting = false
+    })
+    return attempt.promise
+  }
+
+  async _startInternal(attempt) {
     if (this._restartTimer) {
       clearTimeout(this._restartTimer)
       this._restartTimer = null
@@ -108,6 +122,7 @@ export class BridgeManager {
 
     // Recheck the selected port in case another process bound it during startup.
     const occupied = await isPortOccupied(this._ports.bridge)
+    if (this._starting !== attempt) return
     if (occupied) {
       this._status = 'port_in_use'
       this._log(`[bridge] port ${this._ports.bridge} already in use by another process — skipping bridge spawn`)
@@ -117,6 +132,7 @@ export class BridgeManager {
     let cmd, args
     const bridgeEnv = {
       ...adapterEnvironment(),
+      ...(this.browserMode ? { WEWORKER_DESKTOP_BROWSER_MODE: this.browserMode() } : {}),
       WEBCLI_BRIDGE_PORT: String(this._ports.bridge),
       WEWORK_PORT: String(this._ports.backend),
       WEWORKER_WEBWRIGHT_URL: `http://127.0.0.1:${this._ports.exploration}`,
@@ -159,7 +175,6 @@ export class BridgeManager {
           if (t) this._log(`[bridge] ${t}`)
         }
       })
-      this._process.on('exit', (code) => this._handleBridgeExit(code))
     } else if (process.platform === 'win32') {
       // Use the checksum-pinned runtime shipped in this Windows distribution.
       // Never fall back to PATH or Electron when installation is incomplete.
@@ -185,11 +200,6 @@ export class BridgeManager {
           }
         })
       }
-      this._process.on('exit', code => this._handleBridgeExit(code))
-      this._process.on('error', error => {
-        this._status = 'error'
-        this._log(`[bridge] bundled Node startup failed: ${error.message}`)
-      })
     } else {
       // Use Electron's utilityProcess to run bridge.cjs in a Node.js context
       const bridgeScript = path.join(process.resourcesPath, 'bridge', 'bridge.cjs')
@@ -210,15 +220,23 @@ export class BridgeManager {
           if (t) this._log(`[bridge] ${t}`)
         }
       })
-      this._process.on('exit', (code) => this._handleBridgeExit(code))
     }
 
+    const child = this._process
+    child.on('exit', code => this._handleBridgeExit(child, code))
+    child.on('error', error => {
+      if (this._process !== child) return
+      this._log(`[bridge] process error: ${error.message}`)
+      if (!child.pid) this._handleBridgeExit(child, 1)
+    })
     try {
-      await waitForPort(this._ports.bridge, 10000)
+      await waitForPort(this._ports.bridge, 10000, () => this._starting === attempt)
+      if (this._starting !== attempt || this._process !== child) return
       this._status = 'running'
       this._restartAttempts = 0
       this._log(`[bridge] running on port ${this._ports.bridge}`)
     } catch {
+      if (this._starting !== attempt || this._process !== child) return
       this._status = 'error'
       this._log(`[bridge] failed to start (port ${this._ports.bridge} not ready)`)
     }
@@ -226,6 +244,7 @@ export class BridgeManager {
 
   async stop() {
     this._stopping = true
+    this._starting = false
     if (this._restartTimer) {
       clearTimeout(this._restartTimer)
       this._restartTimer = null
@@ -252,14 +271,16 @@ export class BridgeManager {
       await exited
     }
 
-    this._status = 'stopped'
+    if (this._stopping) this._status = 'stopped'
   }
 
   getStatus() {
     return this._status
   }
 
-  _handleBridgeExit(code) {
+  _handleBridgeExit(child, code) {
+    if (this._process !== child) return
+    this._starting = false
     const wasStopping = this._stopping
     this._process = null
     this._status = code === 0 ? 'stopped' : 'error'
@@ -268,13 +289,14 @@ export class BridgeManager {
   }
 
   _scheduleRestart() {
-    if (this._restartTimer) return
+    if (this._stopping || this._restartTimer) return
     this._restartAttempts += 1
     const delay = Math.min(10000, 1000 * this._restartAttempts)
     this._log(`[bridge] exited unexpectedly; restarting in ${delay}ms`)
     this._restartTimer = setTimeout(() => {
       this._restartTimer = null
       void this.start().catch((error) => {
+        if (this._stopping || this._starting || this._process) return
         this._status = 'error'
         this._log(`[bridge] restart failed: ${error instanceof Error ? error.message : String(error)}`)
         this._scheduleRestart()
@@ -302,9 +324,9 @@ export class NodeManager {
     this._starting = false
   }
 
-  async start() {
-    if (this._starting) return
-    if (this._process && (this._status === 'starting' || this._status === 'running')) return
+  start() {
+    if (this._starting) return this._starting.promise
+    if (this._process) return Promise.resolve()
     if (this._restartTimer) {
       clearTimeout(this._restartTimer)
       this._restartTimer = null
@@ -318,19 +340,20 @@ export class NodeManager {
       this._portInUseMonitor = null
     }
     this._stopping = false
-    this._starting = true
-    try {
-      await this._startInternal()
-    } catch (error) {
+    const attempt = this._starting = {}
+    attempt.promise = this._startInternal(attempt).catch(error => {
+      if (this._starting !== attempt) return
+      this._managementChannel = null
       this._status = 'error'
       this._log(`[node] startup failed: ${error?.message || error}`)
       throw error
-    } finally {
-      this._starting = false
-    }
+    }).finally(() => {
+      if (this._starting === attempt) this._starting = false
+    })
+    return attempt.promise
   }
 
-  async _startInternal() {
+  async _startInternal(attempt) {
     this._status = 'starting'
 
     // Do not spawn a second backend into an occupied port. Previously the
@@ -346,9 +369,11 @@ export class NodeManager {
         `${this.getUrl()}/status`,
         timeout,
         this._httpAuthToken,
+        () => this._starting === attempt,
       ),
       allowExternal: !app.isPackaged && !this.desktopBrowserEnv?.WEBCLI_DESKTOP_ENDPOINT,
     })
+    if (this._starting !== attempt) return
     if (availability === 'external') {
       this._status = 'external_running'
       this._restartAttempts = 0
@@ -407,7 +432,6 @@ export class NodeManager {
           this._log(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(text) ? text : `[node] ${text}`)
         }
       })
-      this._process.on('exit', (code) => this._handleBackendExit(code))
     } else {
       // Dev: use tsx from backend-ts/node_modules to run TypeScript directly
       const cmd = process.execPath
@@ -435,7 +459,6 @@ export class NodeManager {
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
       })
-      this._process.on('error', (err) => this._log(`[node] spawn error: ${err.message}`))
       this._process.stdout.on('data', (d) => {
         for (const line of d.toString().split('\n')) {
           const text = line.trimEnd()
@@ -450,20 +473,29 @@ export class NodeManager {
           this._log(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(text) ? text : `[node] ${text}`)
         }
       })
-      this._process.on('exit', (code) => this._handleBackendExit(code))
     }
 
+    const child = this._process
+    child.on('exit', code => this._handleBackendExit(child, code))
+    child.on('error', error => {
+      if (this._process !== child) return
+      this._log(`[node] process error: ${error.message}`)
+      if (!child.pid) this._handleBackendExit(child, 1)
+    })
     try {
       await waitForHttpInstance(
         `${this.getUrl()}/status`,
         20000,
         this._httpAuthToken,
         backendInstanceId,
+        () => this._starting === attempt,
       )
+      if (this._starting !== attempt || this._process !== child) return
       this._status = 'running'
       this._restartAttempts = 0
       this._log(`[node] backend running on port ${this._ports.backend}`)
     } catch {
+      if (this._starting !== attempt || this._process !== child) return
       this._status = 'error'
       this._log(`[node] failed to start (${this.getUrl()}/status not ready)`)
     }
@@ -471,6 +503,8 @@ export class NodeManager {
 
   async stop() {
     this._stopping = true
+    this._starting = false
+    this._managementChannel = null
     if (this._restartTimer) {
       clearTimeout(this._restartTimer)
       this._restartTimer = null
@@ -500,7 +534,9 @@ export class NodeManager {
     return this._status
   }
 
-  _handleBackendExit(code) {
+  _handleBackendExit(child, code) {
+    if (this._process !== child) return
+    this._starting = false
     const wasStopping = this._stopping
     this._process = null
     this._managementChannel = null
@@ -543,13 +579,14 @@ export class NodeManager {
   }
 
   _scheduleRestart() {
-    if (this._restartTimer) return
+    if (this._stopping || this._restartTimer) return
     this._restartAttempts += 1
     const delay = Math.min(10000, 1000 * this._restartAttempts)
     this._log(`[node] backend exited unexpectedly; restarting in ${delay}ms`)
     this._restartTimer = setTimeout(() => {
       this._restartTimer = null
       void this.start().catch((e) => {
+        if (this._stopping || this._starting || this._process) return
         this._status = 'error'
         this._log(`[node] restart failed: ${e instanceof Error ? e.message : String(e)}`)
         this._scheduleRestart()
@@ -559,13 +596,15 @@ export class NodeManager {
 
   _monitorExternalBackend() {
     if (this._externalMonitor) return
-    this._externalMonitor = new ExternalBackendMonitor({
+    const monitor = this._externalMonitor = new ExternalBackendMonitor({
       probeStatus: (timeout) => probeHttpJson(
         `${this.getUrl()}/status`,
         timeout,
         this._httpAuthToken,
+        () => this._externalMonitor === monitor,
       ),
       onUnavailable: () => {
+        if (this._stopping || this._externalMonitor !== monitor) return
         this._externalMonitor = null
         this._status = 'stopped'
         this._log('[node] standalone backend is no longer available; starting managed backend')
@@ -577,18 +616,19 @@ export class NodeManager {
 
   _monitorPortInUse(allowExternal) {
     if (this._portInUseMonitor) return
-    this._portInUseMonitor = new PortInUseMonitor({
+    const monitor = this._portInUseMonitor = new PortInUseMonitor({
       port: this._ports.backend,
       checkPort: isPortOccupied,
       probeStatus: (timeout) => probeHttpJson(
         `${this.getUrl()}/status`,
         timeout,
         this._httpAuthToken,
+        () => this._portInUseMonitor === monitor,
       ),
       allowExternal,
       onRecovered: (availability) => {
+        if (this._stopping || this._portInUseMonitor !== monitor) return
         this._portInUseMonitor = null
-        if (this._stopping) return
         this._log(availability === 'free'
           ? `[node] port ${this._ports.backend} is now free; starting managed backend`
           : `[node] standalone backend on port ${this._ports.backend} is reachable again; using it`)
@@ -599,10 +639,11 @@ export class NodeManager {
   }
 }
 
-function waitForPort(port, timeout) {
+function waitForPort(port, timeout, active) {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeout
     const attempt = () => {
+      if (!active()) return reject(new Error('stopped'))
       const sock = new Socket()
       sock.once('connect', () => { sock.destroy(); resolve() })
       sock.once('error', () => {

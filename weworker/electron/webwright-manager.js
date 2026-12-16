@@ -157,19 +157,24 @@ export class WebwrightManager {
     this._process = null
     this._identity = null
     this._stopping = false
-    this._startPromise = null
+    this._startup = null
     this._restartTimer = null
     this._restartAttempts = 0
   }
 
   start() {
-    if (this._startPromise) return this._startPromise
+    if (this._startup) return this._startup.promise
     if (this._process && (this._status === 'starting' || this._status === 'running')) return Promise.resolve()
-    this._startPromise = this._start().finally(() => { this._startPromise = null })
-    return this._startPromise
+    // A late port check or health response belongs only to this start. A
+    // replacement may already be running when the previous request settles.
+    const attempt = this._startup = {}
+    attempt.promise = this._start(attempt).finally(() => {
+      if (this._startup === attempt) this._startup = null
+    })
+    return attempt.promise
   }
 
-  async _start() {
+  async _start(attempt) {
     if (this._restartTimer) {
       clearTimeout(this._restartTimer)
       this._restartTimer = null
@@ -177,7 +182,9 @@ export class WebwrightManager {
     this._stopping = false
     this._status = 'starting'
 
-    if (await this._checkPort(this._ports.exploration)) {
+    const occupied = await this._checkPort(this._ports.exploration)
+    if (this._startup !== attempt || this._stopping) return
+    if (occupied) {
       this._status = 'port_in_use'
       this._log(`[webwright] port ${this._ports.exploration} is already in use; skipping spawn`)
       return
@@ -246,6 +253,7 @@ export class WebwrightManager {
     prefixOutput(child.stderr, this._log)
     child.once('error', (error) => {
       if (this._process !== child || this._stopping) return
+      this._startup = null
       this._process = null
       this._identity = null
       this._status = 'error'
@@ -256,6 +264,7 @@ export class WebwrightManager {
 
     try {
       const health = await this._waitForHealth(child)
+      if (this._startup !== attempt || this._process !== child || this._stopping) return
       if (expectedIdentity && !this._matchesIdentity(health, expectedIdentity)) {
         this._status = 'version_mismatch'
         this._log('[webwright] health identity does not match packaged runtime manifest')
@@ -279,9 +288,9 @@ export class WebwrightManager {
     const deadline = Date.now() + this._startTimeoutMs
     let lastError = null
     while (Date.now() < deadline) {
-      if (this._process !== child) throw new Error('process exited before health check passed')
+      if (this._stopping || this._process !== child) throw new Error('process exited before health check passed')
       try {
-        const response = await this._fetch(`${this.getUrl()}/api/health`, { signal: AbortSignal.timeout(1500) })
+        const response = await this._fetch(`${this.getUrl()}/api/health`, { redirect: 'error', signal: AbortSignal.timeout(1500) })
         if (response.ok) {
           const health = await response.json()
           if (health.ok && health.bind === '127.0.0.1' && String(health.port) === String(this._ports.exploration)
@@ -304,6 +313,7 @@ export class WebwrightManager {
 
   _handleExit(child, code, signal) {
     if (this._process !== child) return
+    this._startup = null
     this._process = null
     this._identity = null
     if (this._stopping) {
@@ -346,6 +356,7 @@ export class WebwrightManager {
 
   async stop() {
     this._stopping = true
+    this._startup = null
     if (this._restartTimer) {
       clearTimeout(this._restartTimer)
       this._restartTimer = null

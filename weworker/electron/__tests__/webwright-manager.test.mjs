@@ -228,6 +228,79 @@ test('spawn failure enters error without waiting for the health timeout', async 
   assert.equal(manager.getStatus(), 'error')
 })
 
+test('stop during a port check prevents a late spawn or port conflict status', async () => {
+  for (const occupied of [false, true]) {
+    const port = Promise.withResolvers()
+    let spawned = 0
+    const manager = new WebwrightManager({
+      repoRoot: '/repo', checkPort: () => port.promise,
+      spawnProcess: () => { spawned++; return createChild() },
+      fetchHealth: async () => ({ ok: true, json: sourceHealth }),
+    })
+    const starting = manager.start()
+    await manager.stop()
+    port.resolve(occupied)
+    await starting
+    assert.equal(spawned, 0)
+    assert.equal(manager.getStatus(), 'stopped')
+    assert.equal(manager.getIdentity(), null)
+  }
+})
+
+test('late health cannot revive a stopped or crashed process', async () => {
+  for (const stop of [true, false]) {
+    const child = createChild()
+    const pending = Promise.withResolvers()
+    const probe = Promise.withResolvers()
+    const manager = new WebwrightManager({
+      repoRoot: '/repo', checkPort: async () => false, spawnProcess: () => child,
+      fetchHealth: async () => ({ ok: true, json: () => { probe.resolve(); return pending.promise } }),
+      maxRestartAttempts: 0,
+    })
+    const starting = manager.start()
+    await probe.promise
+    const stopping = stop && manager.stop()
+    child.emit('exit', stop ? 0 : 1, null)
+    await stopping
+    pending.resolve(sourceHealth())
+    await starting
+    assert.equal(manager.getStatus(), stop ? 'stopped' : 'error')
+    assert.equal(manager.getIdentity(), null)
+  }
+})
+
+test('a restart can proceed while the crashed child still has a pending health response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const first = createChild()
+  const second = createChild()
+  const lateHealth = Promise.withResolvers()
+  const probe = Promise.withResolvers()
+  let started = 0
+  const manager = new WebwrightManager({
+    repoRoot: '/repo', checkPort: async () => false,
+    spawnProcess: () => ++started === 1 ? first : second,
+    fetchHealth: async () => ({ ok: true, json: () => {
+      if (started === 1) { probe.resolve(); return lateHealth.promise }
+      return { ...sourceHealth(), instance_id: 'replacement' }
+    } }),
+    maxRestartAttempts: 1,
+  })
+  const original = manager.start()
+  assert.equal(manager.start(), original)
+  await probe.promise
+  first.emit('exit', 1, null)
+  t.mock.timers.tick(1000)
+  await new Promise(resolve => setImmediate(resolve))
+  lateHealth.resolve(sourceHealth())
+  await original
+  assert.equal(started, 2)
+  assert.equal(manager.getStatus(), 'running')
+  assert.equal(manager.getIdentity().instance_id, 'replacement')
+  const stopped = manager.stop()
+  second.emit('exit', 0, null)
+  await stopped
+})
+
 test('unexpected exit schedules a bounded restart', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const first = createChild()

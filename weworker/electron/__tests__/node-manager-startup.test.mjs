@@ -4,7 +4,9 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { EventEmitter } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
 import test from 'node:test'
+import { probeHttpJson, waitForHttpInstance } from '../local-service.js'
 
 test('each app launch shares one fresh exploration identity between managers', () => {
   const source = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8')
@@ -89,6 +91,86 @@ test('startup exceptions are logged and leave an error state', async () => {
   assert.equal(manager._status, 'error')
   assert.equal(manager._starting, false)
   assert.ok(logs.some(message => message.includes('startup failed: fixture spawn failure')))
+})
+
+test('backend shutdown prevents a pending port check from starting a new child or monitor', async () => {
+  for (const result of ['free', 'external', 'port_in_use']) {
+    const probe = Promise.withResolvers()
+    let spawned = 0
+    const Manager = loadManager(() => { spawned++; throw Error('late spawn') }, false, {}, {
+      resolveBackendAvailability: () => probe.promise,
+    })
+    const manager = new Manager(() => {})
+    const pending = manager.start()
+    await manager.stop()
+    probe.resolve(result)
+    await pending
+    assert.equal(spawned, 0)
+    assert.equal(manager.getStatus(), 'stopped')
+    assert.equal(manager._externalMonitor, null)
+    assert.equal(manager._portInUseMonitor, null)
+  }
+})
+
+test('backend ignores stale health and exit notifications across a restart', async () => {
+  for (const crash of [false, true]) {
+    const health = Promise.withResolvers()
+    const probe = Promise.withResolvers()
+    const children = []
+    const Manager = loadManager(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() {} })
+      children.push(child)
+      return child
+    }, false, {}, {
+      waitForHttpInstance: () => { probe.resolve(); return children.length === 1 ? health.promise : Promise.resolve() },
+      setTimeout: () => 1, clearTimeout() {},
+    })
+    const manager = new Manager(() => {})
+    const pending = manager.start()
+    await probe.promise
+    if (crash) children[0].emit('exit', 1)
+    else await manager.stop()
+    assert.equal(manager._managementChannel, null)
+    await manager.start()
+    assert.equal(children.length, 2)
+    health.reject(Error('late health failure'))
+    await pending
+    children[0].emit('exit', 1)
+    assert.equal(manager.getStatus(), 'running')
+    assert.equal(manager._process, children[1])
+    assert.ok(manager._managementChannel)
+    await manager.stop()
+  }
+})
+
+test('backend status probes stay on the original endpoint and stop after cancellation', async () => {
+  let redirected = 0
+  let probes = 0
+  let active = true
+  const server = createServer((req, res) => {
+    probes++
+    if (req.url === '/redirect') return res.writeHead(302, { Location: '/elsewhere' }).end()
+    if (req.url === '/elsewhere') redirected++
+    if (req.url === '/pending') return
+    if (req.url === '/stop') active = false
+    res.end(JSON.stringify({ backend_instance_id: 'fixture' }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const url = 'http://127.0.0.1:' + server.address().port
+  try {
+    await waitForHttpInstance(url + '/status', 2000, '', 'fixture')
+    await assert.rejects(waitForHttpInstance(url + '/redirect', 120, 'fixture', 'fixture'), /Timeout/)
+    assert.equal(await probeHttpJson(url + '/redirect', 120, 'fixture'), null)
+    assert.equal(redirected, 0)
+    await assert.rejects(waitForHttpInstance(url + '/pending', 100, '', 'fixture'), /Timeout/)
+    const before = probes
+    await assert.rejects(waitForHttpInstance(url + '/stop', 2000, '', 'fixture', () => active), /cancelled/)
+    assert.equal(await probeHttpJson(url + '/status', 100, '', () => active), null)
+    assert.equal(probes, before + 1)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
 })
 
 test('backend receives all selected ports and exposes its actual HTTP URL', async () => {

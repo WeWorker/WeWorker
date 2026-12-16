@@ -5,7 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { EventEmitter } from 'node:events'
 
-function fixture({ packaged = true, platform = 'win32', occupied = false, missing = false, healthError = false } = {}) {
+function fixture({ packaged = true, platform = 'win32', occupied = false, missing = false, healthError = false, helpers = {} } = {}) {
   const source = fs.readFileSync(new URL('../managers.js', import.meta.url), 'utf8')
   const body = source.slice(source.indexOf('export class BridgeManager'), source.indexOf('export class NodeManager')).replace('export class', 'class')
   const calls = [], timers = [], stopped = []
@@ -27,6 +27,7 @@ function fixture({ packaged = true, platform = 'win32', occupied = false, missin
     killOwnersOfPort: async () => {}, formatProcessExitCode: String,
     setTimeout: (fn, delay) => { const timer = { fn, delay }; timers.push(timer); return timer },
     clearTimeout: timer => { timer.cancelled = true },
+    ...helpers,
   })
   return { manager: new Manager(() => {}), calls, timers, stopped }
 }
@@ -80,4 +81,53 @@ test('development uses the bundle carrying build-time provider configuration; ma
   assert.ok(dev.calls[0].args.includes(path.resolve('fixture/build/webcli-dist/webcli.cjs')))
   const mac = fixture({ platform: 'darwin' }); await mac.manager.start()
   assert.equal(mac.calls[0].exe, path.resolve('fixture/resources/bridge/bridge.cjs'))
+})
+
+test('Bridge startup uses the currently selected desktop mode on every launch', async () => {
+  const { manager, calls } = fixture()
+  for (const mode of ['embedded', 'system', 'dedicated']) {
+    manager.browserMode = () => mode
+    await manager.start()
+    assert.equal(calls.at(-1).options.env.WEWORKER_DESKTOP_BROWSER_MODE, mode)
+    await manager.stop()
+  }
+})
+
+test('Bridge quit cancels a pending port check and concurrent starts do not spawn twice', async () => {
+  const check = Promise.withResolvers()
+  const { manager, calls } = fixture({ helpers: { isPortOccupied: () => check.promise } })
+  const original = manager.start()
+  await manager.stop()
+  check.resolve(false)
+  await original
+  assert.equal(calls.length, 0)
+  assert.equal(manager.getStatus(), 'stopped')
+  await Promise.all([manager.start(), manager.start()])
+  assert.equal(calls.length, 1)
+  await manager.stop()
+})
+
+test('Bridge ignores late ready, error or exit from a stopped or crashed child', async () => {
+  for (const crash of [false, true]) {
+    const health = Promise.withResolvers()
+    const probe = Promise.withResolvers()
+    let checked = 0
+    const { manager, calls } = fixture({ helpers: {
+      waitForPort: () => { probe.resolve(); return checked++ === 0 ? health.promise : Promise.resolve() },
+    } })
+    const pending = manager.start()
+    await probe.promise
+    const old = calls[0].child
+    if (crash) old.emit('exit', 1)
+    else await manager.stop()
+    health.resolve()
+    await pending
+    assert.equal(manager.getStatus(), crash ? 'error' : 'stopped')
+    await manager.start()
+    old.emit('error', new Error('fixture late failure'))
+    old.emit('exit', 1)
+    assert.equal(manager.getStatus(), 'running')
+    assert.equal(manager._process, calls[1].child)
+    await manager.stop()
+  }
 })

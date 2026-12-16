@@ -674,6 +674,57 @@ test('switching the mode persists it and stops or starts the browser', async () 
   await assert.rejects(locked.instance.control('set_mode', { mode: 'system' }), /环境变量/)
 })
 
+test('desktop selections are local to this Bridge and never overwrite standalone configuration', async () => {
+  const { instance, fake, browserHome } = host({ env: { WEWORKER_DESKTOP_BROWSER_MODE: 'system' } })
+  const client = { readyState: 1 }
+  writeBrowserMode('dedicated', { browserHome })
+  const config = path.join(browserHome, 'config.json')
+  const original = fs.readFileSync(config, 'utf8')
+  assert.equal((await instance.control('attach_mode', { mode: 'system' }, client)).mode, 'system')
+  assert.deepEqual(fake.calls, [])
+  await assert.rejects(instance.control('set_mode', { mode: 'dedicated' }, {}))
+  await instance.control('set_mode', { mode: 'dedicated' }, client)
+  await instance.control('set_mode', { mode: 'system' }, client)
+  assert.deepEqual(fake.calls, ['start', 'stop'])
+  assert.equal(fs.readFileSync(config, 'utf8'), original)
+  await assert.rejects(instance.control('set_mode', { mode: 'invalid' }, client))
+  assert.equal(instance.mode, 'system')
+})
+
+test('a busy or failed desktop browser release keeps the previous selection', async () => {
+  const { instance, fake } = host({ env: { WEWORKER_DESKTOP_BROWSER_MODE: 'dedicated' } })
+  const client = { readyState: 1 }
+  await instance.control('attach_mode', { mode: 'dedicated' }, client)
+  instance._acquiring++
+  await assert.rejects(instance.control('set_mode', { mode: 'system' }, client), /正在执行/)
+  assert.deepEqual(fake.calls, ['start'])
+  assert.equal(instance.mode, 'dedicated')
+  instance._acquiring--
+  fake.stop = async () => { throw new Error('fixture stop failed') }
+  await assert.rejects(instance.control('set_mode', { mode: 'system' }, client), /stop failed/)
+  assert.equal(instance.mode, 'dedicated')
+})
+
+test('only an explicit selection can change mode on desktop attach', async () => {
+  const { instance, fake } = host({ env: { WEWORKER_DESKTOP_BROWSER_MODE: 'dedicated' } })
+  const client = { readyState: 1 }
+  await assert.rejects(instance.control('attach_mode', { mode: 'system' }, client))
+  assert.deepEqual(fake.calls, [])
+  assert.equal((await instance.control('select_mode', { mode: 'system' }, client)).mode, 'system')
+  assert.deepEqual(fake.calls, [])
+  const locked = host({ env: { WEWORKER_DESKTOP_BROWSER_MODE: 'system', WEWORKER_BROWSER_MODE: 'dedicated' } })
+  await assert.rejects(locked.instance.control('select_mode', { mode: 'system' }, client))
+  assert.deepEqual(locked.fake.calls, [])
+  const standalone = host({ env: {} })
+  await assert.rejects(standalone.instance.control('select_mode', { mode: 'system' }, client))
+  assert.equal(standalone.instance.mode, 'dedicated')
+  const embedded = host({ env: { WEWORKER_DESKTOP_BROWSER_MODE: 'embedded' } })
+  assert.equal(await embedded.instance.ensureReady(), false)
+  assert.deepEqual(embedded.fake.calls, [])
+  await assert.rejects(embedded.instance.control('select_mode', { mode: 'dedicated' }, { readyState: 3 }))
+  assert.deepEqual(embedded.fake.calls, [])
+})
+
 test('control actions map to the browser, hide never starts it, and status changes are published', async () => {
   const { instance, fake } = host()
   const published = []
