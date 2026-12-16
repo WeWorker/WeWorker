@@ -1,0 +1,16 @@
+{
+  "example": true,
+  "usage": {
+    "id": "usage.example.com",
+    "label": "用量平台"
+  },
+  "invoice": {
+    "id": "billing.example.com",
+    "label": "示例费控",
+    "checkUrl": "https://registry.example.com/check",
+    "saveUrl": "https://registry.example.com/update",
+    "sheetUrl": "https://example.com/sheet/sample",
+    "purchaser": "示例采购有限公司",
+    "purchaserId": "EXAMPLE-PURCHASER"
+  }
+}

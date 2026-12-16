@@ -2,7 +2,7 @@ import React, { useMemo } from 'react'
 import { useDedicatedAgentsStore } from '../../../store/dedicated-agents.js'
 import { useSitesStore } from '../../../store/sites.js'
 import SiteIcon from '../../icons/SiteIcon.jsx'
-import { BUILT_IN_TEMPLATES } from './templates.js'
+import { BUILT_IN_TEMPLATES, canUseTemplate } from './templates.js'
 import { hintStyle, titleStyle } from '../styles.js'
 import './quick-create.css'
 
@@ -18,6 +18,7 @@ export default function QuickCreateHome({ draftKey }) {
   const updateDraftAgent = useDedicatedAgentsStore((s) => s.updateDraftAgent)
   const sites = useSitesStore((s) => s.sites)
   const siteById = useMemo(() => new Map(sites.map((site) => [site.id, site])), [sites])
+  const examplesOnly = BUILT_IN_TEMPLATES.every((template) => template.example)
 
   const startCustom = () => updateDraftAgent({ createMode: 'custom' }, draftKey)
   const startTemplate = (template) => {
@@ -37,18 +38,18 @@ export default function QuickCreateHome({ draftKey }) {
     <div className="quick-create" style={{ maxWidth: 760 }}>
       <h2 style={titleStyle}>新建 WeWorker Bot ✨</h2>
       <div style={{ ...hintStyle, margin: '6px 0 22px' }}>
-        从 BotHub 挑一个现成的 Bot，或自由搭配一个属于自己的。
+        {examplesOnly ? '下方是 Bot 示例。点击「自定义创建」，用已接入的网站和自己的资料创建 Bot。' : '从 BotHub 挑一个现成的 Bot，或自由搭配一个属于自己的。'}
       </div>
 
       <section className="quick-create__section">
         <div className="quick-create__section-head">
           <h3 className="quick-create__section-title">BotHub</h3>
-          <span className="quick-create__section-sub">答几个问题、扫个码就能上岗</span>
+          <span className="quick-create__section-sub">{examplesOnly ? '示例仅供参考' : '答几个问题、扫个码就能上岗'}</span>
         </div>
         <div className="quick-create__hub">
           {BUILT_IN_TEMPLATES.map((template) => {
             const site = siteById.get(template.siteId)
-            const ready = Boolean(site?.enabled)
+            const ready = canUseTemplate(template, site)
             const cardBody = (
               <>
                 <span className="quick-create__hub-icon" aria-hidden="true">{template.emoji}</span>
@@ -63,11 +64,11 @@ export default function QuickCreateHome({ draftKey }) {
                     )}
                   </span>
                   <span className="quick-create__hub-desc">
-                    {ready ? template.tagline : `需先在「设置 → 站点」启用 ${template.siteLabel} 网站`}
+                    {ready || template.example ? template.tagline : `需先在「设置 → 站点」启用 ${template.siteLabel} 网站`}
                   </span>
                 </span>
                 <span className={`quick-create__hub-cta${ready ? '' : ' is-muted'}`} aria-hidden="true">
-                  {ready ? '创建' : '未启用'}
+                  {template.example ? '示例' : ready ? '创建' : '未启用'}
                 </span>
               </>
             )
@@ -88,7 +89,7 @@ export default function QuickCreateHome({ draftKey }) {
               <div
                 key={template.id}
                 className="quick-create__hub-card"
-                title={`先在「设置 → 站点」启用 ${template.siteLabel}（${template.siteId}）网站，再回来创建这个 Bot。`}
+                title={template.example ? '此示例尚未接入对应的网站能力。' : `先在「设置 → 站点」启用 ${template.siteLabel}（${template.siteId}）网站，再回来创建这个 Bot。`}
               >
                 {cardBody}
               </div>

@@ -267,10 +267,10 @@ export default function QuickCreateFlow({ draftKey }) {
     updateDraftAgent({ templateAnswers: next }, draftKey)
   }
 
-  if (!template) {
+  if (!template || template.example !== false) {
     return (
       <div style={{ maxWidth: 760 }}>
-        <Alert type="warning" showIcon message="模板不存在或已下线" style={{ marginBottom: 14 }} />
+        <Alert type="warning" showIcon message={template?.example ? '此模板仅供展示，请返回选择「自定义创建」。' : '模板不存在或已下线'} style={{ marginBottom: 14 }} />
         <Button data-app-button="action" onClick={() => updateDraftAgent({ createMode: undefined, templateId: undefined, quickStep: undefined }, draftKey)}>
           返回选择创建方式
         </Button>

@@ -1,3 +1,7 @@
+import templateSites from './template-sites.json' with { type: 'json' }
+
+const { usage: usageSite, invoice: invoiceSite } = templateSites
+
 // 快速创建 WeWorker Bot：内置模板数据与纯函数。
 // 只放纯数据/纯函数（不依赖 React），供 node --test 直接测试。
 
@@ -181,7 +185,7 @@ export function buildMonitoringCron(start, end, interval) {
 }
 
 const APIKEY_TEMPLATE_ID = 'apikey-usage-helper'
-const COSTPLUS_TEMPLATE_ID = 'invoice-self-check-helper'
+const INVOICE_TEMPLATE_ID = 'invoice-self-check-helper'
 
 /** 一问一答流程的问题清单（按提问顺序），挂在各模板上。 */
 const APIKEY_QUESTIONS = [
@@ -200,7 +204,7 @@ const APIKEY_QUESTIONS = [
     answerKey: 'members',
     emoji: '👥',
     title: '你的团队成员有哪些？',
-    subtitle: '填英文名，逗号或换行分隔。想看到某位同事的用量，需要对方先在 aiep 上把你加为其 API Key 的关注人，没加的话它会在日报里提醒你们。',
+    subtitle: `填英文名，逗号或换行分隔。想看到某位同事的用量，需要对方先在 ${usageSite.label} 上把你加为其 API Key 的关注人，没加的话它会在日报里提醒你们。`,
     placeholder: 'alice\nbob, carol',
   },
   {
@@ -225,7 +229,7 @@ const APIKEY_QUESTIONS = [
 const TENCENT_OCR_ENABLE_URL = 'https://cloud.tencent.com/product/vtiv'
 const ALIYUN_OCR_ENABLE_URL = 'https://common-buy.aliyun.com/?spm=5176.28059030.0.0.68c21287dXK0hR&commodityCode=ocr_cardverification_public_cn'
 
-const COSTPLUS_QUESTIONS = [
+const INVOICE_QUESTIONS = [
   {
     id: 'name',
     type: 'text',
@@ -329,15 +333,16 @@ const COSTPLUS_QUESTIONS = [
 /** 内置模板清单（BotHub 展示顺序即数组顺序）。 */
 export const BUILT_IN_TEMPLATES = [
   {
-    id: COSTPLUS_TEMPLATE_ID,
+    id: INVOICE_TEMPLATE_ID,
     emoji: '🧾',
     name: '发票自查助手',
     tagline: '复查历史报销发票，揪出注册异常的销售方与异常发票',
-    siteId: 'costplus.weoa.com',
-    siteLabel: 'CostPlus',
+    siteId: invoiceSite.id,
+    siteLabel: invoiceSite.label,
+    example: templateSites.example,
     skillName: 'invoice-self-check-helper',
     defaultName: '发票自查助手',
-    questions: COSTPLUS_QUESTIONS,
+    questions: INVOICE_QUESTIONS,
     highlights: [
       '一键复查费控系统 2024 年至今的全部补贴台账报销发票',
       '销售方公司逐个校验注册状态：内部库优先，未知的再查企查查并回写',
@@ -345,7 +350,7 @@ export const BUILT_IN_TEMPLATES = [
       '输出销售方与发票异常清单，不做提单、报销等写操作',
     ],
     needs: [
-      '需要 CostPlus（费控系统）网站能力已启用且已登录',
+      `需要 ${invoiceSite.label}（费控系统）网站能力已启用且已登录`,
       '创建时需要填写企查查 API Key（agent.qcc.com 注册即送 600 积分）',
       '可选填写腾讯云 SecretId/SecretKey 或阿里云 AccessKey（任选其一或双通道互补，核验数电票状态）',
     ],
@@ -363,18 +368,19 @@ export const BUILT_IN_TEMPLATES = [
     emoji: '🔑',
     name: 'API Key 使用助手',
     tagline: '盯紧团队 codeplan API Key 的用量与额度，到点主动汇报',
-    siteId: 'aiep.weoa.com',
-    siteLabel: 'aiep',
+    siteId: usageSite.id,
+    siteLabel: usageSite.label,
+    example: templateSites.example,
     skillName: 'apikey-usage-helper',
     defaultName: 'API Key 使用助手',
     questions: APIKEY_QUESTIONS,
     highlights: [
       '每天定点推送团队成员 codeplan API Key 的使用情况',
       '额度监控：当周额度用到 60% / 70% / 80% / 90% 时自动告警',
-      '只基于 aiep 网站能力，绑定后即可使用',
+      `只基于 ${usageSite.label} 网站能力，绑定后即可使用`,
     ],
     needs: [
-      '团队成员需要先在 aiep 上把你加为其 API Key 的关注人，你才能看到他们的用量',
+      `团队成员需要先在 ${usageSite.label} 上把你加为其 API Key 的关注人，你才能看到他们的用量`,
       '只关注名称带 codeplan 的 API Key，其他 Key 不计入报告',
     ],
     defaultAnswers: {
@@ -393,6 +399,11 @@ export function findTemplate(templateId) {
   return BUILT_IN_TEMPLATES.find((template) => template.id === templateId) || null
 }
 
+// 示例模板可以展示用途，不接受用户凭据，也不能通过旧草稿恢复创建。
+export function canUseTemplate(template, site) {
+  return template?.example === false && Boolean(site?.enabled) && Boolean(template.siteId) && site.id === template.siteId
+}
+
 /** 模板的问题清单（找不到模板时为空数组）。 */
 export function templateQuestions(template) {
   return template?.questions ?? []
@@ -407,7 +418,7 @@ export function visibleTemplateQuestions(template, answers) {
 
 /** 填空渲染模板 Bot 的专属 Skill（不调用大模型）。 */
 export function renderTemplateSkill(template, answers) {
-  if (template?.id === COSTPLUS_TEMPLATE_ID) return renderCostplusSkill(template, answers)
+  if (template?.id === INVOICE_TEMPLATE_ID) return renderInvoiceSkill(template, answers)
   return renderApikeySkill(template, answers)
 }
 
@@ -441,14 +452,14 @@ function renderApikeySkill(template, answers) {
   return [
     '---',
     `name: ${template?.skillName || 'apikey-usage-helper'}`,
-    'description: 团队 codeplan API Key 用量日报与额度监控（aiep）',
+    `description: 团队 codeplan API Key 用量日报与额度监控（${usageSite.label}）`,
     '---',
     '',
     '# API Key 使用情况助手',
     '',
     '## 网站与接口',
     '',
-    '- 只操作 aiep（aiep.weoa.com）：查询列表用 `apikey-usage-list`，查明细用 `apikey-detail`，通过 webcli 调用。',
+    `- 只操作 ${usageSite.label}（${usageSite.id}）：查询列表用 \`apikey-usage-list\`，查明细用 \`apikey-detail\`，通过 webcli 调用。`,
     '- `apikey-usage-list` 支持用 owner 过滤某个用户名下的 API Key，返回供应商和 API Key 名称等信息。',
     '- 只关注名称带「codeplan」关键字的 API Key，其他 Key 一律忽略，不出现在报告里。',
     '- 目前涉及的供应商为腾讯云 MaaS 和火山 CodingPlan。',
@@ -459,7 +470,7 @@ function renderApikeySkill(template, answers) {
     '',
     '## 查同事用量的前提',
     '',
-    '- 要查看同事的 API Key 使用情况，同事必须先在 aiep 上把主人加为其 API Key 的关注人。',
+    `- 要查看同事的 API Key 使用情况，同事必须先在 ${usageSite.label} 上把主人加为其 API Key 的关注人。`,
     '- 如果 owner 过滤查询结果为空，通常就是还没加关注人：如实说明并提醒，不要编造数据。',
     '',
     '## 日报任务',
@@ -478,7 +489,7 @@ function renderApikeySkill(template, answers) {
   ].join('\n')
 }
 
-function renderCostplusSkill(template, answers) {
+function renderInvoiceSkill(template, answers) {
   // 复查范围固定：2024 年至今（含 2026 年）。
   const from = '2024-01-01'
   // 创建时填写的企查查 API Key（粘贴值可能带 Bearer 前缀，先归一化）；未提供则运行时向主人确认。
@@ -533,7 +544,7 @@ function renderCostplusSkill(template, answers) {
   const tableHeader = tableColumns.join('\t')
   // 取不到值的列在示例中也用「待补充」占位，与真实输出规则一致（每列都有内容，粘贴时不会挤到一起）。
   const tableExampleRow = [
-    '25462000000003977123', '91469001MA5EXAMPLEX', '示例餐饮店（个体工商户）', '9144030031977063XH', '深圳前海微众银行股份有限公司',
+    '25462000000003977123', '91469001MA5EXAMPLEX', '示例餐饮店（个体工商户）', invoiceSite.purchaserId, invoiceSite.purchaser,
     '餐饮类', '餐饮类', '待补充', '待补充', '待补充', '待补充', '234.65', '1%', '2.35', '237', '237', '电子发票服务平台', '电子发票（普通发票）',
     '待补充', '是', '待补充', '待补充', '开票机构异常经营:包括非持续经营、存在行政处罚、税务问题、无商标注册信息、吊销及已注销等', 'BT1090012026010100', '张三',
     '示例事业群-示例研发中心-开发一室', '示例研发中心', '示例事业群', '2025年', '3月', '内部库显示注销',
@@ -545,10 +556,10 @@ function renderCostplusSkill(template, answers) {
   return [
     '---',
     `name: ${template?.skillName || 'invoice-self-check-helper'}`,
-    'description: 在 CostPlus 费控系统复查历史报销发票的销售方注册状态与发票状态：查询补贴台账、提取销售方与发票字段、内部库/企查查校验销售方、可选直连腾讯云 VatInvoiceVerifyNew 或阿里云 VerifyVATInvoice 核验数电票状态、输出异常清单',
+    `description: 在 ${invoiceSite.label} 费控系统复查历史报销发票的销售方注册状态与发票状态：查询补贴台账、提取销售方与发票字段、内部库/企查查校验销售方、可选直连腾讯云 VatInvoiceVerifyNew 或阿里云 VerifyVATInvoice 核验数电票状态、输出异常清单`,
     '---',
     '',
-    '# 发票自查助手（CostPlus 历史报销发票复查）',
+    `# 发票自查助手（${invoiceSite.label} 历史报销发票复查）`,
     '',
     '## 复查范围',
     '',
@@ -556,8 +567,8 @@ function renderCostplusSkill(template, answers) {
     '',
     '## 职责边界',
     '',
-    `- 查询 CostPlus 月度补贴台账（${from} 至今，含2026年），提取所有已报销发票的销售方全称与数电票核验字段（invoiceNumber、billingDate、amount）。`,
-    '- 对每个销售方：先查内部库 `http://weworker.weoa.com/cost/check`；未注册/未知的再调企查查外部接口查询登记状态、统一社会信用代码与核准日期；外部查到后把状态与这些字段一并回写内部库。',
+    `- 查询 ${invoiceSite.label} 月度补贴台账（${from} 至今，含2026年），提取所有已报销发票的销售方全称与数电票核验字段（invoiceNumber、billingDate、amount）。`,
+    `- 对每个销售方：先查内部库 \`${invoiceSite.checkUrl}\`；未注册/未知的再调企查查外部接口查询登记状态、统一社会信用代码与核准日期；外部查到后把状态与这些字段一并回写内部库。`,
     invoiceBoundaryLine,
     '- 最终把问题发票与问题销售方合并成一张制表符分隔的清单（格式见「回答方式」）。',
     '- 不负责提单、报销等写操作（除非用户明确另行要求）。',
@@ -571,11 +582,11 @@ function renderCostplusSkill(template, answers) {
     '- 批量执行原则：一个阶段的 ID 先收齐，再把每条 webcli 命令逐字写全、一行一条放进同一次工具调用批量执行（行尾可用管道接 Select-String 过滤输出）；不要一轮对话逐条人工发命令，既慢又占上下文。',
     '- 批次大小：每次工具调用放 6–8 行 webcli 命令为宜（单条估算 ≤10s，工具默认总超时约 120s，更大的批次会被中途截断、只拿到部分结果）；发起 PowerShell/Bash 工具调用时传 timeout: 600000 留足余量。',
     '- 运行时限制：webcli 调用必须是独立命令行、参数逐字写全；嵌进 PowerShell 变量、循环体、子 shell 或 $(...) 会被直接拒绝。纯 PowerShell 命令（如 Invoke-RestMethod）和纯 Node.js 脚本不受此限制，可自由使用循环和变量。',
-    '- 内部库校验接口：`GET http://weworker.weoa.com/cost/check?companyName=<URL编码后的销售方全称>`，返回 `{"companyName":...,"registrationStatus":...}`。`registrationStatus` 是一条打包串：`状态|统一社会信用代码|核准日期|查询日期`（竖线分隔，取不到的段留空，如 `注销|92420111MA4E85AD4B|2025-08-01|2026-11-20`）。解析：不含 `|` 的整串就是状态（存量老数据都是这种纯状态串，多为正常存续）；含 `|` 时第一段是状态、第二段统一社会信用代码、第三段核准日期（YYYY-MM-DD）、第四段查询日期。判断注册状态是否异常用第一段；存量数据没有识别号不是异常，销方识别号按「各列取值」的兜底路径补。',
+    `- 内部库校验接口：\`GET ${invoiceSite.checkUrl}?companyName=<URL编码后的销售方全称>\`，返回 \`{"companyName":...,"registrationStatus":...}\`。\`registrationStatus\` 是一条打包串：\`状态|统一社会信用代码|核准日期|查询日期\`（竖线分隔，取不到的段留空，如 \`注销|92420111MA4E85AD4B|2025-08-01|2026-11-20\`）。解析：不含 \`|\` 的整串就是状态（存量老数据都是这种纯状态串，多为正常存续）；含 \`|\` 时第一段是状态、第二段统一社会信用代码、第三段核准日期（YYYY-MM-DD）、第四段查询日期。判断注册状态是否异常用第一段；存量数据没有识别号不是异常，销方识别号按「各列取值」的兜底路径补。`,
     `- 外部销售方查询接口：企查查 MCP \`POST https://agent.qcc.com/mcp/company/stream\`，${tokenNote}，method 为 \`tools/call\`、tool 为 \`get_company_registration_info\`、参数 \`searchKey\` 传公司全称。返回为 UTF-8 字节流，需按 ISO-8859-1 解码回 UTF-8；解码后是 SSE 文本，解析要两步：取 \`data: \` 开头的行、去掉前缀 \`ConvertFrom-Json\` 一次得到 \`result.content[0].text\`（它本身又是一段 JSON 字符串），再解析一次得到企业信息。需要字段：\`登记状态\`、\`统一社会信用代码\`（\`纳税人识别号\` 与之一致，优先取统一社会信用代码）、\`核准日期\`（回写时放进打包串第三段）。`,
     '- 企查查 401 的判别与处理（以下为实测响应，直接对照）：401 时响应体是 JSON，形如 `{"error":"invalid_token","error_description":"...","message":"中文说明"}`。两种情况顶层 error 都是 invalid_token，必须看 error_description——`Invalid or expired token`＝Token 已失效或被吊销（不是积分、不是风控），不要等待或盲目重试，立即提醒主人到 https://agent.qcc.com/profile/api-key 重新生成 API Key 并提供新值；`Missing Authorization header`＝请求头没带上 Token，检查命令是否按配方原样执行（Headers 里 Authorization 是否被意外省略）。只有响应体是限流/风控类提示时才放慢节奏（每次调用间随机等待数秒）逐个重试。',
     '- Token 更换路径：主人提供新企查查 Key 后，用 `update_agent_skill` 更新本 Skill——只把配方中的旧 Bearer 值替换为新值（主人亲自提供、用于替换既有凭证），其余内容保持不变，change_summary 注明「更换企查查 Key」；主人也可以在 WeWorker 桌面端本 Bot 的专属知识里直接编辑。',
-    '- 回写接口：`POST http://weworker.weoa.com/cost/upsert`，body 为 JSON：`{"companyName":..., "registrationStatus":...}`。`registrationStatus` 传打包串 `状态|统一社会信用代码|核准日期|查询日期`（服务端原样存储、check 原样返回；取不到的段留空但不能省略竖线，如 `注销||2025-08-01|2026-11-20`）。',
+    `- 回写接口：\`POST ${invoiceSite.saveUrl}\`，body 为 JSON：\`{"companyName":..., "registrationStatus":...}\`。\`registrationStatus\` 传打包串 \`状态|统一社会信用代码|核准日期|查询日期\`（服务端原样存储、check 原样返回；取不到的段留空但不能省略竖线，如 \`注销||2025-08-01|2026-11-20\`）。`,
     '- 「注册状态异常」定义：内部库或外部接口返回 未注册 / Company Not Found / 吊销 / 注销 / 除名 / 已停业等非「存续（在营、开业、在册）」状态。',
     `- 外部发票状态核验接口（腾讯云）：腾讯云 OCR \`VatInvoiceVerifyNew\`（\`POST https://ocr.tencentcloudapi.com/\`，\`X-TC-Action: VatInvoiceVerifyNew\`，\`X-TC-Version: 2018-11-19\`，\`X-TC-Region: ap-guangzhou\`，API 3.0 签名 \`TC3-HMAC-SHA256\`），${tencentNote}。仅核验 **20 位数字的数电票**，字段映射为 \`invoiceNumber\` → \`InvoiceNo\`、\`billingDate\` → \`InvoiceDate\`（**必须为 \`YYYY-MM-DD\`**）、\`amount\`（价税合计）→ \`Amount\`（注意：接口没有 \`Additional\` 参数，传了会报 \`UnknownParameter\`）；返回 \`Response.Invoice.StateCode\` 中 \`0\`＝正常、\`1\`＝未更新、\`2\`＝作废、\`3\`＝已红冲（非 \`0\` 或验真报错视为发票状态异常）。`,
     `- 腾讯云错误码判别与换 Key 路径：\`AuthFailure.SecretIdNotFound\` / \`AuthFailure.SignatureFailure\`＝SecretId/SecretKey 无效或填错，立即停止该通道批量重试，提醒主人到 https://console.cloud.tencent.com/cam/capi 核对或重新生成；\`FailedOperation.UnOpenError\` / \`FailedOperation.ArrearsError\` / \`ResourceInsufficient\` / \`ResourcePackageRunOut\`＝未开通增值税发票核验服务、欠费或资源包耗尽，立即停止该通道批量重试（资源包耗尽属账号侧问题，换代码或重试无效），若已配置阿里云且仍有额度则切到阿里云继续，否则提醒主人前往 ${TENCENT_OCR_ENABLE_URL} 开通/续费；\`FailedOperation.DownStreamError\` / \`RequestLimitExceeded\` / \`LimitExceeded\`＝上游税局通道异常或限流，最多重试 1 次，仍失败时若已配置阿里云则切换阿里云补查，否则记入待处理。主人提供新 SecretId/SecretKey 后，用 \`update_agent_skill\` 只替换腾讯云配方中的 \`secretId\` / \`secretKey\` 值，change_summary 注明「更换腾讯云 Key」。`,
@@ -586,9 +597,9 @@ function renderCostplusSkill(template, answers) {
     '',
     '## 执行步骤',
     '',
-    `1. \`webcli call costplus.weoa.com.list-subsidy-ledgers --from-date=${from} --to-date=<今天日期> --limit=100 --page=1\`，page 递增直到返回条数 < limit（未登录时 WeWorker 会自动处理登录，无需额外步骤）。`,
-    '2. 从列表结果收齐全部台账的数值 id，把每个台账写成一行 `webcli call costplus.weoa.com.get-subsidy-ledger --ledger-id=<具体ID>`（ID 逐字替换，不要用变量），按 6–8 行一批放进同一次工具调用批量执行（并传 timeout: 600000）；行尾接 `| Out-String -Stream | Select-String -Pattern \'"id"|"ledgerNo"|"employee"|"department"|"applyDate"|"amount"|invoiceIds|^\\s+"\\d\'`——模式里的 `^\\s+"\\d` 用来保住 invoiceIds 数组中的纯数字行（只匹配 "id" 会把它们滤掉，导致整批结果不可用），台账级字段（账本号、申请人、部门、申请日期、报销金额）是最终清单的列，必须保留；整理成「台账 → invoiceIds + 台账信息」映射。',
-    '3. 首次查询发票明细时，先挑一个台账跑一条不带过滤的全量输出，确认实际字段名后再套用过滤模式；之后按台账把 `webcli call costplus.weoa.com.list-subsidy-invoices --fp-ids=<该台账的发票池ID，逗号分隔>` 逐台账写成一行（ID 逐字替换），同样按 6–8 行一批执行；行尾用 `Select-String` 保留 `id`、`seller`、`purchaser`、`amount`、`tax`、`invoiceNumber`、`invoiceType`、`billingDate` 字段——保留 "id" 是为了建立「台账 → 发票 → 销售方」映射，只留 seller 会无法回溯涉及哪些台账；从结果提取销售方全称（完整全称，不要缩写）、购买方名称与数电票核验字段（`invoiceNumber`、`billingDate`、`amount`、`tax`）；同时留意发票明细或台账信息里的费用类型/类目字段（用于「类型」「货物或应税劳务名称」两列的枚举映射，首次全量输出时确认字段名）。',
+    `1. \`webcli call ${invoiceSite.id}.list-subsidy-ledgers --from-date=${from} --to-date=<今天日期> --limit=100 --page=1\`，page 递增直到返回条数 < limit（未登录时 WeWorker 会自动处理登录，无需额外步骤）。`,
+    `2. 从列表结果收齐全部台账的数值 id，把每个台账写成一行 \`webcli call ${invoiceSite.id}.get-subsidy-ledger --ledger-id=<具体ID>\`（ID 逐字替换，不要用变量），按 6–8 行一批放进同一次工具调用批量执行（并传 timeout: 600000）；行尾接 \`| Out-String -Stream | Select-String -Pattern '"id"|"ledgerNo"|"employee"|"department"|"applyDate"|"amount"|invoiceIds|^\\s+"\\d'\`——模式里的 \`^\\s+"\\d\` 用来保住 invoiceIds 数组中的纯数字行（只匹配 "id" 会把它们滤掉，导致整批结果不可用），台账级字段（账本号、申请人、部门、申请日期、报销金额）是最终清单的列，必须保留；整理成「台账 → invoiceIds + 台账信息」映射。`,
+    `3. 首次查询发票明细时，先挑一个台账跑一条不带过滤的全量输出，确认实际字段名后再套用过滤模式；之后按台账把 \`webcli call ${invoiceSite.id}.list-subsidy-invoices --fp-ids=<该台账的发票池ID，逗号分隔>\` 逐台账写成一行（ID 逐字替换），同样按 6–8 行一批执行；行尾用 \`Select-String\` 保留 \`id\`、\`seller\`、\`purchaser\`、\`amount\`、\`tax\`、\`invoiceNumber\`、\`invoiceType\`、\`billingDate\` 字段——保留 "id" 是为了建立「台账 → 发票 → 销售方」映射，只留 seller 会无法回溯涉及哪些台账；从结果提取销售方全称（完整全称，不要缩写）、购买方名称与数电票核验字段（\`invoiceNumber\`、\`billingDate\`、\`amount\`、\`tax\`）；同时留意发票明细或台账信息里的费用类型/类目字段（用于「类型」「货物或应税劳务名称」两列的枚举映射，首次全量输出时确认字段名）。`,
     '4. 对去重后的每个销售方全称，调用内部库 check 接口（PowerShell `Invoke-RestMethod`，companyName 需 `EscapeDataString`；不含 webcli，可用 foreach 循环和变量批量执行）。公司数 >40 时按每批 ≤20 分批，每批结束向主人汇报进度。',
     '5. check 返回未注册/未知 → 调企查查外部接口，按「领域知识」的两步解析提取 `登记状态`、`统一社会信用代码`、`核准日期`；同样每批 ≤20，成功与失败名单分开记录，失败（超时/报错）的记入待处理、不回写。',
     '6. 外部查到销售方 → 调 upsert 接口，把登记状态、统一社会信用代码、核准日期、查询日期按「回写接口」的打包串格式写入 `registrationStatus`（每个公司回写一次即可，避免重复提交）；内部库存量纯状态数据不需要迁移。',
@@ -598,22 +609,22 @@ function renderCostplusSkill(template, answers) {
     '## 常用操作配方',
     '',
     '- 查台账列表（大页减少翻页）：',
-    `  \`webcli call costplus.weoa.com.list-subsidy-ledgers --from-date=${from} --to-date=<今天日期> --limit=100 --page=1\``,
+    `  \`webcli call ${invoiceSite.id}.list-subsidy-ledgers --from-date=${from} --to-date=<今天日期> --limit=100 --page=1\``,
     '- 批量查台账详情（数值 ID 来自列表结果；每行一条、ID 逐字替换，6–8 行一批放进同一次工具调用执行）：',
-    '  `webcli call costplus.weoa.com.get-subsidy-ledger --ledger-id=<ID1> | Out-String -Stream | Select-String -Pattern \'"id"|"ledgerNo"|"employee"|"department"|"applyDate"|"amount"|invoiceIds|^\\s+"\\d\'`',
-    '  `webcli call costplus.weoa.com.get-subsidy-ledger --ledger-id=<ID2> | Out-String -Stream | Select-String -Pattern \'"id"|"ledgerNo"|"employee"|"department"|"applyDate"|"amount"|invoiceIds|^\\s+"\\d\'`',
+    `  \`webcli call ${invoiceSite.id}.get-subsidy-ledger --ledger-id=<ID1> | Out-String -Stream | Select-String -Pattern '"id"|"ledgerNo"|"employee"|"department"|"applyDate"|"amount"|invoiceIds|^\\s+"\\d'\``,
+    `  \`webcli call ${invoiceSite.id}.get-subsidy-ledger --ledger-id=<ID2> | Out-String -Stream | Select-String -Pattern '"id"|"ledgerNo"|"employee"|"department"|"applyDate"|"amount"|invoiceIds|^\\s+"\\d'\``,
     '- 单个台账速查（按账本号模糊匹配）：',
-    '  `webcli call costplus.weoa.com.get-subsidy-ledger --ledger-no=<账本号>`',
+    `  \`webcli call ${invoiceSite.id}.get-subsidy-ledger --ledger-no=<账本号>\``,
     '- 批量查发票明细（每台账一行、fp-ids 逐字替换，放进同一次工具调用执行；保留销售方及数电票核验所需字段）：',
-    '  `webcli call costplus.weoa.com.list-subsidy-invoices --fp-ids=<台账1的发票池ID，逗号分隔> | Out-String -Stream | Select-String -Pattern \'"id"|"seller"|"purchaser"|"amount"|"tax"|"invoiceNumber"|"invoiceType"|"billingDate"\'`',
-    '  `webcli call costplus.weoa.com.list-subsidy-invoices --fp-ids=<台账2的发票池ID，逗号分隔> | Out-String -Stream | Select-String -Pattern \'"id"|"seller"|"purchaser"|"amount"|"tax"|"invoiceNumber"|"invoiceType"|"billingDate"\'`',
+    `  \`webcli call ${invoiceSite.id}.list-subsidy-invoices --fp-ids=<台账1的发票池ID，逗号分隔> | Out-String -Stream | Select-String -Pattern '"id"|"seller"|"purchaser"|"amount"|"tax"|"invoiceNumber"|"invoiceType"|"billingDate"'\``,
+    `  \`webcli call ${invoiceSite.id}.list-subsidy-invoices --fp-ids=<台账2的发票池ID，逗号分隔> | Out-String -Stream | Select-String -Pattern '"id"|"seller"|"purchaser"|"amount"|"tax"|"invoiceNumber"|"invoiceType"|"billingDate"'\``,
     '- 内部库校验（Bash 中可用 PowerShell）：',
-    '  `$name = [Uri]::EscapeDataString(\'<销售方全称>\'); Invoke-RestMethod "http://weworker.weoa.com/cost/check?companyName=$name" | ConvertTo-Json -Compress`',
+    `  \`$name = [Uri]::EscapeDataString('<销售方全称>'); Invoke-RestMethod "${invoiceSite.checkUrl}?companyName=$name" | ConvertTo-Json -Compress\``,
     `- 外部企查查查询${qccKey ? '（Token 已内置，直接使用，但不要在输出中展示）' : '（Token 向主人确认，不写入输出）'}：`,
     `  \`$resp = Invoke-RestMethod 'https://agent.qcc.com/mcp/company/stream' -Method Post -ContentType 'application/json' -Headers @{ Authorization = 'Bearer ${tokenRecipe}'; Accept = 'application/json, text/event-stream' } -Body ([Text.Encoding]::UTF8.GetBytes('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_company_registration_info","arguments":{"searchKey":"<销售方全称>"}}}')); $decoded = [Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding('ISO-8859-1').GetBytes([string]$resp))\``,
     '  `$line = ($decoded -split \'\\r?\\n\' | Where-Object { $_.StartsWith(\'data: \') } | Select-Object -First 1); $company = (($line -replace \'^data: \', \'\') | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json; $company | Select-Object 企业名称,统一社会信用代码,纳税人识别号,登记状态,核准日期 | ConvertTo-Json -Compress`',
     '- 回写内部库（外查成功后把状态、识别号、核准日期打包进 registrationStatus 一个字段）：',
-    '  `$body = \'{"companyName":"<销售方全称>","registrationStatus":"<登记状态>|<统一社会信用代码>|<核准日期YYYY-MM-DD>|<查询日期YYYY-MM-DD>"}\'; Invoke-RestMethod \'http://weworker.weoa.com/cost/upsert\' -Method Post -ContentType \'application/json; charset=utf-8\' -Body ([Text.Encoding]::UTF8.GetBytes($body)) | ConvertTo-Json -Compress`',
+    `  \`$body = '{"companyName":"<销售方全称>","registrationStatus":"<登记状态>|<统一社会信用代码>|<核准日期YYYY-MM-DD>|<查询日期YYYY-MM-DD>"}'; Invoke-RestMethod '${invoiceSite.saveUrl}' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) | ConvertTo-Json -Compress\``,
     `- 腾讯云发票状态核验（Node.js 内联脚本，直连 \`VatInvoiceVerifyNew\`，支持批量数组；${hasTencent ? 'SecretId/SecretKey 已内置，直接使用，但不要在输出中展示' : 'SecretId/SecretKey 向主人确认，不写入输出'}）：`,
     '```js',
     'const crypto = require(\'node:crypto\');',
@@ -763,8 +774,8 @@ function renderCostplusSkill(template, answers) {
     tableExampleRow,
     '',
     '```',
-    '- 各列取值：发票号码=`invoiceNumber`（非 20 位也照填，只是不做在线核验）；销方识别号：优先取内部库打包串第二段或企查查的 `统一社会信用代码`（即 `纳税人识别号`，两者一致取其一），没有就填「待补充」；购方识别号：购买方为「深圳前海微众银行股份有限公司」时固定填 `9144030031977063XH`（绝大多数发票都是它），其他购买方也填「待补充」；销方名称=`seller`；购买方名称=`purchaser`；价税合计=`amount`；税额=`tax`；金额=价税合计-税额；税率=税额÷金额 四舍五入到最接近的常见档位（1%、3%、6%、9%、13%，对不上就填「待补充」）；涉及报销金额=`amount`；发票来源：20 位数电票填「电子发票服务平台」，否则填「待补充」；发票票种=`invoiceType`；发票状态=核验结论（如 正常、作废、已红冲、查无此票；未核验填「待补充」）；是否正数发票：核验为已红冲填「否」，其余填「是」；发票风险等级：该票经腾讯云/阿里云核验确认状态异常的填「异常」；没有执行核验（未配置凭证、非 20 位传统发票被跳过、或核验失败记入待处理）的一律填「待补充」；类型：枚举值（如 通讯类、餐饮类、交通类），取费控接口返回的费用类型/类目字段（首次全量输出时确认字段名）映射，映射不上或取不到填「待补充」；货物或应税劳务名称：与「类型」列保持一致，填同一个枚举值；开票人、规格型号、单位、数量、单价：当前数据源取不到，一律填「待补充」；异常原因及备注：这一列是固定枚举值，按情况从下面选择一个逐字填入（不要自己改写措辞）：`虚假发票:不存在的商家出具的票据，非正规机器打印的票据` / `虚开发票:让商家或注册空壳公司对不存在或与其经营资质不一致的业务开具的票据等` / `账实不符:发票与消费小票、支付记录等凭证的商家、时间不符;报销事由与票据类型不符等` / `非正常来源发票:非真实发生而违规购买的票据等` / `开票机构异常经营:包括非持续经营、存在行政处罚、税务问题、无商标注册信息、吊销及已注销等` / `将已经报销的发票作废/红冲，未上报`。映射规则：销售方注册状态异常（注销/吊销等）→ 填「开票机构异常经营:包括非持续经营、存在行政处罚、税务问题、无商标注册信息、吊销及已注销等」（最常见情形）；核验确认作废或红冲 → 填「将已经报销的发票作废/红冲，未上报」；核验查无此票/验真不通过 → 填「虚假发票:不存在的商家出具的票据，非正规机器打印的票据」；虚开、账实不符、非正常来源仅在主人另行提供凭证或依据时选用；报销单=台账 `ledgerNo`；申请人=`employee`；申请部门=台账 `department`（完整层级）；部门=`department` 的中间层级；事业群=`department` 的第一级；涉及年份、涉及月份=台账 `applyDate` 对应的「YYYY年」「M月」；企查查状态=该行销售方的注册状态查询结论：内部库已知且打包串第三段有日期的写「内部库显示YYYY-MM-DD状态」（如「内部库显示2025-08-01注销」），纯状态存量数据写「内部库显示状态」（如「内部库显示存续」）；外部查到的写「企查查显示核准日期登记状态」（如「企查查显示2026-09-16注销」，无核准日期就只写状态）；未查到的填「待补充」。',
-    '- 代码块之后紧接着原样附上这段提示（含链接，供主人粘贴进公司表格）：清单每一行都是制表符分隔的纯文本，选中一行，右击后选择「复制纯文本」（不要用 Ctrl+C，它会带上富文本格式导致列挤在一起），直接粘贴到公司表格 https://doc.weixin.qq.com/sheet/e3_ASoARwbYAEYCNM9ix4YnQSbau6OAS?scode=AIUAHwfKAAoKIWBG51ASoARwbYAEY&tab=BB08J2&version=5.0.7.6005&platform=win 即可。清单中「待补充」表示该列暂未取到值，粘贴后请自行核对补齐；粘贴后若某列被挤到一起，在 Excel 中用「数据 → 分列 → 数据分列（不要选智能分列）」处理，且分列向导分隔符号里只勾选「Tab 键」，「其他」中填的 % 一定要去掉，否则税率 1% 会被从 % 后切开，N 列开始整体错位。',
+    `- 各列取值：发票号码=\`invoiceNumber\`（非 20 位也照填，只是不做在线核验）；销方识别号：优先取内部库打包串第二段或企查查的 \`统一社会信用代码\`（即 \`纳税人识别号\`，两者一致取其一），没有就填「待补充」；购方识别号：购买方为「${invoiceSite.purchaser}」时固定填 \`${invoiceSite.purchaserId}\`（绝大多数发票都是它），其他购买方也填「待补充」；销方名称=\`seller\`；购买方名称=\`purchaser\`；价税合计=\`amount\`；税额=\`tax\`；金额=价税合计-税额；税率=税额÷金额 四舍五入到最接近的常见档位（1%、3%、6%、9%、13%，对不上就填「待补充」）；涉及报销金额=\`amount\`；发票来源：20 位数电票填「电子发票服务平台」，否则填「待补充」；发票票种=\`invoiceType\`；发票状态=核验结论（如 正常、作废、已红冲、查无此票；未核验填「待补充」）；是否正数发票：核验为已红冲填「否」，其余填「是」；发票风险等级：该票经腾讯云/阿里云核验确认状态异常的填「异常」；没有执行核验（未配置凭证、非 20 位传统发票被跳过、或核验失败记入待处理）的一律填「待补充」；类型：枚举值（如 通讯类、餐饮类、交通类），取费控接口返回的费用类型/类目字段（首次全量输出时确认字段名）映射，映射不上或取不到填「待补充」；货物或应税劳务名称：与「类型」列保持一致，填同一个枚举值；开票人、规格型号、单位、数量、单价：当前数据源取不到，一律填「待补充」；异常原因及备注：这一列是固定枚举值，按情况从下面选择一个逐字填入（不要自己改写措辞）：\`虚假发票:不存在的商家出具的票据，非正规机器打印的票据\` / \`虚开发票:让商家或注册空壳公司对不存在或与其经营资质不一致的业务开具的票据等\` / \`账实不符:发票与消费小票、支付记录等凭证的商家、时间不符;报销事由与票据类型不符等\` / \`非正常来源发票:非真实发生而违规购买的票据等\` / \`开票机构异常经营:包括非持续经营、存在行政处罚、税务问题、无商标注册信息、吊销及已注销等\` / \`将已经报销的发票作废/红冲，未上报\`。映射规则：销售方注册状态异常（注销/吊销等）→ 填「开票机构异常经营:包括非持续经营、存在行政处罚、税务问题、无商标注册信息、吊销及已注销等」（最常见情形）；核验确认作废或红冲 → 填「将已经报销的发票作废/红冲，未上报」；核验查无此票/验真不通过 → 填「虚假发票:不存在的商家出具的票据，非正规机器打印的票据」；虚开、账实不符、非正常来源仅在主人另行提供凭证或依据时选用；报销单=台账 \`ledgerNo\`；申请人=\`employee\`；申请部门=台账 \`department\`（完整层级）；部门=\`department\` 的中间层级；事业群=\`department\` 的第一级；涉及年份、涉及月份=台账 \`applyDate\` 对应的「YYYY年」「M月」；企查查状态=该行销售方的注册状态查询结论：内部库已知且打包串第三段有日期的写「内部库显示YYYY-MM-DD状态」（如「内部库显示2025-08-01注销」），纯状态存量数据写「内部库显示状态」（如「内部库显示存续」）；外部查到的写「企查查显示核准日期登记状态」（如「企查查显示2026-09-16注销」，无核准日期就只写状态）；未查到的填「待补充」。`,
+    `- 代码块之后紧接着原样附上这段提示（含链接，供主人粘贴进公司表格）：清单每一行都是制表符分隔的纯文本，选中一行，右击后选择「复制纯文本」（不要用 Ctrl+C，它会带上富文本格式导致列挤在一起），直接粘贴到公司表格 ${invoiceSite.sheetUrl} 即可。清单中「待补充」表示该列暂未取到值，粘贴后请自行核对补齐；粘贴后若某列被挤到一起，在 Excel 中用「数据 → 分列 → 数据分列（不要选智能分列）」处理，且分列向导分隔符号里只勾选「Tab 键」，「其他」中填的 % 一定要去掉，否则税率 1% 会被从 % 后切开，N 列开始整体错位。`,
     '- 查询失败、缺少核验字段的待处理清单用普通文字列在代码块外，不要混进清单。',
     '',
     '## 首次使用需向主人确认（不要猜）',
@@ -775,7 +786,7 @@ function renderCostplusSkill(template, answers) {
 
 /** 由答案构建要创建的定时任务列表（title/cron/prompt）；无定时任务的模板返回空数组。 */
 export function buildTemplateTasks(template, answers) {
-  if (template?.id === COSTPLUS_TEMPLATE_ID) return []
+  if (template?.id === INVOICE_TEMPLATE_ID) return []
   const members = parseMembers(answers?.members)
   const roster = members.join('、') || '（待补充）'
   const tasks = [{
@@ -787,7 +798,7 @@ export function buildTemplateTasks(template, answers) {
       + `（${roster}）名下带 codeplan 的 API Key 当周使用情况，汇总成简短日报，`
       + '并用 send_agent_message 发送给主人。',
       '日报包含：每位成员的 Key 名称、供应商、当周使用率；如果某个成员查询结果为空，'
-      + '在日报中提醒他需要先在 aiep 把主人加为其 API Key 的关注人。',
+      + `在日报中提醒他需要先在 ${usageSite.label} 把主人加为其 API Key 的关注人。`,
     ].join('\n'),
   }]
   if (answers?.monitorEnabled !== false) {
@@ -836,10 +847,10 @@ function hasInvoiceVerifyCredentials(answers) {
 
 /** 由答案构建 Agent 的描述文案。 */
 export function buildTemplateDescription(template, answers) {
-  if (template?.id === COSTPLUS_TEMPLATE_ID) {
+  if (template?.id === INVOICE_TEMPLATE_ID) {
     return hasInvoiceVerifyCredentials(answers)
-      ? '复查 CostPlus 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方及状态异常的发票清单。'
-      : '复查 CostPlus 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方清单。'
+      ? `复查 ${invoiceSite.label} 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方及状态异常的发票清单。`
+      : `复查 ${invoiceSite.label} 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方清单。`
   }
   const hour = Number(answers?.dailyHour ?? 9)
   const monitor = answers?.monitorEnabled !== false
@@ -850,7 +861,7 @@ export function buildTemplateDescription(template, answers) {
 
 /** 由答案构建示例问题。 */
 export function buildTemplateExamples(template, answers) {
-  if (template?.id === COSTPLUS_TEMPLATE_ID) {
+  if (template?.id === INVOICE_TEMPLATE_ID) {
     return [
       '帮我把 2024 年以来的报销发票查一遍，有哪些销售方公司注册状态异常？不要查发票是否作废/红冲',
       '帮我把 2024 年以来的报销发票查一遍：销售方注册状态全量核查是否异常；同时核验发票是否作废/红冲，但发票核验每个通道最多查 50 次免费额度，用完即停。',

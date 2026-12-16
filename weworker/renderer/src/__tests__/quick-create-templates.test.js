@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import templateSites from '../components/dedicated-agents/quick-create/template-sites.json' with { type: 'json' }
 import {
   BUILT_IN_TEMPLATES,
   buildDailyCron,
@@ -7,6 +8,7 @@ import {
   buildTemplateDescription,
   buildTemplateExamples,
   buildTemplateTasks,
+  canUseTemplate,
   describeCron,
   findTemplate,
   isQuestionEmpty,
@@ -25,12 +27,48 @@ import {
 const template = findTemplate('apikey-usage-helper')
 const baseAnswers = { ...template.defaultAnswers, members: 'alice, bob\ncarol', name: '团队 Key 管家' }
 
-test('the built-in apikey template is registered against the aiep site', () => {
+test('the usage template is bound to the configured site', () => {
   assert.equal(BUILT_IN_TEMPLATES.length, 2)
-  assert.equal(template.siteId, 'aiep.weoa.com')
+  assert.equal(template.siteId, templateSites.usage.id)
   assert.match(template.skillName, /^[A-Za-z0-9][A-Za-z0-9._-]*$/)
   assert.equal(template.defaultAnswers.dailyHour, 9)
   assert.equal(template.defaultAnswers.monitorEnabled, true)
+})
+
+test('sample templates stay inactive even if a same-name site is enabled', () => {
+  const enabled = { id: 'example.com', enabled: true }
+  const active = { siteId: enabled.id, example: false }
+  assert.equal(canUseTemplate(active, enabled), true)
+  assert.equal(canUseTemplate(active, { ...enabled, enabled: false }), false)
+  assert.equal(canUseTemplate(active, { ...enabled, id: 'other.example.com' }), false)
+  assert.equal(canUseTemplate(active, null), false)
+  assert.equal(canUseTemplate({ example: false }, null), false)
+  assert.equal(canUseTemplate({ example: false }, { enabled: true }), false)
+  assert.equal(canUseTemplate({ siteId: enabled.id }, enabled), false)
+  assert.equal(canUseTemplate({ ...active, example: true }, enabled), false)
+})
+
+test('template site and reporting data use the same source without link credentials', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
+  const data = templateSites.invoice
+  const usage = renderTemplateSkill(template, baseAnswers)
+  const review = renderTemplateSkill(invoice, invoice.defaultAnswers)
+  for (const item of BUILT_IN_TEMPLATES) {
+    assert.equal(item.example, templateSites.example)
+    assert.equal(canUseTemplate(item, { id: item.siteId, enabled: true }), !item.example)
+    if (item.example) assert.match(item.siteId, /\.example\.com$/)
+  }
+  assert.ok(usage.includes(template.siteId))
+  assert.ok(usage.includes(template.siteLabel))
+  assert.ok(review.includes(invoice.siteLabel))
+  assert.ok(review.includes(data.purchaser))
+  assert.ok(review.includes(data.purchaserId))
+  for (const address of [data.checkUrl, data.saveUrl, data.sheetUrl]) {
+    const url = new URL(address)
+    assert.ok(!url.username && !url.password && !url.hash)
+    assert.ok([...url.searchParams.keys()].every(key => address === data.sheetUrl && key === 'tab'))
+    if (templateSites.example) assert.match(url.hostname, /(^|\.)example\.com$/)
+  }
 })
 
 test('parseMembers splits on mixed separators, strips @ and dedupes case-insensitively', () => {
@@ -134,14 +172,14 @@ test('questionAnswerText renders answer summary rows', () => {
   assert.equal(questionAnswerText('monitor', { ...baseAnswers, monitorEnabled: false }), '不用了，先不开')
 })
 
-test('the costplus template is registered with its own questions and no scheduled tasks', () => {
-  const costplus = findTemplate('invoice-self-check-helper')
-  assert.ok(costplus, 'costplus template is registered')
-  assert.equal(costplus.name, '发票自查助手')
-  assert.equal(costplus.defaultAnswers.name, '发票自查助手')
-  assert.equal(costplus.siteId, 'costplus.weoa.com')
-  assert.match(costplus.skillName, /^[A-Za-z0-9][A-Za-z0-9._-]*$/)
-  const questions = templateQuestions(costplus)
+test('the invoice template is registered with its own questions and no scheduled tasks', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
+  assert.ok(invoice, 'invoice template is registered')
+  assert.equal(invoice.name, '发票自查助手')
+  assert.equal(invoice.defaultAnswers.name, '发票自查助手')
+  assert.equal(invoice.siteId, templateSites.invoice.id)
+  assert.match(invoice.skillName, /^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+  const questions = templateQuestions(invoice)
   assert.deepEqual(
     questions.map((question) => question.id),
     ['name', 'qccApiKey', 'tencentAuth', 'tencentServiceEnable', 'aliyunAuth', 'aliyunServiceEnable'],
@@ -172,54 +210,54 @@ test('the costplus template is registered with its own questions and no schedule
   assert.ok(questions[5].warning.includes('千万不要有余额'), 'aliyun guide warns about balance after free quota')
   // 未填写对应凭证时自动隐藏开通引导步；填写后出现在对应 AK/SK 的下一步。
   assert.deepEqual(
-    visibleTemplateQuestions(costplus, costplus.defaultAnswers).map((q) => q.id),
+    visibleTemplateQuestions(invoice, invoice.defaultAnswers).map((q) => q.id),
     ['name', 'qccApiKey', 'tencentAuth', 'aliyunAuth'],
   )
   assert.deepEqual(
-    visibleTemplateQuestions(costplus, {
-      ...costplus.defaultAnswers,
+    visibleTemplateQuestions(invoice, {
+      ...invoice.defaultAnswers,
       tencentSecretId: 'TEST_TC_ID_PLACEHOLDER',
       tencentSecretKey: 'TEST_TC_KEY_PLACEHOLDER',
     }).map((q) => q.id),
     ['name', 'qccApiKey', 'tencentAuth', 'tencentServiceEnable', 'aliyunAuth'],
   )
   assert.deepEqual(
-    visibleTemplateQuestions(costplus, {
-      ...costplus.defaultAnswers,
+    visibleTemplateQuestions(invoice, {
+      ...invoice.defaultAnswers,
       aliyunAccessKeyId: 'TEST_AK_ID_PLACEHOLDER',
       aliyunAccessKeySecret: 'TEST_AK_SECRET_PLACEHOLDER',
     }).map((q) => q.id),
     ['name', 'qccApiKey', 'tencentAuth', 'aliyunAuth', 'aliyunServiceEnable'],
   )
-  assert.equal(questionAnswerText('tencentServiceEnable', costplus.defaultAnswers), '已确认开通发票核验服务')
-  assert.equal(questionAnswerText('aliyunServiceEnable', costplus.defaultAnswers), '已确认开通票证核验服务')
-  assert.deepEqual(buildTemplateTasks(costplus, costplus.defaultAnswers), [])
+  assert.equal(questionAnswerText('tencentServiceEnable', invoice.defaultAnswers), '已确认开通发票核验服务')
+  assert.equal(questionAnswerText('aliyunServiceEnable', invoice.defaultAnswers), '已确认开通票证核验服务')
+  assert.deepEqual(buildTemplateTasks(invoice, invoice.defaultAnswers), [])
 })
 
-test('costplus validation requires a name and qcc key, and validates optional aliyun credentials as a pair', () => {
-  const costplus = findTemplate('invoice-self-check-helper')
-  const aliyunQuestion = templateQuestions(costplus).find((q) => q.id === 'aliyunAuth')
-  const answers = { ...costplus.defaultAnswers, qccApiKey: 'qcc-test-key' }
-  assert.equal(validateTemplateAnswers(costplus, answers), '')
-  assert.match(validateTemplateAnswers(costplus, { ...answers, name: '' }), /名字/)
-  assert.match(validateTemplateAnswers(costplus, { ...costplus.defaultAnswers }), /API Key/)
-  assert.match(validateTemplateQuestion(costplus, 'qccApiKey', { qccApiKey: '' }), /请先填写/)
-  assert.match(validateTemplateQuestion(costplus, 'qccApiKey', { qccApiKey: 'x'.repeat(600) }), /过长/)
+test('invoice validation requires a name and qcc key, and validates optional aliyun credentials as a pair', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
+  const aliyunQuestion = templateQuestions(invoice).find((q) => q.id === 'aliyunAuth')
+  const answers = { ...invoice.defaultAnswers, qccApiKey: 'qcc-test-key' }
+  assert.equal(validateTemplateAnswers(invoice, answers), '')
+  assert.match(validateTemplateAnswers(invoice, { ...answers, name: '' }), /名字/)
+  assert.match(validateTemplateAnswers(invoice, { ...invoice.defaultAnswers }), /API Key/)
+  assert.match(validateTemplateQuestion(invoice, 'qccApiKey', { qccApiKey: '' }), /请先填写/)
+  assert.match(validateTemplateQuestion(invoice, 'qccApiKey', { qccApiKey: 'x'.repeat(600) }), /过长/)
   assert.equal(questionAnswerText('qccApiKey', answers), '已提供，将写入专属知识')
 
   // 腾讯云凭证：全空允许跳过，半填报错，成对填写通过，摘要不回显原文。
-  const tencentQuestion = templateQuestions(costplus).find((q) => q.id === 'tencentAuth')
+  const tencentQuestion = templateQuestions(invoice).find((q) => q.id === 'tencentAuth')
   assert.equal(isQuestionEmpty(tencentQuestion, answers), true)
-  assert.equal(validateTemplateQuestion(costplus, 'tencentAuth', answers), '')
+  assert.equal(validateTemplateQuestion(invoice, 'tencentAuth', answers), '')
   assert.equal(questionAnswerText('tencentAuth', answers), '未配置，已跳过')
 
   const onlyTencentId = { ...answers, tencentSecretId: 'TEST_TC_ID_PLACEHOLDER' }
   assert.equal(isQuestionEmpty(tencentQuestion, onlyTencentId), false)
-  assert.match(validateTemplateQuestion(costplus, 'tencentAuth', onlyTencentId), /SecretKey/)
+  assert.match(validateTemplateQuestion(invoice, 'tencentAuth', onlyTencentId), /SecretKey/)
 
   const onlyTencentKey = { ...answers, tencentSecretKey: 'TEST_TC_KEY_PLACEHOLDER' }
   assert.equal(isQuestionEmpty(tencentQuestion, onlyTencentKey), false)
-  assert.match(validateTemplateQuestion(costplus, 'tencentAuth', onlyTencentKey), /SecretId/)
+  assert.match(validateTemplateQuestion(invoice, 'tencentAuth', onlyTencentKey), /SecretId/)
 
   const withTencent = {
     ...answers,
@@ -227,25 +265,25 @@ test('costplus validation requires a name and qcc key, and validates optional al
     tencentSecretKey: '  TEST_TC_KEY_PLACEHOLDER  ',
   }
   assert.equal(normalizeTencentCredential('  TEST_TC_ID_PLACEHOLDER  '), 'TEST_TC_ID_PLACEHOLDER')
-  assert.equal(validateTemplateAnswers(costplus, withTencent), '')
+  assert.equal(validateTemplateAnswers(invoice, withTencent), '')
   assert.equal(questionAnswerText('tencentAuth', withTencent), '已提供，将写入专属知识')
   assert.ok(!questionAnswerText('tencentAuth', withTencent).includes('TEST_TC_KEY_PLACEHOLDER'))
 
   // 阿里云凭证：全空允许跳过，半填报错，成对填写通过，摘要不回显原文。
   assert.equal(isQuestionEmpty(aliyunQuestion, answers), true)
-  assert.equal(validateTemplateQuestion(costplus, 'aliyunAuth', answers), '')
+  assert.equal(validateTemplateQuestion(invoice, 'aliyunAuth', answers), '')
   assert.equal(questionAnswerText('aliyunAuth', answers), '未配置，仅复查销售方状态')
 
   const onlyId = { ...answers, aliyunAccessKeyId: 'TEST_AK_ID_PLACEHOLDER' }
   assert.equal(isQuestionEmpty(aliyunQuestion, onlyId), false)
-  assert.match(validateTemplateQuestion(costplus, 'aliyunAuth', onlyId), /AccessKey Secret/)
+  assert.match(validateTemplateQuestion(invoice, 'aliyunAuth', onlyId), /AccessKey Secret/)
 
   const onlySecret = { ...answers, aliyunAccessKeySecret: 'TEST_AK_SECRET_PLACEHOLDER' }
   assert.equal(isQuestionEmpty(aliyunQuestion, onlySecret), false)
-  assert.match(validateTemplateQuestion(costplus, 'aliyunAuth', onlySecret), /AccessKey ID/)
+  assert.match(validateTemplateQuestion(invoice, 'aliyunAuth', onlySecret), /AccessKey ID/)
 
   assert.match(
-    validateTemplateQuestion(costplus, 'aliyunAuth', {
+    validateTemplateQuestion(invoice, 'aliyunAuth', {
       ...answers,
       aliyunAccessKeyId: 'a'.repeat(129),
       aliyunAccessKeySecret: 'TEST_AK_SECRET_PLACEHOLDER',
@@ -253,7 +291,7 @@ test('costplus validation requires a name and qcc key, and validates optional al
     /AccessKey ID 过长/,
   )
   assert.match(
-    validateTemplateQuestion(costplus, 'aliyunAuth', {
+    validateTemplateQuestion(invoice, 'aliyunAuth', {
       ...answers,
       aliyunAccessKeyId: 'TEST_AK_ID_PLACEHOLDER',
       aliyunAccessKeySecret: 's'.repeat(257),
@@ -267,18 +305,18 @@ test('costplus validation requires a name and qcc key, and validates optional al
     aliyunAccessKeySecret: '  TEST_AK_SECRET_PLACEHOLDER  ',
   }
   assert.equal(normalizeAliyunCredential('  TEST_AK_ID_PLACEHOLDER  '), 'TEST_AK_ID_PLACEHOLDER')
-  assert.equal(validateTemplateAnswers(costplus, withAliyun), '')
+  assert.equal(validateTemplateAnswers(invoice, withAliyun), '')
   assert.equal(questionAnswerText('aliyunAuth', withAliyun), '已提供，将写入专属知识')
   assert.ok(!questionAnswerText('aliyunAuth', withAliyun).includes('TEST_AK_SECRET_PLACEHOLDER'))
 })
 
-test('costplus skill renders the fixed review window, data chain and safety rules', () => {
-  const costplus = findTemplate('invoice-self-check-helper')
-  const markdown = renderTemplateSkill(costplus, costplus.defaultAnswers)
+test('invoice skill renders the fixed review window, data chain and safety rules', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
+  const markdown = renderTemplateSkill(invoice, invoice.defaultAnswers)
   assert.match(markdown, /^---\nname: invoice-self-check-helper\n/)
   assert.ok(markdown.includes('2024-01-01 至今（含2026年）'))
   for (const command of ['list-subsidy-ledgers', 'get-subsidy-ledger', 'list-subsidy-invoices']) {
-    assert.ok(markdown.includes(`costplus.weoa.com.${command}`), `${command} recipe present`)
+    assert.ok(markdown.includes(`${invoice.siteId}.${command}`), `${command} recipe present`)
   }
   assert.ok(markdown.includes('--ledger-id='), 'exact id lookup documented')
   assert.ok(markdown.includes('--to-date'), 'range end parameter documented')
@@ -302,8 +340,8 @@ test('costplus skill renders the fixed review window, data chain and safety rule
   assert.ok(markdown.includes('更换企查查 Key'), 'token replacement path via update_agent_skill documented')
   assert.ok(!markdown.includes('BT1090012026110271'), 'no concrete ledger numbers from examples')
   assert.ok(!markdown.includes('2261887'), 'no concrete invoice ids from examples')
-  assert.ok(markdown.includes('http://weworker.weoa.com/cost/check'))
-  assert.ok(markdown.includes('http://weworker.weoa.com/cost/upsert'))
+  assert.ok(markdown.includes(templateSites.invoice.checkUrl))
+  assert.ok(markdown.includes(templateSites.invoice.saveUrl))
   assert.ok(markdown.includes('get_company_registration_info'))
   assert.ok(markdown.includes('向主人确认'))
   assert.ok(markdown.includes('注册状态异常'))
@@ -311,9 +349,9 @@ test('costplus skill renders the fixed review window, data chain and safety rule
   assert.ok(!markdown.includes('allowed-tools'), 'no tool allowlist: PowerShell recipes must stay callable')
 })
 
-test('costplus skill renders the tab-separated problem list format with the paste hint', () => {
-  const costplus = findTemplate('invoice-self-check-helper')
-  const markdown = renderTemplateSkill(costplus, costplus.defaultAnswers)
+test('invoice skill renders the tab-separated problem list format with the paste hint', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
+  const markdown = renderTemplateSkill(invoice, invoice.defaultAnswers)
   // 问题清单：围栏代码块 + Tab 分隔的固定 30 列表头 + 占位示例行。
   const headerLine = markdown.split('\n').find((line) => line.startsWith('发票号码\t'))
   assert.ok(headerLine, 'tab-separated header row present')
@@ -326,7 +364,7 @@ test('costplus skill renders the tab-separated problem list format with the past
   assert.ok(markdown.includes('企查查状态=该行销售方的注册状态查询结论'), 'qcc status column source documented')
   assert.ok(markdown.includes('制表符（Tab 字符）'), 'rows must be tab-separated, not space-aligned')
   assert.ok(markdown.includes('不要写「无」「-」'), 'empty cells stay empty')
-  assert.ok(markdown.includes('doc.weixin.qq.com/sheet/'), 'paste hint links the company sheet')
+  assert.ok(markdown.includes(templateSites.invoice.sheetUrl), 'paste hint links the configured sheet')
   assert.ok(markdown.includes('分列（不要选智能分列）'), 'Excel split-column hint present')
   assert.ok(markdown.includes('只勾选「Tab 键」'), 'split wizard only checks Tab')
   // 2026-11 起识别号不再从发票 PDF 补查（--include-tax-no 已移除）：
@@ -337,14 +375,14 @@ test('costplus skill renders the tab-separated problem list format with the past
   assert.ok(markdown.includes('"ledgerNo"|"employee"|"department"|"applyDate"'), 'ledger filter keeps ledger-level columns')
 })
 
-test('costplus skill embeds the API key when provided and keeps ask-at-runtime otherwise', () => {
-  const costplus = findTemplate('invoice-self-check-helper')
-  const withoutKey = renderTemplateSkill(costplus, costplus.defaultAnswers)
+test('invoice skill embeds the API key when provided and keeps ask-at-runtime otherwise', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
+  const withoutKey = renderTemplateSkill(invoice, invoice.defaultAnswers)
   assert.ok(withoutKey.includes('Bearer <向主人确认>'), 'recipe falls back to asking the owner')
   assert.ok(withoutKey.includes('https://agent.qcc.com/profile/api-key'), 'points to the key page when missing')
   assert.ok(withoutKey.includes('- 企查查外部查询的 Bearer Token（API Key）。'), 'listed as a runtime confirmation item')
 
-  const withKey = renderTemplateSkill(costplus, { ...costplus.defaultAnswers, qccApiKey: 'qcc-test-key-123' })
+  const withKey = renderTemplateSkill(invoice, { ...invoice.defaultAnswers, qccApiKey: 'qcc-test-key-123' })
   assert.ok(withKey.includes("Authorization = 'Bearer qcc-test-key-123'"), 'recipe embeds the provided key')
   assert.ok(withKey.includes('Token 已内置'))
   assert.ok(!withKey.includes('Bearer <向主人确认>'))
@@ -355,14 +393,14 @@ test('costplus skill embeds the API key when provided and keeps ask-at-runtime o
   assert.equal(normalizeQccKey('bearer   abc'), 'abc')
   assert.equal(normalizeQccKey('  abc  '), 'abc')
   assert.equal(normalizeQccKey(undefined), '')
-  const prefixed = renderTemplateSkill(costplus, { ...costplus.defaultAnswers, qccApiKey: 'Bearer qcc-test-key-123' })
+  const prefixed = renderTemplateSkill(invoice, { ...invoice.defaultAnswers, qccApiKey: 'Bearer qcc-test-key-123' })
   assert.ok(prefixed.includes("Authorization = 'Bearer qcc-test-key-123'"), 'a pasted Bearer prefix is not doubled')
   assert.ok(!prefixed.includes('Bearer Bearer'))
 })
 
-test('costplus skill embeds aliyun VerifyVATInvoice Node.js recipe and handles optional credentials', () => {
-  const costplus = findTemplate('invoice-self-check-helper')
-  const withoutAliyun = renderTemplateSkill(costplus, { ...costplus.defaultAnswers, qccApiKey: 'qcc-test-key-123' })
+test('invoice skill embeds aliyun VerifyVATInvoice Node.js recipe and handles optional credentials', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
+  const withoutAliyun = renderTemplateSkill(invoice, { ...invoice.defaultAnswers, qccApiKey: 'qcc-test-key-123' })
   assert.ok(withoutAliyun.includes('VerifyVATInvoice'))
   assert.ok(withoutAliyun.includes('ocr-api.cn-hangzhou.aliyuncs.com'))
   assert.ok(withoutAliyun.includes('ACS3-HMAC-SHA256'))
@@ -376,8 +414,8 @@ test('costplus skill embeds aliyun VerifyVATInvoice Node.js recipe and handles o
   assert.ok(withoutAliyun.includes('ServiceUnavailable'))
   assert.ok(withoutAliyun.includes('更换阿里云 Key'))
 
-  const withAliyun = renderTemplateSkill(costplus, {
-    ...costplus.defaultAnswers,
+  const withAliyun = renderTemplateSkill(invoice, {
+    ...invoice.defaultAnswers,
     qccApiKey: 'qcc-test-key-123',
     aliyunAccessKeyId: '  TEST_AK_ID_PLACEHOLDER  ',
     aliyunAccessKeySecret: '  TEST_AK_SECRET_PLACEHOLDER  ',
@@ -398,8 +436,8 @@ test('costplus skill embeds aliyun VerifyVATInvoice Node.js recipe and handles o
   }
 
   // 腾讯云凭证单独配置与双通道互补配置。
-  const withTencent = renderTemplateSkill(costplus, {
-    ...costplus.defaultAnswers,
+  const withTencent = renderTemplateSkill(invoice, {
+    ...invoice.defaultAnswers,
     qccApiKey: 'qcc-test-key-123',
     tencentSecretId: '  TEST_TC_ID_PLACEHOLDER  ',
     tencentSecretKey: '  TEST_TC_KEY_PLACEHOLDER  ',
@@ -419,8 +457,8 @@ test('costplus skill embeds aliyun VerifyVATInvoice Node.js recipe and handles o
   assert.ok(withTencent.includes('AlgorithmTimeout'))
   assert.ok(withTencent.includes('更换腾讯云 Key'))
 
-  const withBoth = renderTemplateSkill(costplus, {
-    ...costplus.defaultAnswers,
+  const withBoth = renderTemplateSkill(invoice, {
+    ...invoice.defaultAnswers,
     qccApiKey: 'qcc-test-key-123',
     tencentSecretId: 'TEST_TC_ID_PLACEHOLDER',
     tencentSecretKey: 'TEST_TC_KEY_PLACEHOLDER',
@@ -435,40 +473,40 @@ test('costplus skill embeds aliyun VerifyVATInvoice Node.js recipe and handles o
   assert.ok(withBoth.includes('不影响内部库与企查查的销售方全量核查'), 'free-quota cap only applies to invoice verification channels')
 })
 
-test('costplus description and examples use the fixed review window', () => {
-  const costplus = findTemplate('invoice-self-check-helper')
+test('invoice description and examples use the fixed review window', () => {
+  const invoice = findTemplate('invoice-self-check-helper')
   assert.equal(
-    buildTemplateDescription(costplus, {}),
-    '复查 CostPlus 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方清单。',
+    buildTemplateDescription(invoice, {}),
+    `复查 ${invoice.siteLabel} 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方清单。`,
   )
   assert.equal(
-    buildTemplateDescription(costplus, {
+    buildTemplateDescription(invoice, {
       tencentSecretId: 'TEST_TC_ID_PLACEHOLDER',
       tencentSecretKey: 'TEST_TC_KEY_PLACEHOLDER',
     }),
-    '复查 CostPlus 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方及状态异常的发票清单。',
+    `复查 ${invoice.siteLabel} 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方及状态异常的发票清单。`,
   )
   assert.equal(
-    buildTemplateDescription(costplus, {
+    buildTemplateDescription(invoice, {
       aliyunAccessKeyId: 'TEST_AK_ID_PLACEHOLDER',
       aliyunAccessKeySecret: 'TEST_AK_SECRET_PLACEHOLDER',
     }),
-    '复查 CostPlus 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方及状态异常的发票清单。',
+    `复查 ${invoice.siteLabel} 费控系统 2024 年至今（含2026年）的历史报销发票，输出注册状态异常的销售方及状态异常的发票清单。`,
   )
   const expectedExamples = [
     '帮我把 2024 年以来的报销发票查一遍，有哪些销售方公司注册状态异常？不要查发票是否作废/红冲',
     '帮我把 2024 年以来的报销发票查一遍：销售方注册状态全量核查是否异常；同时核验发票是否作废/红冲，但发票核验每个通道最多查 50 次免费额度，用完即停。',
   ]
-  assert.deepEqual(buildTemplateExamples(costplus, {}), expectedExamples)
+  assert.deepEqual(buildTemplateExamples(invoice, {}), expectedExamples)
   assert.deepEqual(
-    buildTemplateExamples(costplus, {
+    buildTemplateExamples(invoice, {
       tencentSecretId: 'TEST_TC_ID_PLACEHOLDER',
       tencentSecretKey: 'TEST_TC_KEY_PLACEHOLDER',
     }),
     expectedExamples,
   )
   assert.deepEqual(
-    buildTemplateExamples(costplus, {
+    buildTemplateExamples(invoice, {
       aliyunAccessKeyId: 'TEST_AK_ID_PLACEHOLDER',
       aliyunAccessKeySecret: 'TEST_AK_SECRET_PLACEHOLDER',
     }),
