@@ -5,7 +5,7 @@ import { checkWorkspaceCommandSites } from './workspace-site-policy.js'
 import { checkFilesystemPath } from './user-directory-access.js'
 import { runWithWorkspaceDirectory } from './workspace-access-context.js'
 import { runWebcliCallEx } from './webcli-runner.js'
-import { readToolCenter } from '../../../webcli/tool-center.js'
+import { readDesktopProvider, readToolCenter } from '../../../webcli/tool-center.js'
 
 export const DESKTOP_TOOL = 'mcp__weworker__weworker_call_tool'
 export const useDesktopTool = '请用 weworker_call_tool 传入完整工具名 name 和业务参数对象 args。不要改用其他浏览器或重放已发出的请求。'
@@ -16,9 +16,9 @@ export function isWebcliCall(tool: string, input: Record<string, unknown>) {
   return /(?:^|[\\/\s;|&'"(])(?:webcli|webgo)(?:\.(?:cmd|ps1|exe|sh))?["']?\s+call(?:\s|$)/i.test(String(input?.command ?? ''))
 }
 
-type Selected = { revision: string; safety: 'read' | 'write' }
+type Selected = { revision: string; safety: 'read' | 'write'; boundRead?: boolean }
 type BusinessCall = { name: string; args: Record<string, unknown> }
-type DesktopView = { revision: string; tools: { id: string; enabled: boolean; available: boolean; safety: string }[] }
+type DesktopView = { revision: string; tools: { id: string; enabled: boolean; available: boolean; safety: string; canGrantDesktop?: boolean }[] }
 
 async function lookup(name: string): Promise<Selected | null> {
   const catalog = getCatalog()
@@ -28,7 +28,7 @@ async function lookup(name: string): Promise<Selected | null> {
   const tool = view.tools.find(row => row.id === name)
   if (!tool?.enabled || !tool.available || tool.safety !== declaration.safety
     || (tool.safety !== 'read' && tool.safety !== 'write')) return null
-  return { revision: view.revision, safety: tool.safety }
+  return { revision: view.revision, safety: tool.safety, boundRead: tool.canGrantDesktop === true }
 }
 
 function parse(input: unknown): BusinessCall {
@@ -77,6 +77,7 @@ export class DesktopToolTurn {
     signal?: AbortSignal,
     private find = lookup,
     private dispatch = runWebcliCallEx,
+    private readProvider = readDesktopProvider,
   ) {
     this.signal = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal
   }
@@ -126,8 +127,21 @@ export class DesktopToolTurn {
     const write = selected.safety === 'write'
     if (write) this.writes.add(key)
     const latest = await this.find(call.name)
-    if (this.signal.aborted || latest?.revision !== selected.revision || latest.safety !== selected.safety
+    if (this.signal.aborted || latest?.revision !== selected.revision || latest.safety !== selected.safety || latest.boundRead !== selected.boundRead
       || (this.mode === 'workspace' && !allowedInWorkspace(call, this.directory))) return denied
+    if (selected.boundRead) {
+      if (write) return denied
+      try {
+        const result = await this.readProvider({ toolId: call.name, args: call.args, revision: selected.revision, signal: this.signal })
+        this.signal.throwIfAborted()
+        return result
+      } catch (error) {
+        if ((error as {code?: string})?.code === 'AUTH_REQUIRED') {
+          return { code: 'AUTH_REQUIRED', error: '请在工具中心核对本机对话的只读授权和账号登录状态。' }
+        }
+        return { error: '读取未完成，请检查工具版本和授权状态。' }
+      }
+    }
     try {
       const raw = await this.dispatch(call.name, JSON.stringify(call.args), this.workId,
         { signal: this.signal, writeAuthorized: write, requireEmbedded: true })

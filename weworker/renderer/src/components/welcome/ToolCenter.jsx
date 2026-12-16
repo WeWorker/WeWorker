@@ -11,7 +11,8 @@ const resultLabels = {
 }
 const modes = { read: '只读', write: '写入' }
 const sources = { builtin: '客户端内置', user: '本地安装' }
-const sections = { tools: '工具目录', grants: '外部授权', sites: '网站连接' }
+const sections = { tools: '工具目录', grants: '工具授权', sites: '网站连接' }
+const desktopChat = { id: 'desktop:chat', name: '本机对话' }
 
 function toolState(tool) {
   if (!tool.enabled) return '已禁用'
@@ -37,7 +38,7 @@ function GrantList({ grants, agents, accounts, tools, busy, apply }) {
       {grants.map(grant => {
         const expired = Date.parse(grant.expiresAt) <= checkedAt
         const tool = tools.find(item => item.id === grant.toolId)
-        const agent = agents.find(item => item.id === grant.agentId)?.name || '调用方已移除'
+        const agent = grant.agentId === desktopChat.id ? desktopChat.name : agents.find(item => item.id === grant.agentId)?.name || '调用方已移除'
         const account = accounts.find(item => item.id === grant.accountId)?.label || '账号不可用'
         return (
           <li key={grant.id}>
@@ -55,7 +56,7 @@ function GrantList({ grants, agents, accounts, tools, busy, apply }) {
         )
       })}
     </ul>
-  ) : <p>暂无外部授权。</p>
+  ) : <p>暂无工具授权。</p>
 }
 
 function ToolDetail({ tool, data, busy, apply, result, id }) {
@@ -63,19 +64,23 @@ function ToolDetail({ tool, data, busy, apply, result, id }) {
   const [accountId, setAccountId] = useState('')
   const [hours, setHours] = useState(1)
   const grants = data.grants.filter(item => item.toolId === tool.id)
-  const agent = data.agents.find(item => item.id === agentId)
+  const callers = tool.canGrantDesktop && tool.accountRequired && tool.safety === 'read'
+    ? [desktopChat, ...data.agents] : data.agents
+  const agent = callers.find(item => item.id === agentId)
   const accounts = data.accounts.filter(item => item.id !== 'local' || !tool.accountRequired)
   const account = accounts.find(item => item.id === accountId)
   const writes = tool.safety === 'write'
   const grant = async () => {
     if (!agent || !account || busy) return
     const scope = agent.name + ' 将可以使用 ' + account.label + ' 的「' + tool.id + '」' + modes[tool.safety] + '能力，持续 ' + hours + ' 小时。'
-    if (!await showConfirm(scope + (writes ? ' 写入可能改变真实业务数据。' : ''), '确认授权范围', { danger: writes })) return
+    const boundary = agent === desktopChat ? ' 在有效期内，本机对话可按各自权限读取。切换账号前请先撤销旧授权。'
+      : writes ? ' 写入可能改变真实业务数据。' : ''
+    if (!await showConfirm(scope + boundary, '确认授权范围', { danger: writes })) return
     const expiresAt = new Date(Date.now() + hours * 3600000).toISOString()
     await apply({ action: 'grant', toolId: tool.id, agentId, accountId, safety: tool.safety, expiresAt })
   }
   const toggle = async () => {
-    if (tool.enabled && !await showConfirm('禁用「' + tool.id + '」后，相关外部授权将被撤销。重新启用时需重新授权。已发出的写入请先核实结果。', '禁用工具')) return
+    if (tool.enabled && !await showConfirm('禁用「' + tool.id + '」后，相关工具授权将被撤销。重新启用时需重新授权。已发出的写入请先核实结果。', '禁用工具')) return
     await apply({ action: tool.enabled ? 'disable' : 'enable', toolId: tool.id })
   }
   return (
@@ -100,12 +105,12 @@ function ToolDetail({ tool, data, busy, apply, result, id }) {
                 onClick={() => apply({ action: 'preview', toolId: tool.id, accountId })}>试用只读操作</button>}
             </div>
           )}
-          {!data.agents.length ? <p>需要宿主先登记可信的外部 Agent。</p> : accounts.length > 0 && (
+          {!callers.length ? <p>需要宿主先登记可信的外部 Agent。</p> : accounts.length > 0 && (
             <div className="tc-controls">
-              <label>外部 Agent
+              <label>{tool.canGrantDesktop ? '授权对象' : '外部 Agent'}
                 <select value={agentId} disabled={busy} onChange={event => setAgentId(event.target.value)}>
                   <option value="">选择调用方</option>
-                  {data.agents.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  {callers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
               </label>
               <label>授权时长

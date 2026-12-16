@@ -23,6 +23,22 @@ function fixture(mode: ChannelPermissionMode = 'ask', safety: 'read' | 'write' =
 }
 
 describe('desktop tool authorization', () => {
+  it('pins the user-approved desktop provider read and never falls back to the ordinary CLI', async () => {
+    const dispatch = vi.fn<typeof runWebcliCallEx>()
+    const find = async () => ({ revision: 'r1', safety: 'read' as const, boundRead: true })
+    const read = vi.fn().mockResolvedValueOnce({ id: '0042' }).mockRejectedValueOnce({ code: 'AUTH_REQUIRED' })
+    const turn = new DesktopToolTurn('work', 'ask', undefined, undefined, find, dispatch, read)
+    const input = { name: 'example.com.list', args: { record: '0042' } }
+    expect(await turn.call(input, 'work')).toHaveProperty('error')
+    expect(read).not.toHaveBeenCalled()
+    for (const id of ['approved', 'expired']) {
+      expect((await turn.prepare(input, id))!(input, true)).toBe(true)
+      const result = await turn.call(input, 'work')
+      expect(result).toMatchObject(id === 'approved' ? { id: '0042' } : { code: 'AUTH_REQUIRED' })
+    }
+    expect(read).toHaveBeenCalledWith({ toolId: input.name, args: input.args, revision: 'r1', signal: turn.signal })
+    expect(dispatch).not.toHaveBeenCalled()
+  })
   it.each([{}, { __confirmed: false }, { __confirmed: true }])('ignores legacy markers, checks one explicit approval, never replays', async marker => {
     const input = { ...request, args: { ...business, ...marker } }
     for (const mode of ['full', 'workspace', 'qa_only', 'no_bash'] as const) {

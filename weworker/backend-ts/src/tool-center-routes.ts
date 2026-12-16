@@ -24,7 +24,7 @@ const snapshot = z.object({
     id, title: label.optional(), description: z.string().max(16384).optional(),
     source: label.optional(), version: label.optional(), previousVersion: label.optional(),
     safety, enabled: z.boolean(), available: z.boolean().optional(), reason: label.optional(),
-    canPreview: z.boolean().optional(), accountRequired: z.boolean().optional(),
+    canPreview: z.boolean().optional(), accountRequired: z.boolean().optional(), canGrantDesktop: z.boolean().optional(),
   })),
   agents: z.array(z.object({ id, name: label })),
   accounts: z.array(z.object({ id, label })),
@@ -87,7 +87,10 @@ export function createToolCenterRouter(
       if (request.revision !== state.revision || ('toolId' in request && !tool)
         || invalidAccount || (request.action === 'revoke' && !state.grants.some(grant => grant.id === request.grantId))
         || (request.action === 'grant' && (!tool || !tool.enabled || tool.available === false || tool.safety !== request.safety
-          || !state.agents.some(agent => agent.id === request.agentId) || Date.parse(request.expiresAt) <= Date.now()))) {
+          || (request.agentId === 'desktop:chat'
+            ? !tool.canGrantDesktop || !tool.accountRequired || request.safety !== 'read'
+            : !state.agents.some(agent => agent.id === request.agentId))
+          || Date.parse(request.expiresAt) <= Date.now()))) {
         res.status(409).json({ detail: '工具或授权已变化，请刷新后重新选择。' })
         return
       }

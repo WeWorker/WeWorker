@@ -173,7 +173,7 @@ async function exercise() {
       layouts.push({ width, height, theme, zoom })
       fs.writeFileSync(path.join(data, 'granted-' + width + '.png'), (await window.webContents.capturePage()).toPNG())
     }
-    await click('外部授权')
+    await click('工具授权')
     await click('撤销')
     await wait('!document.querySelector(".tc-grants")')
     assert.equal(client.search().total, 0)

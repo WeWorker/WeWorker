@@ -11,6 +11,8 @@ export const failure = code => Object.assign(new Error(code === 'OUTCOME_UNKNOWN
 const deny = code => { throw failure(code); };
 const plain = value => value && typeof value === 'object' && !Array.isArray(value);
 const idPattern = /^[A-Za-z0-9_-]{1,96}$/;
+// The colon deliberately keeps this outside the external registration namespace.
+export const DESKTOP_CHAT = 'desktop:chat';
 export function toolIdentity(tool) {
   const { id, version, source, digest, profile, safety, runner, auth, schema } = tool;
   return fingerprint({ id, version, source, digest, profile, safety, runner, auth, schema });
@@ -54,7 +56,8 @@ export function resultStatus(result) {
 // registration, account selection, credential creation or write approval.
 export function createToolSession({ snapshot, agentId, accountId, sessionId = randomUUID(),
   authorizeWrite, reserveWrite, timeoutMs = 45000, clock = Date.now, signal, audit }) {
-  if (![agentId, accountId, sessionId].every(x => typeof x === 'string' && idPattern.test(x))) deny('INVALID_CALLER');
+  if ((agentId !== DESKTOP_CHAT && !(typeof agentId === 'string' && idPattern.test(agentId)))
+    || ![accountId, sessionId].every(x => typeof x === 'string' && idPattern.test(x))) deny('INVALID_CALLER');
   const writes = new Set();
   const record = (id, status) => { try { audit?.(id, status); } catch { /* Ignore diagnostics failure. */ } };
   const visible = () => {

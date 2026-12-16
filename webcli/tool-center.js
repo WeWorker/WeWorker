@@ -7,7 +7,7 @@ import { buildAdapterCatalog } from './adapter-catalog.js';
 import { resolveAdapterCall } from './adapter-host.js';
 import { describeHostCli, executeHostCli } from './host-cli-provider.js';
 import { usesBackgroundExecution } from './conditional-execution.js';
-import { createToolSession, failure, prepareArguments, resultStatus, toolIdentity } from './tool-session.js';
+import { DESKTOP_CHAT, createToolSession, failure, prepareArguments, resultStatus, toolIdentity } from './tool-session.js';
 import { fingerprint } from './call-identity.js';
 
 const file = 'tool-access.json';
@@ -98,6 +98,7 @@ function snapshot(policy, host = {}) {
       previousVersion: policy.versions[id],
       reason: !available ? (plan.runner === 'blocked' ? '版本不兼容' : '需要已绑定的宿主') : undefined,
       canPreview: direct && plan.auth === 'none' && command.safety === 'read' && !command.schema?.required?.length,
+      canGrantDesktop: direct && plan.accountRequired === true && command.safety === 'read',
       async invoke(context) {
         const match = resolveAdapterCall(id);
         if (match?.snapshot.digest !== adapter.digest || match.snapshot.profile !== catalog.profile
@@ -130,8 +131,8 @@ function view(policy) {
   const agents = policy.agents.map(({ id, name }) => ({ id, name }));
   const accounts = [{ id: 'local', label: '本机免登录工具' }, ...policy.accounts.map(({ id, label }) => ({ id, label }))];
   return { revision, agents, accounts,
-    tools: tools.map(({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired }) =>
-      ({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired })),
+    tools: tools.map(({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired, canGrantDesktop }) =>
+      ({ id, title, description, source, version, previousVersion, safety, enabled, available, reason, canPreview, accountRequired, canGrantDesktop })),
     grants: policy.grants.filter(grant => tools.some(tool => tool.id === grant.toolId && grant.identity === toolIdentity(tool)))
       .map(({ identity, ...grant }) => grant) };
 }
@@ -148,6 +149,17 @@ function mutate(update) {
   });
 }
 
+function addAccount(policy, account) {
+  if (!safeId(account?.id) || account.id === 'local' || typeof account.subject !== 'string' || !account.subject.trim()
+      || account.subject.length > 256 || policy.accounts.some(a => a.id === account.id)) fail('INVALID_ACCOUNT');
+  policy.accounts.push({ id: account.id, subject: account.subject, label: '账号 ••••' + account.id.slice(-4) });
+}
+// Host SDK only. Pin a previously verified account without enrolling an external
+// agent or creating, reading or rotating credentials.
+export function registerToolAccount(account) {
+  return mutate(policy => addAccount(policy, account));
+}
+
 // Host SDK only. A public verification key cannot sign a session. The account
 // subject stays in the trusted store, separate from the label sent to the UI.
 export function registerToolAgent({ id, name, publicKey, account }) {
@@ -156,11 +168,7 @@ export function registerToolAgent({ id, name, publicKey, account }) {
   return mutate(policy => {
     if (policy.agents.some(a => a.id === id)) fail('ALREADY_REGISTERED');
     policy.agents.push({ id, name, publicKey: createPublicKey(publicKey).export({ type: 'spki', format: 'pem' }) });
-    if (account) {
-      if (!safeId(account.id) || account.id === 'local' || typeof account.subject !== 'string' || !account.subject
-        || account.subject.length > 256 || policy.accounts.some(a => a.id === account.id)) fail('INVALID_ACCOUNT');
-      policy.accounts.push({ id: account.id, subject: account.subject, label: '账号 ••••' + account.id.slice(-4) });
-    }
+    if (account) addAccount(policy, account);
   });
 }
 export async function changeToolCenter(input) {
@@ -185,10 +193,13 @@ export async function changeToolCenter(input) {
       return;
     }
     const { agentId, accountId, safety, expiresAt } = input;
+    const chat = agentId === DESKTOP_CHAT;
     if (input.action !== 'grant' || !tool.available || !tool.enabled || tool.safety !== safety
-        || !policy.agents.some(a => a.id === agentId) || (tool.accountRequired && accountId === 'local')
+        || !(chat ? tool.canGrantDesktop : policy.agents.some(a => a.id === agentId)) || (tool.accountRequired && accountId === 'local')
         || !(Date.parse(expiresAt) > Date.now())) fail('INVALID_GRANT');
     boundAccount(policy, accountId);
+    if (chat && policy.grants.some(g => g.agentId === DESKTOP_CHAT && g.toolId === tool.id && g.accountId !== accountId
+      && g.identity === toolIdentity(tool) && Date.parse(g.expiresAt) > Date.now())) fail('INVALID_GRANT');
     policy.grants = policy.grants.filter(g => !(g.toolId === tool.id && g.agentId === agentId && g.accountId === accountId));
     policy.grants.push({ id: randomUUID(), toolId: tool.id, agentId, accountId, safety, expiresAt, identity: toolIdentity(tool) });
   });
@@ -233,7 +244,28 @@ function recordCategory(paths, grantId, category) {
   } catch { /* Audit contention cannot change or replay a business result. */ }
 }
 
+// Called only by the approved desktop turn. No account, principal or provider
+// path comes from model input. A policy change invalidates the pending read.
+export async function readDesktopProvider({ toolId, revision, args, signal }) {
+  const paths = resolveAdapterPaths();
+  const current = () => {
+    const state = snapshot(read(paths));
+    if (revision !== state.revision) fail('REDISCOVER_REQUIRED');
+    return state;
+  };
+  const { tools, grants } = current();
+  const tool = tools.find(t => t.id === toolId);
+  if (!tool?.enabled || !tool.available || !tool.canGrantDesktop) fail('TOOL_UNAVAILABLE');
+  const allowed = grants.filter(g => g.agentId === DESKTOP_CHAT && g.toolId === toolId && g.safety === 'read'
+    && g.identity === toolIdentity(tool) && Date.parse(g.expiresAt) > Date.now());
+  if (allowed.length !== 1 || allowed[0].accountId === 'local') fail('AUTH_REQUIRED');
+  const session = createToolSession({ agentId: DESKTOP_CHAT, accountId: allowed[0].accountId,
+    signal, snapshot: current, audit: (id, category) => recordCategory(paths, id, category) });
+  return session.readProvider({ id: toolId, profile: tool.profile, digest: tool.digest, args });
+}
+
 export function openToolSession({ agentId, accountId, sessionId, host, ...options }) {
+  if (agentId === DESKTOP_CHAT) fail('INVALID_CALLER');
   const paths = resolveAdapterPaths();
   return createToolSession({ ...options, agentId, accountId, sessionId,
     reserveWrite: request => claimWrite(paths, request),
@@ -242,5 +274,6 @@ export function openToolSession({ agentId, accountId, sessionId, host, ...option
 }
 
 export function agentVerificationKey(id) {
+  if (!safeId(id)) return undefined;
   return read(resolveAdapterPaths()).agents.find(agent => agent.id === id)?.publicKey;
 }

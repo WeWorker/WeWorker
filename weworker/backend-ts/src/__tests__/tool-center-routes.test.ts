@@ -17,9 +17,9 @@ const token = 'test-placeholder'
 const headers = { 'X-WeWorker-Auth': 'placeholder-http', 'X-WeWorker-Management': token, 'Content-Type': 'application/json' }
 const change = { action: 'grant', revision: 'v1', toolId: 'example.list', agentId: 'reader', accountId: 'demo', safety: 'read', expiresAt: new Date(Date.now() + 60000).toISOString() }
 const servers: Server[] = []
-async function setup(secret = token) {
+async function setup(secret = token, initial = state) {
   const core = {
-    readToolCenter: vi.fn(async () => state),
+    readToolCenter: vi.fn(async () => initial),
     changeToolCenter: vi.fn(async () => state),
     previewTool: vi.fn(async () => ({ status: 'empty', count: 0, rows: ['private'] })),
   }
@@ -48,6 +48,17 @@ describe('desktop tool management', () => {
     expect((await api.get({ Origin: 'null' })).status).toBe(403)
     expect(api.readToolCenter).not.toHaveBeenCalled()
     expect((await (await setup('')).get()).status).toBe(401)
+  })
+
+  it('accepts a desktop caller only for eligible account-bound read tools', async () => {
+    const grant = { ...change, agentId: 'desktop:chat' }
+    expect((await (await setup()).post(grant)).status).toBe(409)
+    const api = await setup(token, { ...state, tools: state.tools.map(tool => ({
+      ...tool, accountRequired: true, canGrantDesktop: true,
+    })) })
+    expect((await api.post({ ...grant, toolId: 'example.save', safety: 'write' })).status).toBe(409)
+    expect((await api.post(grant)).status).toBe(200)
+    expect(api.changeToolCenter).toHaveBeenCalledTimes(1)
   })
 
   it('restricts responses to display fields and clears cache eligibility', async () => {

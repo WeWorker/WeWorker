@@ -79,6 +79,27 @@ async function select(index, value) {
   })
 }
 
+test('a desktop read is a separate, explicit grant even with no external clients', async t => {
+  const view = { ...snapshot, agents: [], tools: [{ ...snapshot.tools[0], canPreview: false,
+    accountRequired: true, canGrantDesktop: true }], accounts: [...snapshot.accounts, { id: 'local', label: '免登录' }] }
+  const requests = installApi(t, body => Response.json(body?.action === 'grant'
+    ? { ...view, revision: 'v2', grants: [{ ...body, id: 'desktop-grant' }] } : view))
+  await mount(t, ToolCenter)
+  await click(document.querySelector('.tc-summary'))
+  assert.equal(button('授予只读权限').disabled, true)
+  assert.equal(document.querySelector('option[value="local"]'), null)
+  await select(0, 'first')
+  await select(1, 'desktop:chat')
+  await click(button('授予只读权限'))
+  assert.equal(requests.length, 1)
+  await act(async () => dialog.getState().resolve(true))
+  assert.equal(requests[1].agentId, 'desktop:chat')
+  assert.equal(requests[1].accountId, 'first')
+  assert.match(document.querySelector('.tc-grants').textContent, /本机对话/)
+  await click(button('撤销'))
+  assert.deepEqual(requests[2], { action: 'revoke', grantId: 'desktop-grant', revision: 'v2' })
+})
+
 test('shows exact versions, searches locally, previews only eligible reads and requires an explicit grant scope', async t => {
   const requests = installApi(t, request => {
     if (request?.action === 'preview') return Response.json({ status: 'empty', count: 0 })
@@ -107,7 +128,7 @@ test('shows exact versions, searches locally, previews only eligible reads and r
   assert.equal(requests[2].agentId, 'demo')
   assert.equal(requests[2].accountId, 'first')
   assert.ok(Date.parse(requests[2].expiresAt) > Date.now())
-  await click(button('外部授权'))
+  await click(button('工具授权'))
   assert.match(document.body.textContent, /示例 Agent · 账号一/)
   await click(button('撤销'))
   assert.deepEqual(requests[3], { action: 'revoke', grantId: 'g1', revision: 'v2' })
