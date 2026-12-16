@@ -7,6 +7,17 @@ const { pathToFileURL } = require('node:url')
 const repoRoot = path.resolve(__dirname, '../../..')
 const weworkerRoot = path.join(repoRoot, 'weworker')
 
+test('copies extension runtime files without shipping its test fixtures', () => {
+  const { copyTreeSync } = require('../prepare-build.cjs')
+  const source = path.join(repoRoot, 'extension')
+  const output = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'extension-copy-'))
+  copyTreeSync(source, output)
+  assert.equal(fs.existsSync(path.join(output, 'test')), false)
+  for (const file of ['manifest.json', 'background/service-worker.js', 'background/strict-output-contract.js']) {
+    assert.deepEqual(fs.readFileSync(path.join(output, file)), fs.readFileSync(path.join(source, file)))
+  }
+})
+
 test('packaged Extension and WebCLI preserve the certified API Adapter scope', async () => {
   const { loadShippedApiInventory } = await import(pathToFileURL(
     path.join(repoRoot, 'webcli', 'api-adapter-certification.js')

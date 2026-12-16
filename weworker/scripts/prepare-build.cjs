@@ -44,6 +44,7 @@ function copyTreeSync(src, dest) {
   if (stat.isDirectory()) {
     fs.mkdirSync(dest, { recursive: true });
     for (const name of fs.readdirSync(src)) {
+      if (src === EXTENSION_SRC_DIR && name === 'test') continue;
       copyTreeSync(path.resolve(src, name), path.resolve(dest, name));
     }
     return;
@@ -197,4 +198,8 @@ async function main() {
   console.log('[prepare-build] Done.');
 
 }
-main().catch((error) => { console.error(`[prepare-build] ERROR: ${error.message}`); process.exitCode = 1; });
+if (require.main === module) {
+  main().catch((error) => { console.error(`[prepare-build] ERROR: ${error.message}`); process.exitCode = 1; });
+}
+
+module.exports = { copyTreeSync };
