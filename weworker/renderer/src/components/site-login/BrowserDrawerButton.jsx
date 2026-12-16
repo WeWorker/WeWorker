@@ -119,7 +119,7 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
           ? <Tool label="停止加载" onClick={() => command('stop')}><Square size={14} /></Tool>
           : <Tool label="刷新" disabled={!state.address} onClick={() => command('reload')}><RotateCw size={15} /></Tool>}
         <div className="browser-drawer__address">
-          <input ref={field} aria-label="网址" placeholder="输入 HTTPS 网址" autoComplete="off"
+          <input ref={field} aria-label="网址" placeholder="输入网址" autoComplete="off"
             autoCapitalize="none" spellCheck={false} maxLength={8192} inputMode="url"
             value={draft ?? state.address ?? ''} onChange={event => setDraft(event.target.value)}
             onFocus={event => event.target.select()} />
@@ -136,7 +136,7 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
           {state.shortcuts?.length > 0 && <label className="browser-drawer__sites">
             <select aria-label="打开内置网站" value="" onChange={event => go(event.target.value)}>
               <option value="" disabled>选择内置网站</option>
-              {state.shortcuts.map(url => <option key={url} value={url}>{new URL(url).hostname}</option>)}
+              {state.shortcuts.map(url => <option key={url} value={url}>{new URL(url).host}</option>)}
             </select>
           </label>}
         </div>}

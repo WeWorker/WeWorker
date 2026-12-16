@@ -2,55 +2,49 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { allowDrawerRequest, createBrowserDrawer, drawerPolicy, drawerUrl } from '../browser-drawer.js'
+import { createBrowserDrawer, drawerSites, drawerUrl } from '../browser-drawer.js'
 
-const policy = drawerPolicy(new Map([
-  ['a', { match: ['example.com', '*.example.com'], auth: { login_url: 'https://auth.example.com/login?private=fixture' },
-    runtime_allowed_hosts: ['assets.example.com', '*.static.example.com'] }],
-  ['b', { match: ['example.org'] }],
-  ['c', { enabled: false, match: ['disabled.example.org'] }],
-]))
-const answers = (...ips) => ({ resolveHost: async () => ({ endpoints: ips.map(address => ({ address })) }) })
-const navigation = url => ({ url, resourceType: 'mainFrame' })
-const url = 'https://example.com/'
-const enterprise = answers('fd00::1')
-const outside = answers('2600::1')
-
-test('only absolute HTTPS names or typed hostnames, never IP literals, secrets, local names or other protocols', () => {
-  assert.equal(drawerUrl('example.com/docs', true).href, url + 'docs')
-  for (const value of ['javascript:alert(1)', 'data:,blocked', 'file:///blocked', 'http://example.com',
-    'https://localhost', 'https://127.1', 'https://[::1]', 'https://2130706433', 'https://user@example.com',
-    'https://example.com:8443', 'weworker-login-image://example.com', 'a.localhost', 'a.local']) {
-    assert.throws(() => drawerUrl(value, true), value)
+test('manual navigation accepts HTTP, HTTPS, intranet host names, IP literals and non-default ports', () => {
+  for (const url of ['http://example.com/', 'https://localhost:8443/', 'http://[::1]:8123/',
+    'http://portal/', 'http://127.0.0.1:5001/path?q=test#part', 'https://example.org:4443/']) {
+    assert.equal(drawerUrl(url).href, url)
   }
+  const { resolve } = drawerSites(new Map())
+  assert.equal(resolve('example.com/docs').href, 'https://example.com/docs')
+  assert.equal(resolve('example.com:8443/home').href, 'https://example.com:8443/home')
+  assert.equal(resolve('portal:8080').href, 'http://portal:8080/')
+  assert.equal(resolve('localhost/demo').href, 'http://localhost/demo')
+  assert.equal(resolve('127.0.0.1:8080/a').href, 'http://127.0.0.1:8080/a')
+  assert.equal(resolve('[::1]:8080').href, 'http://[::1]:8080/')
 })
 
-test('only exact builtin page and login origins may resolve privately, with neither wildcard expansion nor credentials in shortcuts', async () => {
-  assert.deepEqual(policy.shortcuts, ['https://example.com', 'https://example.org'])
-  for (const page of [url, 'https://auth.example.com/login']) {
-    assert.equal(await allowDrawerRequest(enterprise, navigation(page), policy), true)
+test('non-web protocols, credentials and malformed addresses are still rejected', () => {
+  const { resolve } = drawerSites(new Map())
+  for (const value of ['javascript:alert(1)', 'javascript:123', 'data:,blocked', 'file:///blocked', 'ftp://example.com',
+    'https://user@example.com', 'user:pass@example.org', 'weworker-login-image://example.com',
+    'example.org:65536', 'example.org:abc', 'http://', '', '   ', 'http:example.org', 'a\\b', 'a\tb', null]) {
+    assert.throws(() => resolve(value), String(value))
   }
-  for (const page of ['https://other.example.com', 'https://assets.example.com', 'https://disabled.example.org']) {
-    assert.equal(await allowDrawerRequest(enterprise, navigation(page), policy), false)
-    assert.equal(await allowDrawerRequest(outside, navigation(page), policy), true)
-  }
+  assert.throws(() => drawerUrl('example.org'))
 })
 
-test('even reviewed names cannot use loopback, link-local, mapped addresses or an empty DNS response', async () => {
-  for (const reply of [answers(), answers('127.0.0.1'), answers('::1'), answers('fe80::1'),
-    answers('::ffff:127.0.0.1'), answers('2600::1', '::1')]) {
-    assert.equal(await allowDrawerRequest(reply, navigation(url), policy), false)
-  }
-})
-
-test('private resource permissions do not carry between sites or into unrelated frames', async () => {
-  const image = (owner, frame = owner) => ({ resourceType: 'image', url: 'https://assets.example.com/img',
-    webContents: { getURL: () => owner }, frame: { url: frame } })
-  assert.equal(await allowDrawerRequest(enterprise, image(url), policy), true)
-  assert.equal(await allowDrawerRequest(enterprise, image('https://example.org'), policy), false)
-  assert.equal(await allowDrawerRequest(enterprise, image(url, 'https://example.org'), policy), false)
-  assert.equal(await allowDrawerRequest(enterprise, { ...image(url), url: 'https://a.static.example.com' }, policy), false)
-  await assert.rejects(allowDrawerRequest(outside, { ...image(url), url: 'file:///blocked' }, policy))
+test('shortcuts preserve the site home path, scheme and port, omitting secrets and unrelated URLs', () => {
+  const { shortcuts, resolve } = drawerSites(new Map([
+    ['a', { match: ['*.example.com', 'example.com'], homepage_url: 'http://example.com:8000/start?q=hidden#token' }],
+    ['b', { match: ['example.org'], auth: { login_url: 'https://auth.example.org/login' } }],
+    ['c', { enabled: false, match: ['disabled.example.org'] }],
+    ['d', { match: ['example.net'], homepage_url: 'https://example.net/path' }],
+    ['e', { domains: ['service.example'], homepage_url: 'https://docs.example/project',
+      auth: { login_url: 'https://service.example/login?hidden' } }],
+    ['f', { match: ['*.example.org'], homepage_url: 'file:///blocked' }],
+  ]))
+  assert.deepEqual(shortcuts, ['http://example.com:8000/start', 'http://example.org/', 'https://example.net/path', 'https://service.example/'])
+  assert.equal(resolve('example.org:8080/docs').href, 'http://example.org:8080/docs')
+  assert.equal(resolve('example.org:443/docs').href, 'http://example.org:443/docs')
+  assert.equal(resolve('example.com/path').href, 'http://example.com/path')
+  assert.equal(resolve('https://example.org/').protocol, 'https:')
+  assert.equal(resolve('http://example.net/').protocol, 'http:')
+  assert.equal(resolve('disabled.example.org').protocol, 'https:')
 })
 
 test('a stale view, non-current conversation or unknown operation cannot access or close the live child', () => {

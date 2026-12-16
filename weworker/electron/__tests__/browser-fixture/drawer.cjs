@@ -57,7 +57,12 @@ async function run() {
     fromPartition(name) {
       const profile = electron.session.fromPartition(name)
       assert.ok(!name.startsWith('persist:'))
-      Object.defineProperty(profile, 'resolveHost', { value: async () => ({ endpoints: [{ address: 'fd00::1' }] }) })
+      profile.protocol.handle('http', request => {
+        const url = new URL(request.url)
+        assert.equal(url.host, 'portal.test:8080')
+        if (url.pathname === '/asset.js') return new Response('document.title = "ready"', { headers: { 'content-type': 'text/javascript' } })
+        return new Response('<script src="/asset.js"></script>', { headers: { 'content-type': 'text/html' } })
+      })
       profile.protocol.handle('https', request => {
         const url = new URL(request.url)
         assert.equal(url.hostname, 'example.com')
@@ -73,7 +78,10 @@ async function run() {
     return win
   }
   const host = { session, BaseWindow: HiddenWindow, WebContentsView: electron.WebContentsView }
-  const drawer = createBrowserDrawer(host, window, () => new Map([['site', { match: ['example.com'] }]]))
+  const drawer = createBrowserDrawer(host, window, () => new Map([
+    ['site', { match: ['example.com'], homepage_url: 'https://example.com/' }],
+    ['portal', { match: ['portal.test'], homepage_url: 'http://portal.test:8080/start' }],
+  ]))
   ipcMain.handle('browser:drawer', (event, request) => {
     assert.equal(event.sender, window.webContents)
     assert.equal(event.senderFrame, event.sender.mainFrame)
@@ -153,6 +161,11 @@ async function run() {
   await ui("window.electronAPI.browserSelectSession('chat').then(()=>window.render('chat'))")
   await delay(80)
   await open()
+  await ui('const picker=document.querySelector("select");picker.selectedIndex=2;picker.dispatchEvent(new Event("change",{bubbles:true}))')
+  await wait(() => page.getURL() === 'http://portal.test:8080/start' && page.getTitle() === 'ready', 'HTTP shortcut and script')
+  await navigate('portal.test:8080/next?private=fixture')
+  await wait(() => page.getURL().includes('/next?private=fixture') && !page.isLoading(), 'bare host and port')
+  await wait(() => ui('document.querySelector("input").value==="http://portal.test:8080/next"'), 'sanitized HTTP URL')
   await navigate('example.com/other')
   await loaded('/other')
   assert.equal(await page.executeJavaScript('document.cookie'), '')
