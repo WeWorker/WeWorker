@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-import os
 import re
+import secrets
 import threading
 import time
 from datetime import datetime
@@ -40,8 +40,12 @@ def atomic_write_json(
     retry_delay: float = 0.02,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}_{time.time_ns()}.tmp")
-    tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Keep the staging file in this directory for atomic replacement. Adding
+    # the record name a second time can exceed the Windows path limit.
+    tmp_path = path.with_name(f".{secrets.token_hex(10)}.tmp")
+    content = json.dumps(payload, indent=2, ensure_ascii=False)
+    with tmp_path.open("x", encoding="utf-8") as stream:
+        stream.write(content)
     last_error: Exception | None = None
     try:
         for attempt in range(max_retries):
