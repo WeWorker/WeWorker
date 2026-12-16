@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { assertManagedDirectory, assertManagedFile } from './adapter-package-files.js';
+import { renameManagedFile } from './adapter-state.js';
 import { explorationError as fail, textArg } from './exploration-commands.js';
 import { writeFixtureCases } from './write-cases.js';
 
@@ -108,7 +109,8 @@ export class ExplorationKnowledge {
     const raw = JSON.stringify(knowledge);
     if (raw.length > 2000000) throw fail('KNOWLEDGE_LIMIT', 'Site knowledge exceeds 2 million characters.');
     const target = this.file(site), temp = assertManagedFile(this.root, path.basename(target) + '.tmp');
-    fs.writeFileSync(temp, raw, { mode: 0o600 }); fs.renameSync(temp, target);
+    fs.writeFileSync(temp, raw, { mode: 0o600 });
+    renameManagedFile(temp, target);
     return this.read(site);
   }
 }

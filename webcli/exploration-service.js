@@ -14,6 +14,7 @@ import { explorationCommands, explorationHelp, explorationError as fail, integer
 import { extractExplorationEvidence, structuralUrl } from './exploration-evidence.js';
 import { resolveAdapterPaths } from './paths.js';
 import { assertManagedDirectory, assertManagedFile, readPackageDirectory } from './adapter-package-files.js';
+import { renameManagedFile } from './adapter-state.js';
 import { writeAdapterPackageFromSiteMemory } from './adapter-scaffold.js';
 import { buildQuickGenerationPlan } from './generation-harness/quick-generation.js';
 import { prepareGenerationRun, allocateGenerationPlan, verifyRetainedPackage } from './generation-harness/existing-site.js';
@@ -109,7 +110,7 @@ export class ExplorationService {
     const file = assertManagedFile(this.root, `${run.taskId}.json`);
     const temp = assertManagedFile(this.root, `${run.taskId}.json.tmp`);
     fs.writeFileSync(temp, JSON.stringify(run), { mode: 0o600 });
-    fs.renameSync(temp, file);
+    renameManagedFile(temp, file);
   }
 
   update(run, status, message) {
