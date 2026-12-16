@@ -50,7 +50,7 @@ const stateKey = (site, accountId) => JSON.stringify([site.profile || 'public', 
 /** Local desktop authority. Only Backend receives the issuing key. Tasks use
  * separate per-invocation channels and only handles ever enter the renderer. */
 export async function createDesktopBrowserService({
-  electron, sdk, mode, sites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
+  electron, sdk, mode, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
 }) {
   let selected = ''
   let selectionRevision = 0
@@ -272,6 +272,7 @@ export async function createDesktopBrowserService({
     backendEnv: { WEBCLI_DESKTOP_ENDPOINT: broker.endpoint, WEBCLI_DESKTOP_TOKEN: broker.token },
     busy: () => tasks.size > 0 || Boolean(targets?.busy()),
     invalidateTargets: () => targets?.invalidate(),
+    drawerSites,
     tasks: () => [...tasks.values()].filter(task => !task.internal).map(task => task.status()),
     hide() { targets?.hide(); for (const task of tasks.values()) task.hide() },
     select(sessionId) {
@@ -369,6 +370,7 @@ export async function startDesktopBrowser({ electron, repoRoot, mode, notify, us
     electron, sdk, mode, notify, stateDir, userFilesDir,
     profile: env.WEWORKER_BUILD_PROFILE,
     sites: () => sites ??= sdk.builtinBrowserSites(env),
+    drawerSites: () => sdk.builtinDrawerSites(env),
     async authorizeTarget(origin, accountLabel) {
       if (!origin.startsWith('https://')) return false
       const { response } = await electron.dialog.showMessageBox({

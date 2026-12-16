@@ -1,9 +1,29 @@
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { useWorksStore } from '../store/works.js'
+import { conversationViewKey, useWorksStore } from '../store/works.js'
 
 const originalFetch = globalThis.fetch
 const originalWindow = globalThis.window
+
+test('a first send retains its draft view while another draft or existing conversation gets a different one', async () => {
+  globalThis.window = {}
+  globalThis.fetch = async () => Response.json({ id: 'new', title: '', project_id: null })
+  useWorksStore.setState({ works: [], messages: {}, activeWorkId: null, draftProjectId: null })
+  const key = () => conversationViewKey(useWorksStore.getState())
+  const draft = key()
+  const submit = () => useWorksStore.getState().createWork({ forceNew: true, submitDraft: true, projectId: null })
+  await submit()
+  assert.equal(key(), draft)
+  useWorksStore.setState({ activeWorkId: 'existing' })
+  assert.notEqual(key(), draft)
+  useWorksStore.setState({ activeWorkId: null })
+  const next = key()
+  assert.notEqual(next, draft)
+  await submit()
+  assert.equal(key(), next)
+  useWorksStore.setState({ activeWorkId: null })
+  assert.notEqual(key(), next)
+})
 
 afterEach(() => {
   globalThis.fetch = originalFetch

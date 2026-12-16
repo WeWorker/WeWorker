@@ -8,6 +8,7 @@ import Sidebar from './components/layout/Sidebar.jsx'
 import AppRail from './components/layout/AppRail.jsx'
 import MainArea from './components/layout/MainArea.jsx'
 import WorkspaceToolbar from './components/layout/WorkspaceToolbar.jsx'
+import BrowserDrawerButton from './components/site-login/BrowserDrawerButton.jsx'
 import SettingsPage from './components/settings/SettingsModal.jsx'
 import Tooltip from './components/Tooltip.jsx'
 import CapabilitiesToggleButton from './components/capabilities/CapabilitiesToggleButton.jsx'
@@ -17,7 +18,7 @@ import DialogHost from './components/DialogHost.jsx'
 import NotificationHost from './components/NotificationHost.jsx'
 import { FolderIcon } from './components/icons/PanelIcons.jsx'
 import { useCapabilitiesPanelStore } from './store/capabilities-panel.js'
-import { useWorksStore } from './store/works.js'
+import { conversationViewKey, useWorksStore } from './store/works.js'
 import { useStatusStore } from './store/status.js'
 import { useSettingsStore } from './store/settings.js'
 import { useScheduledTasksStore } from './store/scheduled-tasks.js'
@@ -83,6 +84,7 @@ export default function App() {
   const startWidthRef = useRef(0)
   const loadWorks = useWorksStore((s) => s.loadWorks)
   const activeWorkId = useWorksStore((s) => s.activeWorkId)
+  const viewKey = useWorksStore(conversationViewKey)
   const draftProjectId = useWorksStore((s) => s.draftProjectId)
   const scheduledTasks = useScheduledTasksStore((s) => s.tasks)
   const activeTaskId = useScheduledTasksStore((s) => s.activeTaskId)
@@ -387,6 +389,9 @@ export default function App() {
     : (userFilesOpen ? '收起用户目录' : '打开用户目录')
   const workspaceToolbar = (
     <WorkspaceToolbar>
+        {embeddedBrowser && !focusedWorkspaceOpen && !minimalWorkspaceToolbar && !activeTaskId && (
+          <BrowserDrawerButton key={viewKey} sessionId={activeWorkId || ''} />
+        )}
         {websiteOpen && hubHref && (
           <a className="workspace-toolbar__button workspace-toolbar__hub"
             href={hubHref} target="_blank" rel="noopener noreferrer"

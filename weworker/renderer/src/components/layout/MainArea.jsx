@@ -90,7 +90,7 @@ export default function MainArea({ sidebarWidth, sidebarCollapsed = false, onSid
     closeToolPackagePage()
     useWorksStore.setState(pending)
     try {
-      const work = await createWork({ forceNew: true, projectId: draftProjectId, styleId, modelSelection: useConversationModelsStore.getState().selections[draftKey] })
+      const work = await createWork({ forceNew: true, submitDraft: true, projectId: draftProjectId, styleId, modelSelection: useConversationModelsStore.getState().selections[draftKey] })
       if (!work) throw new Error('Draft creation cancelled')
       useChatDraftStore.getState().discard(draftKey)
       useConversationModelsStore.getState().discard(draftKey)

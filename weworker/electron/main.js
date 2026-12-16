@@ -31,6 +31,7 @@ import { createTrayManager } from './tray-manager.js'
 import { BrowserControlClient } from './dedicated-browser.js'
 import electron from 'electron'
 import { desktopBrowserMode, saveDesktopBrowserMode, startDesktopBrowser } from './browser-service.js'
+import { createBrowserDrawer } from './browser-drawer.js'
 import { sanitizeSiteAuthRequest, siteAuthNotification } from './site-auth-ipc.js'
 import { packagedMetricsEnvironment } from './metrics-environment.js'
 import { TemplateSkillWriteError, writeTemplateSkillLocally } from './template-skill-writer.js'
@@ -275,6 +276,7 @@ const userFilesDir = readConfiguredUserFilesDir()
 const bridgeManager = new BridgeManager(log, path.dirname(logFile), servicePorts)
 // WeWorker 浏览器 is owned by the Bridge; the desktop attaches as a client and only sends fixed actions.
 let desktopBrowser
+let browserDrawer
 let browserMode = desktopBrowserMode({ userData: app.getPath('userData') })
 const embedded = () => browserMode === 'embedded'
 const browserStatus = () => embedded() ? { mode: 'embedded', status: desktopBrowser ? 'running' : 'error', browser: 'Chromium', extensionConnected: false } : browserClient.getStatus()
@@ -517,6 +519,7 @@ ipcMain.handle('app-settings:set', async (_event, patch = {}) => {
         saveDesktopBrowserMode(app.getPath('userData'), mode)
       }
       desktopBrowser?.invalidateTargets()
+      browserDrawer?.close()
       browserMode = mode
     }
   }
@@ -524,7 +527,8 @@ ipcMain.handle('app-settings:set', async (_event, patch = {}) => {
   return getAppSettings()
 })
 
-// Fixed actions only: the Renderer never passes URLs or paths to the browser.
+// Website tasks accept fixed actions only. User-entered navigation belongs
+// exclusively to the separate, unprivileged browsing view.
 function assertMainWindow(event) {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('不允许的窗口请求。')
 }
@@ -538,7 +542,13 @@ ipcMain.handle('browser:tasks', event => {
 })
 ipcMain.handle('browser:select', (event, id) => {
   assertMainWindow(event)
+  browserDrawer?.select(id)
   desktopBrowser?.select(id)
+})
+ipcMain.handle('browser:drawer', (event, request) => {
+  assertMainWindow(event)
+  if (!embedded() || !browserDrawer) throw new Error('当前浏览器模式不支持此操作。')
+  return browserDrawer.command(request)
 })
 ipcMain.handle('browser:action', async (event, id, action) => {
   assertMainWindow(event)
@@ -604,6 +614,7 @@ async function createWindow({ show = true } = {}) {
     },
   })
 
+  browserDrawer = createBrowserDrawer(electron, mainWindow, () => desktopBrowser.drawerSites())
   mainWindow.webContents.on('context-menu', (_event, params) => {
     if (!params.isEditable) return
     const { editFlags } = params

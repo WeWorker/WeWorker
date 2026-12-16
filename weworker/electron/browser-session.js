@@ -9,7 +9,7 @@ const owners = new WeakMap()
 const MAX_RESPONSE = 4 * 1024 * 1024
 const MAX_FILE = 25 * 1024 * 1024
 
-export function bindSession(session, accountId, persistent) {
+export function bindSession(session, accountId, persistent, allowRequest) {
   const partition = (persistent ? 'persist:' : '') + 'website-' + digest(accountId)
   const profile = session.fromPartition(partition)
   if (!configured.has(profile)) {
@@ -28,6 +28,10 @@ export function bindSession(session, accountId, persistent) {
         } else if (!['https:', 'http:', 'wss:', 'ws:', 'data:', 'blob:'].includes(parsed.protocol)) cancel = true
         else if (owner?.resource && !['data:', 'blob:'].includes(parsed.protocol)) owner.resource(parsed.href, details.method)
       } catch { cancel = true }
+      if (!cancel && allowRequest) {
+        if (!owner) return callback({ cancel: true })
+        return allowRequest(profile, details).then(ok => callback({ cancel: !ok }), () => callback({ cancel: true }))
+      }
       callback({ cancel })
     })
   }

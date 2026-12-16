@@ -9,6 +9,12 @@ const helpers = ['backend_fetch', 'browser_fetch', 'cookies_get', 'main_world_ev
 const commands = ['doctor', 'help', 'open', 'state', 'extract', 'screenshot']
 const loginPath = /(?:^|\/)(?:login|sign[-_]?in|passport|oauth\/authorize)(?:[/.]|$)/i
 const originOf = url => { try { return new URL(url).origin } catch { return '' } }
+// A fixed, script-free document. No request URL, site message or credentials
+// are interpolated into the offline page. Only an explicit click retries.
+const loginOffline = 'data:text/html;charset=utf-8,' + encodeURIComponent(
+  '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
+  '<style>body{font:15px system-ui;text-align:center;margin:25vh auto;color-scheme:light dark}a{display:inline-block;padding:10px 20px;border-radius:8px;background:#365cca;color:white;text-decoration:none}</style>' +
+  '<h2>无法加载登录页</h2><p>请检查网络连接后重试，或关闭此页取消登录。</p><a href="about:blank#retry">重新加载</a>')
 
 export class EmbeddedTask {
   constructor({ electron, scope, grant, isCurrent, verify }) {
@@ -115,7 +121,10 @@ export class EmbeddedTask {
       event.preventDefault()
       this.close()
     })
-    guardWebsite(contents, value => this.validate(value), error => {
+    guardWebsite(contents, value => {
+      if (this.loginOffline && (value === loginOffline || value === 'about:blank#retry')) return
+      this.validate(value)
+    }, error => {
       this.violation ||= error?.code === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'HOST_SCOPE_DENIED'
       contents.stop()
     }, this.grant.tool === 'website.target' ? url => this.scope(url, this.grant.origins) : undefined)
@@ -124,8 +133,14 @@ export class EmbeddedTask {
     })
     contents.on('did-navigate', (_event, url) => {
       if (win.isDestroyed()) return
+      if (this.loginOffline) return win.setTitle('无法加载登录页 · WeWorker')
       const label = this.phase === 'login' ? '网站登录' : '当前任务'
       win.setTitle(label + ' · ' + originOf(url) + ' · WeWorker')
+    })
+    contents.on('did-stop-loading', () => {
+      if (this.loginOffline && contents.getURL() === 'about:blank#retry' && this.phase === 'login' && !this.released && this.isCurrent()) {
+        void this.loadLogin().catch(() => this.resolveLogin(false))
+      }
     })
     contents.on('render-process-gone', () => this.close())
     return contents
@@ -281,6 +296,7 @@ export class EmbeddedTask {
     if (action === 'hide') return this.hide()
     if (action === 'show') return this.show()
     if (action === 'verify' && this.phase === 'login') {
+      if (this.loginOffline || this.openingLogin) return false
       if (!this.contents || !(await this.verify(this))) {
         this.message = '仍未核实当前账号，请在网站完成登录后再试。'
         return false
@@ -324,19 +340,39 @@ export class EmbeddedTask {
     fail('HOST_INVALID_TASK', '当前操作不可用。')
   }
 
+  async loadLogin() {
+    const url = this.validate(this.grant.loginUrl)
+    const page = this.createPage()
+    const interactive = this.grant.sessionId === 'settings'
+    this.loginOffline = false
+    this.openingLogin = true
+    try {
+      if (interactive) this.show()
+      try {
+        await page.loadURL(url.href)
+      } catch (error) {
+        if (!interactive || this.violation || this.released || page.isDestroyed()) throw error
+        // A new same-scope navigation can supersede the initial load.
+        if (error.code === 'ERR_ABORTED' && page.isLoadingMainFrame()) return
+        this.loginOffline = true
+        await page.loadURL(loginOffline)
+        return
+      }
+      if (this.violation) fail('HOST_SCOPE_DENIED', 'Login navigation declined.')
+      if (!this.contents) return
+      this.validate(page.getURL())
+      if (!interactive && this.isCurrent()) this.show()
+    } finally { this.openingLogin = false }
+  }
+
   async login() {
     if (this.grant.write || !this.grant.loginUrl || this.pending || this.phase !== 'running' || this.released) fail('HOST_LOGIN_UNAVAILABLE', 'No login flow available.')
     this.closePage()
     this.violation = undefined
     this.phase = 'login'
     const finished = new Promise(resolve => { this.resolveLogin = resolve })
-    const url = this.validate(this.grant.loginUrl)
     try {
-      await this.createPage().loadURL(url.href)
-      if (this.violation) fail('HOST_SCOPE_DENIED', 'Login navigation declined.')
-      if (!this.contents) return false
-      this.validate(this.contents.getURL())
-      if (this.isCurrent()) this.show()
+      await this.loadLogin()
       return await finished
     } finally {
       this.closePage()

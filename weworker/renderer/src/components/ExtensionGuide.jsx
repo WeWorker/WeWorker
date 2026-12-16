@@ -139,7 +139,7 @@ export default function ExtensionGuide({ onClose }) {
             <section className="extension-guide-card">
               <h3>内置浏览器</h3>
               <p className="extension-guide-description">
-                使用网站时才会打开所需网页，无需安装扩展。登录、查看和接管操作在对应对话中完成。
+                在对话右上角点击地球图标，可以直接浏览网页。手动浏览与网站任务的账号分开，任务登录和接管请在对应对话中完成。
                 如果网站不允许内置登录，可在「设置 → 浏览器」选择其他模式并重新发起任务。
               </p>
             </section>

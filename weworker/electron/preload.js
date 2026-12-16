@@ -94,6 +94,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   browserTasks: () => ipcRenderer.invoke('browser:tasks'),
   browserSelectSession: id => ipcRenderer.invoke('browser:select', id),
   browserTaskAction: (id, action) => ipcRenderer.invoke('browser:action', id, action),
+  browserDrawer: request => ipcRenderer.invoke('browser:drawer', request),
+  onBrowserDrawerState: callback => {
+    const handler = (_event, state) => callback(state)
+    ipcRenderer.on('browser:drawer-state', handler)
+    return () => ipcRenderer.removeListener('browser:drawer-state', handler)
+  },
   getDedicatedBrowserStatus: () => ipcRenderer.invoke('dedicated-browser:get-status'),
   showDedicatedBrowser: () => ipcRenderer.invoke('dedicated-browser:show'),
   hideDedicatedBrowser: (options) => ipcRenderer.invoke('dedicated-browser:hide', options?.soft === true ? { soft: true } : undefined),

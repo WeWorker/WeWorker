@@ -13,16 +13,19 @@ export { WebSocketServer } from 'ws'
 
 /** Use the same selection and profile digest checks as a normal call.
  * No locally substituted package is granted a built-in login target. */
-export function builtinBrowserSites(env) {
+function enabledBuiltins(env, requireLogin) {
   const catalog = buildAdapterCatalog({ env })
   const sites = new Map()
   for (const { manifest, source, digest } of catalog.effective) {
-    if (source === 'builtin' && manifest.auth?.login_url && manifest.enabled !== false) {
+    if (source === 'builtin' && (!requireLogin || manifest.auth?.login_url) && manifest.enabled !== false) {
       sites.set(manifest.name, { ...manifest, profile: catalog.profile, digest })
     }
   }
   return sites
 }
+
+export const builtinBrowserSites = env => enabledBuiltins(env, true)
+export const builtinDrawerSites = env => enabledBuiltins(env, false)
 
 const deny = (code, message) => { throw hostError(code, message) }
 const record = value => value && typeof value === 'object' && !Array.isArray(value)

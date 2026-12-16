@@ -18,6 +18,14 @@ const pendingArchiveRequests = new Map()
 const pendingCreateWorkRequests = new Map()
 const cachedContext = loadContextUsageCache()
 
+// Keep transient UI attached while a draft gets a work ID. A later draft
+// must not acquire the identity of an earlier conversation in this project.
+export function conversationViewKey({ activeWorkId, draftProjectId, submittedDraft }) {
+  if (!activeWorkId) return JSON.stringify(['draft', draftProjectId, submittedDraft?.revision])
+  if (activeWorkId === submittedDraft?.id) return submittedDraft.key
+  return JSON.stringify(['work', activeWorkId])
+}
+
 // Lazy import to avoid circular dependency
 let _scheduledTasksStore = null
 function getScheduledTasksStore() {
@@ -34,6 +42,7 @@ export const useWorksStore = create((set, get) => ({
   activeWorkId: null,
   handoffWorkIds: new Set(), // Handoff chats own their queue and must never consume global pending messages/shell commands.
   draftProjectId: null,
+  submittedDraft: null,
   draftFolderKey: null,
   messages: {}, // workId -> Message[]
   contextSnapshots: cachedContext, // workId -> latest local context composition
@@ -87,9 +96,15 @@ export const useWorksStore = create((set, get) => ({
         })
         return null
       }
+      const activate = id => {
+        const state = get()
+        const continuing = opts.submitDraft && !state.activeWorkId && state.draftProjectId === opts.projectId
+        return { activeWorkId: id, draftProjectId: null,
+          ...(continuing && { submittedDraft: { id, key: conversationViewKey(state), revision: (state.submittedDraft?.revision || 0) + 1 } }) }
+      }
       const reuseEmptyWork = async (work) => {
         if (opts.modelSelection) await useConversationModelsStore.getState().save(`work:${work.id}`, opts.modelSelection)
-        set({ activeWorkId: work.id, draftProjectId: null })
+        set(activate(work.id))
         getScheduledTasksStore().then(s => s?.setState({ activeTaskId: null })).catch(() => {})
         // 风格沿用 work 上的 `zcf_role` 字段名（历史字段，改名需要数据迁移）。
         if (opts.styleId !== undefined && work.zcf_role !== opts.styleId) {
@@ -137,7 +152,7 @@ export const useWorksStore = create((set, get) => ({
         })
         if (!res.ok) throw new Error('Failed to create work')
         const work = await res.json()
-        set((s) => ({ works: [work, ...s.works], messages: { ...s.messages, [work.id]: [] }, activeWorkId: work.id, draftProjectId: null }))
+        set((s) => ({ works: [work, ...s.works], messages: { ...s.messages, [work.id]: [] }, ...activate(work.id) }))
         getScheduledTasksStore().then(s => s?.setState({ activeTaskId: null })).catch(() => {})
         return work
       } catch (e) {
