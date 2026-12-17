@@ -191,7 +191,7 @@ export async function runWebcliCallEx(
   if (!output) {
     throw new Error(`webcli call produced no output: ${toolName}`)
   }
-  return offloadIfLarge(toolName, output, workId) ?? output
+  return offloadIfLarge(toolName, output, workId, { chatReference: options.requireEmbedded }) ?? output
 }
 
 /** 超时专用错误：调用方（智能路由）据此判成「超时 → 落回 LLM」而不是当成工具结果。 */

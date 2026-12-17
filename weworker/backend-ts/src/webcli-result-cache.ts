@@ -13,7 +13,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { getUserDirectory } from './config.js'
-import { detectMainArray } from './webcli-result-project.js'
+import { getActiveWorkspaceDirectory } from './workspace-access-context.js'
+import { randomUUID, createHash } from 'node:crypto'
+import { detectMainArray, projectionPayload } from './webcli-result-project.js'
 import { createLogger } from './logger.js'
 
 const log = createLogger('webcli-result-cache')
@@ -27,13 +29,35 @@ interface LatestEntry {
   file: string
   tool: string
   savedAt: number
+  reference?: string
 }
 
 const _latestByWork = new Map<string, LatestEntry>()
 
+// The application cache can live outside the current workspace. Only a
+// reference issued to this chat can resolve the exact data it received.
+const references = new Map<string, { workId: string; workspace?: string; path: string; expires: number; hash: string }>()
+const checksum = (value: string) => createHash('sha256').update(value).digest('hex')
+
+export function latestChatReference(workId: string | null) {
+  return workId ? _latestByWork.get(workId)?.reference : undefined
+}
+
+export function readChatResult(reference: string, workId: string | null, check: (file: string) => void) {
+  const entry = references.get(reference)
+  if (!entry || !workId || entry.workId !== workId || Date.now() >= entry.expires) return undefined
+  if (getActiveWorkspaceDirectory() !== entry.workspace) return undefined
+  check(entry.path)
+  if (!isCacheFresh(entry.path) || !fs.lstatSync(entry.path).isFile()) return undefined
+  const raw = fs.readFileSync(entry.path, 'utf8')
+  if (checksum(raw) !== entry.hash) return undefined
+  return JSON.parse(raw)
+}
+
 /** 仅供测试重置内存表。 */
 export function _resetWebcliResultCacheForTests(): void {
   _latestByWork.clear()
+  references.clear()
 }
 
 function resolveRoot(rootDir?: string): string {
@@ -139,7 +163,7 @@ export function saveLargeResult(
   const root = resolveRoot(opts.rootDir)
   const dir = cacheDirFor(workId, opts.rootDir)
   const now = opts.now ?? Date.now()
-  const file = path.join(dir, `${sanitizeSegment(toolName, 'tool')}-${now}.json`)
+  const file = path.join(dir, `${sanitizeSegment(toolName, 'tool')}-${now}-${randomUUID()}.json`)
   assertInsideRoot(file, root)
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(file, output, 'utf8')
@@ -220,6 +244,7 @@ export function rehydratePointer(pointerText: string, rootDir?: string): string 
 }
 
 export interface PointerOptions {
+  chatReference?: boolean
   rootDir?: string
   ttlMs?: number
 }
@@ -259,11 +284,20 @@ export function offloadIfLarge(
     return null
   }
   const { filePath, savedAt, bytes, obj } = saveLargeResult(toolName, output, workId, opts)
-  const { count, header } = buildHeader(obj)
+  const { count, header } = buildHeader(projectionPayload(obj))
+  let file = filePath
+  if (opts.chatReference && workId) {
+    for (const [key, entry] of references) if (entry.expires <= savedAt) references.delete(key)
+    file = 'result:' + randomUUID()
+    const latest = _latestByWork.get(workId)
+    if (latest) latest.reference = file
+    references.set(file, { workId, workspace: getActiveWorkspaceDirectory(), path: filePath, hash: checksum(output),
+      expires: savedAt + (opts.ttlMs ?? WEBCLI_RESULT_CACHE_TTL_MS) })
+  }
   const pointer = {
     type: 'large_output',
     tool: toolName,
-    file: filePath,
+    file,
     bytes,
     count,
     header,

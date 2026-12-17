@@ -151,7 +151,15 @@ export function buildCompactSummary(input: any, cap = DEFAULT_COMPACT_SUMMARY_CA
   return capString(renderValue(obj), cap)
 }
 
+// Desktop WebCLI returns a protocol envelope around the business payload.
+// Keep the stored response intact and unwrap only a successful known format.
+export function projectionPayload(value: any) {
+  if (value?.schemaVersion !== 1 || value.ok !== true || !Object.hasOwn(value, 'result')) return value
+  return Array.isArray(value.result) ? { items: value.result } : value.result
+}
+
 export function projectResult(input: any, opts: ProjectOptions): string {
+  input = projectionPayload(input)
   switch (opts.mode) {
     case 'keys':
       return renderKeys(input)

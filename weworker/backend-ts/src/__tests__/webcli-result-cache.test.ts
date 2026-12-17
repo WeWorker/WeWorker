@@ -3,9 +3,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
+import { runWithWorkspaceDirectory } from '../workspace-access-context.js'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  readChatResult,
+  latestChatReference,
   offloadIfLarge,
   saveLargeResult,
   getLatestCacheFile,
@@ -64,6 +67,26 @@ describe('webcli-result-cache', () => {
     expect(pointerStr!).not.toMatch(/big/) // 指针里不出现 raw 条目内容
     expect(fs.existsSync(pointer.file)).toBe(true)
     expect(fs.readFileSync(pointer.file, 'utf8')).toBe(output) // 完整原文落盘
+  })
+
+  it('binds a path-free desktop result to the same work, access policy, file contents and TTL', () => {
+    const payload = JSON.stringify({ schemaVersion: 1, ok: true, result: JSON.parse(largeJson()) })
+    const ref = JSON.parse(offloadIfLarge('example.org.read', payload, 'one', { rootDir: TMP, chatReference: true })!)
+    expect(ref.file).toMatch(/^result:[a-f0-9-]+$/)
+    expect(ref.count).toBe(2)
+    const file = getLatestCacheFile('one', { rootDir: TMP })!
+    const check = (target: string) => { expect(target).toBe(file) }
+    expect(readChatResult(ref.file, 'one', check)).toEqual(JSON.parse(payload))
+    expect(latestChatReference('one')).toBe(ref.file)
+    expect(runWithWorkspaceDirectory('other', () => readChatResult(ref.file, 'one', check))).toBeUndefined()
+    expect(readChatResult(ref.file, 'other', check)).toBeUndefined()
+    expect(readChatResult(ref.file + '/..', 'one', check)).toBeUndefined()
+    expect(() => readChatResult(ref.file, 'one', () => { throw Error('denied') })).toThrow('denied')
+    fs.writeFileSync(file, '{}')
+    expect(readChatResult(ref.file, 'one', check)).toBeUndefined()
+    fs.writeFileSync(file, payload)
+    ageFile(file, WEBCLI_RESULT_CACHE_TTL_MS + 5000)
+    expect(readChatResult(ref.file, 'one', check)).toBeUndefined()
   })
 
   it('workId 含路径分隔符会被规整，防穿越', () => {

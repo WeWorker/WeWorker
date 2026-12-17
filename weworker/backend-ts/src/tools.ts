@@ -10,7 +10,7 @@ import { listFiles } from './file-tools.js'
 import { fileChanges } from './file-changes.js'
 import { readFileChangesForModel } from './file-change-access.js'
 import { createUnifiedToolGuard } from './user-directory-access.js'
-import { assertPathInsideUserDirectory } from './user-directory-guard.js'
+import { assertPathInsideUserDirectory, assertPathNotBlacklisted } from './user-directory-guard.js'
 import type { ChannelPermissionMode } from './channels/channel-permissions.js'
 import { runWithWorkspaceDirectory } from './workspace-access-context.js'
 import * as store from './works-store.js'
@@ -21,6 +21,8 @@ import { applyConversationSkillUpdate } from './dedicated-agents/skill-updates.j
 import { broadcastSSE } from './notifier.js'
 import { describeUserFile, NO_FILE_DELIVERY, NO_IMAGE_DELIVERY, readUserImage, type UserMediaSink } from './user-media.js'
 import {
+  readChatResult,
+  latestChatReference,
   getLatestCacheFile,
   readCacheResult,
   isCacheFresh,
@@ -493,7 +495,7 @@ export function buildMcpServer(opts?: McpServerContext) {
       'webcli_result',
       `读取 webcli 工具落盘的大结果（large_output 指针）并按需投影成精简文本，避免大模型直接读取超大 JSON。当 webcli 工具返回 type="large_output" 的指针时，用本工具查具体内容。缓存有 ${Math.round(WEBCLI_RESULT_CACHE_TTL_MS / 60000)} 分钟有效期，过期会提示重新调用原查询刷新。`,
       {
-        file: z.string().optional().describe('缓存文件绝对路径（来自 large_output 指针的 file 字段）。省略时取本会话最近一次大结果。'),
+        file: z.string().optional().describe('原样传入 large_output 的 file 字段（结果编号或缓存路径）。省略时取本会话最近一次大结果。'),
         mode: z.enum(['summary', 'keys', 'page', 'pick', 'item']).optional().describe('summary=可读总览(默认,剥raw)；keys=查看结构；page=分页(剥raw)；pick=挑字段；item=取单条(可选含raw)。'),
         fields: z.string().optional().describe('pick 模式：逗号分隔字段名(支持 a.b 路径)。'),
         keyword: z.string().optional().describe('page 模式：按关键字过滤数组项(匹配任意字段)。'),
@@ -504,7 +506,17 @@ export function buildMcpServer(opts?: McpServerContext) {
       },
       async ({ file, mode, fields, keyword, index, page, pageSize, includeRaw }) => {
         try {
-          let resolved = file ? assertPathInsideUserDirectory(file, 'file') : getLatestCacheFile(currentWorkId())
+          function project(obj: unknown) {
+            const text = projectResult(obj, { mode: mode ?? 'summary', fields, keyword, index, page, pageSize, includeRaw })
+            return { content: [{ type: 'text' as const, text }] }
+          }
+          const reference = file || latestChatReference(currentWorkId())
+          if (reference?.startsWith('result:')) {
+            const obj = readChatResult(reference, currentWorkId(), target => assertPathNotBlacklisted(target, 'file'))
+            if (obj === undefined) return toolText({ type: 'cache_expired', hint: '此查询结果已失效或不属于当前对话。' })
+            return project(obj)
+          }
+          const resolved = file ? assertPathInsideUserDirectory(file, 'file') : getLatestCacheFile(currentWorkId())
           if (!resolved) {
             return {
               content: [{
@@ -531,19 +543,9 @@ export function buildMcpServer(opts?: McpServerContext) {
               }],
             }
           }
-          const obj = readCacheResult(resolved)
-          const text = projectResult(obj, {
-            mode: mode ?? 'summary',
-            fields,
-            keyword,
-            index,
-            page,
-            pageSize,
-            includeRaw,
-          })
-          return { content: [{ type: 'text' as const, text }] }
-        } catch (e) {
-          return { content: [{ type: 'text' as const, text: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) }] }
+          return project(readCacheResult(resolved))
+        } catch {
+          return toolText({ error: '无法读取此查询结果，请检查结果编号和当前工作区。' })
         }
       },
     ),

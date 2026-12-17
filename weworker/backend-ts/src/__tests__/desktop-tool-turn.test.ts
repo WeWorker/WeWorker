@@ -181,3 +181,28 @@ it('closing the drawer suppresses follow-up prompts only for this chat turn', as
   await turn.call(request, 'work')
   expect(dispatch.mock.calls.map(call => call[3]?.suppressDevicePrompt)).toEqual([false, true])
 })
+
+it('projects a chat result outside the workspace without allowing arbitrary files or a different conversation', async () => {
+  const { buildMcpServer } = await import('../tools.js')
+  const { offloadIfLarge, getLatestCacheFile } = await import('../webcli-result-cache.js')
+  const { runWithWorkspaceDirectory } = await import('../workspace-access-context.js')
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const os = await import('node:os')
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-result-'))
+  const workspaceDirectory = path.join(rootDir, 'workspace')
+  const read = (workId: string, file?: string) => {
+    const server = buildMcpServer({ workId, channelPermissionMode: 'workspace', workspaceDirectory })
+    const tools = (server.instance as any)._registeredTools
+    return tools.webcli_result.handler({ mode: 'item', file })
+  }
+  try {
+    const data = { schemaVersion: 1, ok: true, result: { rows: [{ title: 'visible', raw: 'x'.repeat(17000) }] } }
+    const save = () => offloadIfLarge('example.com.read', JSON.stringify(data), 'chat', { rootDir, chatReference: true })
+    const ref = JSON.parse(runWithWorkspaceDirectory(workspaceDirectory, save, 'workspace')!).file
+    expect((await read('chat', ref)).content[0].text).toContain('visible')
+    expect((await read('chat')).content[0].text).toContain('visible')
+    expect((await read('other', ref)).content[0].text).not.toContain('visible')
+    expect((await read('chat', getLatestCacheFile('chat')!)).content[0].text).not.toContain('visible')
+  } finally { fs.rmSync(rootDir, { recursive: true, force: true }) }
+})

@@ -145,3 +145,15 @@ describe('projectResult', () => {
     expect(out).toContain('超出范围')
   })
 })
+
+it('projects lists from successful desktop envelopes and keeps failures visible while omitting raw data by default', () => {
+  const value = { rows: [{ title: 'a', raw: 'omitted' }, { title: 'b' }] }
+  const envelope = { schemaVersion: 1, ok: true, result: value }
+  for (const mode of ['summary', 'keys', 'page', 'item', 'pick'] as const) {
+    const options = { mode, fields: 'title' }
+    expect(projectResult(envelope, options)).toBe(projectResult(value, options))
+  }
+  expect(projectResult({ ...envelope, ok: false, error: 'denied' }, { mode: 'summary' })).toContain('denied')
+  expect(projectResult({ ...envelope, result: value.rows }, { mode: 'page' })).toContain('title: b')
+  expect(projectResult(envelope, { mode: 'item' })).not.toContain('omitted')
+})
