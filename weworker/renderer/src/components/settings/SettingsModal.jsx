@@ -55,6 +55,7 @@ import { showConfirm } from '../../store/dialog.js'
 import { showNotification, useNotificationsStore } from '../../store/notifications.js'
 import { BROWSER_MODE_OPTIONS, describeBrowserMode } from '../../utils/dedicated-browser.js'
 import SiteLoginSettings from '../site-login/SiteLoginSettings.jsx'
+import { UpdateAction, useUpdateState } from '../sidebar/UpdatePrompt.jsx'
 import { deploymentConfig } from '../../config/deployment.js'
 
 const OFFICIAL_URL = deploymentConfig.officialUrl
@@ -652,10 +653,7 @@ function NetworkTab() {
 }
 
 function AboutTab({ appVersion, commitHash }) {
-  const [updateState, setUpdateState] = useState(null)
-  const [checking, setChecking] = useState(false)
-  const [downloading, setDownloading] = useState(false)
-  const [installing, setInstalling] = useState(false)
+  const { state: updateState, run } = useUpdateState()
   const [savingUpdateSettings, setSavingUpdateSettings] = useState(false)
   const [updateSettings, setUpdateSettings] = useState({
     autoCheckEnabled: true,
@@ -664,29 +662,13 @@ function AboutTab({ appVersion, commitHash }) {
 
   useEffect(() => {
     let cancelled = false
-    window.electronAPI?.getUpdateState?.().then((state) => {
-      if (!cancelled) {
-        setUpdateState(state)
-        if (state?.settings) setUpdateSettings(state.settings)
-      }
-    })
     window.electronAPI?.getUpdateSettings?.().then((settings) => {
       if (!cancelled && settings) setUpdateSettings(settings)
     })
-    const unsubscribe = window.electronAPI?.onUpdateState?.((state) => {
-      if (state) {
-        setUpdateState(state)
-        if (state.settings) setUpdateSettings(state.settings)
-      }
-    })
-    return () => {
-      cancelled = true
-      unsubscribe?.()
-    }
+    return () => { cancelled = true }
   }, [])
 
   const status = updateState?.status || 'idle'
-  const progress = Math.max(0, Math.min(100, Number(updateState?.progress?.percent || 0)))
   const latestVersion = updateState?.latestVersion || ''
   const updateMetadataFile = updateState?.platform === 'darwin' ? 'latest-mac.yml' : 'latest.yml'
   const updateSources = Array.isArray(updateState?.updateSources) && updateState.updateSources.length > 0
@@ -697,42 +679,10 @@ function AboutTab({ appVersion, commitHash }) {
       }))
   const activeUpdateSourceId = updateState?.activeUpdateSource?.id || ''
   const checkIntervalValue = Number(updateSettings.checkIntervalHours || 1)
-  const canCheck = status !== 'checking' && status !== 'downloading'
-  const canDownload = status === 'available'
-  const canInstall = status === 'downloaded'
-
-  const checkUpdate = async () => {
-    if (!canCheck) return
-    setChecking(true)
-    try {
-      const state = await window.electronAPI?.checkForUpdates?.()
-      if (state) setUpdateState(state)
-    } finally {
-      setChecking(false)
-    }
-  }
-
-  const downloadUpdate = async () => {
-    if (!canDownload) return
-    setDownloading(true)
-    try {
-      const state = await window.electronAPI?.downloadUpdate?.()
-      if (state) setUpdateState(state)
-    } finally {
-      setDownloading(false)
-    }
-  }
-
-  const installUpdate = async () => {
-    if (!canInstall) return
-    setInstalling(true)
-    try {
-      const state = await window.electronAPI?.installUpdate?.()
-      if (state) setUpdateState(state)
-    } finally {
-      setInstalling(false)
-    }
-  }
+  const canCheck = !['checking', 'downloading', 'downloaded', 'installing', 'unsupported'].includes(status)
+  const notes = Array.isArray(updateState.releaseNotes)
+    ? updateState.releaseNotes.map(item => typeof item === 'string' ? item : item?.note).filter(Boolean).join('\n')
+    : String(updateState.releaseNotes || '').trim()
 
   const saveUpdateSettings = async () => {
     const nextSettings = {
@@ -753,7 +703,9 @@ function AboutTab({ appVersion, commitHash }) {
   const updateMessage = (() => {
     if (status === 'checking') return '正在检查最新版本...'
     if (status === 'available') return latestVersion ? `发现新版本 v${latestVersion}` : '发现新版本'
-    if (status === 'downloading') return `正在下载更新 ${Math.round(progress)}%`
+    if (status === 'downloading') return '正在下载更新'
+    if (status === 'installing') return '正在安装更新并重启…'
+    if (updateState.errorStage === 'install') return updateState.error
     if (status === 'downloaded') return latestVersion ? `v${latestVersion} 已下载，重启后安装` : '更新已下载，重启后安装'
     if (status === 'not-available') return '当前已是最新版本'
     if (status === 'unsupported') return '当前环境不支持在线更新，打包后的 Windows/macOS 客户端可用'
@@ -832,70 +784,48 @@ function AboutTab({ appVersion, commitHash }) {
         <SettingRow
           title="软件更新"
           description="检查 WeWorker 最新版本，下载完成后可重启安装"
-          message={{ ok: status !== 'error', text: updateMessage }}
+          message={{ ok: status !== 'error' && !updateState.errorStage, text: updateMessage }}
           stacked
           footer={(
             <div className="settings-inline-actions">
               <button data-app-button="action"
                 type="button"
                 className="settings-btn settings-btn-secondary"
-                onClick={checkUpdate}
-                disabled={!canCheck || checking}
+                onClick={() => run('check', window.electronAPI?.checkForUpdates)}
+                disabled={!canCheck}
               >
-                {checking || status === 'checking' ? '检查中...' : '检查更新'}
+                {status === 'checking' ? '检查中...' : '检查更新'}
               </button>
-              {canDownload && (
-                <button data-app-button="action"
-                  type="button"
-                  className="settings-btn settings-btn-primary"
-                  onClick={downloadUpdate}
-                  disabled={downloading}
-                >
-                  {downloading ? '准备下载...' : '下载更新'}
-                </button>
-              )}
-              {canInstall && (
-                <button data-app-button="action"
-                  type="button"
-                  className="settings-btn settings-btn-primary"
-                  onClick={installUpdate}
-                  disabled={installing}
-                >
-                  {installing ? '正在重启...' : '重启安装'}
-                </button>
-              )}
+              <UpdateAction state={updateState} run={run} settings />
             </div>
           )}
         >
-          {status === 'downloading' ? (
-            <div className="settings-update-progress">
-              <div className="settings-update-progress__bar" style={{ width: `${progress}%` }} />
+          <div className="settings-action-hint">
+            {notes && ['available', 'downloading', 'downloaded'].includes(status) && (
+              <details className="settings-update-notes"><summary>更新说明</summary>{notes}</details>
+            )}
+            <div className="settings-update-sources">
+              {updateSources.map((source) => {
+                const isActive = activeUpdateSourceId && source.id === activeUpdateSourceId
+                return (
+                  <div key={source.id || source.metadataUrl} className={`settings-update-source${isActive ? ' is-active' : ''}`}>
+                    <span className="settings-update-source__label">
+                      <span>{source.label || source.id || '更新源'}</span>
+                      {isActive && <span className="settings-update-source__badge">当前</span>}
+                    </span>
+                    <button
+                      type="button"
+                      className="settings-update-source__url"
+                      onClick={() => window.electronAPI?.openExternal?.(source.metadataUrl || source.url)}
+                      title={source.metadataUrl || source.url}
+                    >
+                      {source.metadataUrl || source.url}
+                    </button>
+                  </div>
+                )
+              })}
             </div>
-          ) : (
-            <div className="settings-action-hint">
-              <div className="settings-update-sources">
-                {updateSources.map((source) => {
-                  const isActive = activeUpdateSourceId && source.id === activeUpdateSourceId
-                  return (
-                    <div key={source.id || source.metadataUrl} className={`settings-update-source${isActive ? ' is-active' : ''}`}>
-                      <span className="settings-update-source__label">
-                        <span>{source.label || source.id || '更新源'}</span>
-                        {isActive && <span className="settings-update-source__badge">当前</span>}
-                      </span>
-                      <button
-                        type="button"
-                        className="settings-update-source__url"
-                        onClick={() => window.electronAPI?.openExternal?.(source.metadataUrl || source.url)}
-                        title={source.metadataUrl || source.url}
-                      >
-                        {source.metadataUrl || source.url}
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
+          </div>
         </SettingRow>
       </div>
     </div>

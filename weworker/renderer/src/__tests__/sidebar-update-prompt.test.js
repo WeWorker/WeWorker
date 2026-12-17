@@ -81,10 +81,6 @@ async function click(button) {
   await act(async () => button.click())
 }
 
-function buttonWithText(text) {
-  return [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === text)
-}
-
 test('an already detected update appears above the bottom rail tools', async () => {
   window.electronAPI.getUpdateState = async () => ({ ...initialUpdate, status: 'available', latestVersion: '1.1.0' })
   await renderRail()
@@ -100,41 +96,77 @@ test('the bottom update entry reacts to discovery, download progress and install
   assert.equal(updateButton()?.textContent, '更新')
   await emitUpdate({ status: 'downloading', progress: { percent: 47.4 } })
   assert.equal(updateButton()?.textContent, '47%')
+  assert.equal(updateButton()?.getAttribute('role'), 'progressbar')
+  assert.equal(updateButton()?.getAttribute('aria-valuenow'), '47')
+  assert.equal(updateButton()?.firstElementChild.style.width, '47%')
   await emitUpdate({ status: 'downloaded', progress: { percent: 100 } })
   assert.equal(updateButton()?.textContent, '重启')
 })
 
-test('opening the rail prompt waits for explicit download and install actions', async () => {
+test('the same rail slot downloads without a dialog and restarts only on request', async () => {
   const actions = []
+  let finishDownload
   window.electronAPI.downloadUpdate = async () => {
     actions.push('download')
-    return { status: 'downloading', progress: { percent: 0 } }
+    return new Promise(resolve => { finishDownload = resolve })
   }
-  window.electronAPI.installUpdate = async () => { actions.push('install') }
+  window.electronAPI.installUpdate = async () => { actions.push('install'); return { status: 'installing' } }
   await renderRail()
   await emitUpdate({ status: 'available', latestVersion: '1.1.0' })
   await click(updateButton())
-  assert.ok(document.body.textContent.includes('发现新版本 v1.1.0'))
-  assert.deepEqual(actions, [])
-  await click(buttonWithText('下载更新'))
+  assert.equal(document.querySelector('[role="dialog"]'), null)
+  assert.doesNotMatch(document.body.textContent, /稍后|下载完成后，WeWorker/)
   assert.equal(updateButton()?.textContent, '0%')
   assert.deepEqual(actions, ['download'])
+  await emitUpdate({ status: 'downloading', progress: { percent: 100 } })
+  assert.equal(updateButton()?.textContent, '100%')
   await emitUpdate({ status: 'downloaded' })
-  assert.ok(document.body.textContent.includes('更新包已准备好'))
+  assert.equal(updateButton()?.textContent, '重启')
   assert.deepEqual(actions, ['download'])
-  await click(buttonWithText('重启安装'))
+  await click(updateButton())
   assert.deepEqual(actions, ['download', 'install'])
+  await act(async () => finishDownload({ status: 'downloading', progress: { percent: 1 } }))
+  assert.equal(updateButton()?.textContent, '重启中')
+  assert.equal(updateButton()?.disabled, true)
 })
 
-test('dismissing update details keeps the available update reachable from the rail', async () => {
+test('a failed download can be retried inline', async () => {
+  let attempts = 0
+  window.electronAPI.downloadUpdate = async () => ++attempts === 1
+    ? { status: 'error', errorStage: 'download' }
+    : { status: 'downloaded' }
   await renderRail()
   await emitUpdate({ status: 'available' })
   await click(updateButton())
-  await click(buttonWithText('稍后'))
-  assert.equal(buttonWithText('下载更新'), undefined)
-  assert.equal(updateButton()?.textContent, '更新')
+  assert.equal(updateButton()?.textContent, '重试')
   await click(updateButton())
-  assert.ok(buttonWithText('下载更新'))
+  assert.equal(updateButton()?.textContent, '重启')
+  assert.equal(attempts, 2)
+})
+
+test('a rejected install request leaves the restart action available without downloading again', async () => {
+  let installs = 0
+  window.electronAPI.installUpdate = async () => {
+    if (++installs === 1) throw new Error('fixture install failed')
+    return { status: 'installing' }
+  }
+  await renderRail()
+  await emitUpdate({ status: 'downloaded' })
+  await click(updateButton())
+  assert.equal(updateButton().textContent, '重启')
+  assert.match(updateButton().getAttribute('aria-label'), /重试/)
+  await click(updateButton())
+  assert.equal(installs, 2)
+  assert.equal(updateButton().disabled, true)
+})
+
+test('a late initial snapshot cannot replace the current download state', async () => {
+  let resolveSnapshot
+  window.electronAPI.getUpdateState = () => new Promise(resolve => { resolveSnapshot = resolve })
+  await renderRail()
+  await emitUpdate({ status: 'downloading', progress: { percent: 40 } })
+  await act(async () => resolveSnapshot({ status: 'available' }))
+  assert.equal(updateButton()?.textContent, '40%')
 })
 
 test('no update entry is displayed without a detected update or an Electron bridge', async () => {

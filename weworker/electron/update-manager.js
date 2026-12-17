@@ -58,10 +58,12 @@ function getPublicUpdateSources(platform = process.platform) {
 }
 
 export class UpdateManager {
-  constructor({ log, getWindow, beforeInstall } = {}) {
+  constructor({ log, getWindow, beforeInstall, onInstallFailure } = {}) {
     this.log = typeof log === 'function' ? log : () => {}
     this.getWindow = typeof getWindow === 'function' ? getWindow : () => null
     this.beforeInstall = typeof beforeInstall === 'function' ? beforeInstall : async () => {}
+    this.onInstallFailure = onInstallFailure
+    this.installRecovery = null
     this.supported = app.isPackaged && SUPPORTED_PLATFORMS.has(process.platform)
     this.settingsPath = path.join(app.getPath('userData'), 'update-settings.json')
     this.settings = this.loadSettings()
@@ -75,6 +77,7 @@ export class UpdateManager {
       releaseName: '',
       releaseNotes: '',
       progress: null,
+      errorStage: null,
       error: this.supported ? '' : '当前平台或开发模式不支持在线更新',
       checkedAt: '',
       updateSources: getPublicUpdateSources(process.platform),
@@ -85,6 +88,7 @@ export class UpdateManager {
     this.autoUpdater = null
     this.checkTimer = null
     this.isCheckingUpdateSources = false
+    this.isDownloading = false
   }
 
   start() {
@@ -101,10 +105,12 @@ export class UpdateManager {
     this.applyUpdateSource(UPDATE_SOURCES[0])
 
     this.autoUpdater.on('checking-for-update', () => {
+      if (this.isDownloading) return
       this.setState({ status: 'checking', error: '', checkedAt: new Date().toISOString() })
     })
 
     this.autoUpdater.on('update-available', (info) => {
+      if (this.isDownloading) return
       this.setState({
         status: 'available',
         latestVersion: info?.version || '',
@@ -117,6 +123,7 @@ export class UpdateManager {
     })
 
     this.autoUpdater.on('update-not-available', (info) => {
+      if (this.isDownloading) return
       this.setState({
         status: 'not-available',
         latestVersion: info?.version || '',
@@ -129,6 +136,7 @@ export class UpdateManager {
     })
 
     this.autoUpdater.on('download-progress', (progress) => {
+      if (this.state.status !== 'downloading') return
       this.setState({
         status: 'downloading',
         progress: normalizeProgress(progress),
@@ -137,6 +145,7 @@ export class UpdateManager {
     })
 
     this.autoUpdater.on('update-downloaded', (info) => {
+      if (this.state.status !== 'downloading') return
       this.setState({
         status: 'downloaded',
         latestVersion: info?.version || this.state.latestVersion,
@@ -150,7 +159,11 @@ export class UpdateManager {
     this.autoUpdater.on('error', (error) => {
       const message = normalizeError(error)
       this.log(`[update] error: ${message}`)
-      if (this.isCheckingUpdateSources) return
+      if (this.state.status === 'installing') {
+        void this.installFailed()
+        return
+      }
+      if (this.isCheckingUpdateSources || this.isDownloading || this.state.status === 'downloaded') return
       this.setState({ status: 'error', error: message })
     })
 
@@ -223,7 +236,8 @@ export class UpdateManager {
 
   async checkForUpdates({ silent = false, reason = 'manual' } = {}) {
     if (!this.supported) return this.getState()
-    if (this.state.status === 'checking' || this.state.status === 'downloading') return this.getState()
+    if (this.isDownloading || ['checking', 'downloading', 'downloaded', 'installing'].includes(this.state.status)) return this.getState()
+    if (silent && this.state.errorStage === 'download') return this.getState()
     const sourceErrors = []
     try {
       this.log(`[update] checking for updates${silent ? ' (silent)' : ''} reason=${reason}`)
@@ -232,6 +246,7 @@ export class UpdateManager {
         this.setState({
           status: 'checking',
           error: '',
+          errorStage: null,
           sourceErrors: [...sourceErrors],
           checkedAt: new Date().toISOString(),
         })
@@ -266,50 +281,57 @@ export class UpdateManager {
 
   async downloadUpdate() {
     if (!this.supported) return this.getState()
-    if (this.state.status === 'downloading' || this.state.status === 'downloaded') return this.getState()
-    if (this.state.status !== 'available') {
+    if (this.isDownloading || ['checking', 'downloading', 'downloaded', 'installing'].includes(this.state.status)) return this.getState()
+    if (this.state.status !== 'available' && this.state.errorStage !== 'download') {
       await this.checkForUpdates()
       if (this.state.status !== 'available') return this.getState()
     }
-    const firstSourceId = this.state.activeUpdateSource?.id || UPDATE_SOURCES[0].id
+    // A failed fallback check may have selected a different feed without
+    // changing the updater's cached metadata. Recheck every source on retry.
+    const first = this.state.activeUpdateSource || UPDATE_SOURCES[0]
+    const retry = this.state.errorStage === 'download'
+    const sources = retry ? UPDATE_SOURCES : [first, ...UPDATE_SOURCES.filter(source => source.id !== first.id)]
     const sourceErrors = []
+    this.isDownloading = true
     try {
-      this.setState({ status: 'downloading', progress: normalizeProgress(), error: '' })
-      await this.autoUpdater.downloadUpdate()
-    } catch (error) {
-      const message = normalizeError(error)
-      this.log(`[update] download failed: ${message}`)
-      sourceErrors.push(summarizeSourceError(this.state.activeUpdateSource || UPDATE_SOURCES[0], error))
-      for (const source of UPDATE_SOURCES.filter((item) => item.id !== firstSourceId)) {
+      for (const source of sources) {
         try {
-          this.log(`[update] retry download with source=${source.id} url=${getSourceDisplayUrl(source)}`)
-          this.applyUpdateSource(source)
-          this.isCheckingUpdateSources = true
-          await this.autoUpdater.checkForUpdates()
-          this.isCheckingUpdateSources = false
-          if (this.state.status !== 'available') continue
+          const needsCheck = retry || source.id !== first.id
+          if (needsCheck) this.applyUpdateSource(source)
           this.setState({
             status: 'downloading',
             progress: normalizeProgress(),
             error: '',
+            errorStage: null,
             sourceErrors: [...sourceErrors],
           })
+          if (needsCheck) {
+            const result = await this.autoUpdater.checkForUpdates()
+            if (!result?.isUpdateAvailable) {
+              sourceErrors.push(`${source.label} 没有可下载的更新`)
+              continue
+            }
+            this.setState({
+              latestVersion: result.updateInfo.version,
+              releaseName: result.updateInfo.releaseName || '',
+              releaseNotes: result.updateInfo.releaseNotes || '',
+            })
+          }
           await this.autoUpdater.downloadUpdate()
           return this.getState()
-        } catch (fallbackError) {
-          this.isCheckingUpdateSources = false
-          const fallbackMessage = normalizeError(fallbackError)
-          sourceErrors.push(summarizeSourceError(source, fallbackError))
-          this.log(`[update] fallback download failed source=${source.id}: ${fallbackMessage}`)
+        } catch (error) {
+          sourceErrors.push(summarizeSourceError(source, error))
+          this.log(`[update] download failed source=${source.id}: ${normalizeError(error)}`)
         }
       }
       this.setState({
         status: 'error',
+        errorStage: 'download',
         error: `所有更新源下载失败：${sourceErrors.join('；')}`,
         sourceErrors,
       })
     } finally {
-      this.isCheckingUpdateSources = false
+      this.isDownloading = false
     }
     return this.getState()
   }
@@ -318,9 +340,28 @@ export class UpdateManager {
     if (!this.supported) return this.getState()
     if (this.state.status !== 'downloaded') return this.getState()
     this.log('[update] installing downloaded update')
-    await this.beforeInstall()
-    this.autoUpdater.quitAndInstall(false, true)
+    this.setState({ status: 'installing', errorStage: null, error: '' })
+    try {
+      await this.beforeInstall()
+      if (this.installRecovery || this.state.status !== 'installing') return this.getState()
+      if (process.platform === 'win32') this.autoUpdater.quitAndInstall(true, true)
+      else this.autoUpdater.quitAndInstall()
+    } catch (error) {
+      this.log(`[update] install failed: ${normalizeError(error)}`)
+      await this.installFailed()
+    }
     return this.getState()
+  }
+
+  async installFailed() {
+    if (this.installRecovery) return this.installRecovery
+    this.installRecovery = Promise.resolve().then(() => this.onInstallFailure?.())
+      .catch(error => this.log(`[update] service recovery failed: ${normalizeError(error)}`))
+      .finally(() => {
+        this.installRecovery = null
+        this.setState({ status: 'downloaded', errorStage: 'install', error: '安装未能启动，请点击「重启」重试。' })
+      })
+    return this.installRecovery
   }
 
   setState(patch) {

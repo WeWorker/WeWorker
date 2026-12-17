@@ -320,9 +320,13 @@ const updateManager = new UpdateManager({
   getWindow: () => mainWindow,
   beforeInstall: async () => {
     isInstallingUpdate = true
-    background.allowQuitWithoutPrompt('update install')
-    modelAccountService?.close()
     await stopManagedServices({ stopExploration: () => webwrightManager.stop(), stopBackend: () => pythonManager.stop(), stopBrowser: stopBridgeAndBrowser })
+  },
+  onInstallFailure: async () => {
+    isInstallingUpdate = false
+    if (isCleaningUp || takeoverRequested || background.isQuitting()) return
+    await Promise.allSettled([webwrightManager.start(), bridgeManager.start(), pythonManager.start()])
+    if (!isCleaningUp && !takeoverRequested && !background.isQuitting()) browserClient.start()
   },
 })
 
@@ -610,6 +614,10 @@ async function createWindow({ show = true } = {}) {
 }
 
 let modelAccountService
+// Keep the account service usable if the updater cannot start the installer.
+app.on('will-quit', () => {
+  if (isInstallingUpdate) modelAccountService?.close()
+})
 const startup = app.whenReady().then(async () => {
   try {
     if (!await instanceLock) {
