@@ -236,6 +236,30 @@ test('a stale preflight recovers once, never on network, permission or identity 
   }
 })
 
+test('partial results survive expiry in either order and only wholly expired groups can renew', async () => {
+  const expired = 'HOST_DEVICE_EXPIRED'
+  for (const other of ['success', 'HOST_ACCESS_DENIED', 'HOST_DEVICE_NETWORK', expired]) {
+    for (const order of [[expired, other], [other, expired]]) {
+      const { driver, device } = fixture('active')
+      const attempt = {}, seen = []
+      driver.rule = () => ({ partialResults: true })
+      driver.open = async () => async code => {
+        seen.push(code)
+        if (code !== 'success') throw Object.assign(Error(), { code })
+        return 'ok'
+      }
+      const read = await device.bind({}, { runner: 'background', write: false },
+        new AbortController().signal, () => true, attempt)
+      for (const code of order) {
+        if (code === 'success') assert.equal(await read(code), 'ok')
+        else await assert.rejects(read(code), { code })
+      }
+      assert.deepEqual(seen, order)
+      assert.equal(attempt.failure, other === expired ? expired : undefined)
+    }
+  }
+})
+
 test('stopping the last waiter dismisses consent, while another waiter keeps it alive', async () => {
   const { device, driver, calls } = fixture('revoked')
   const started = Promise.withResolvers()

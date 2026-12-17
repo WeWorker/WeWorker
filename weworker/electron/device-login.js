@@ -122,18 +122,28 @@ export function deviceLogin(driver, dialog, openConsent) {
         attempt.renewed = true
         read = await acquire()
       }
+      // Some adapters settle independent sections and report partial results.
+      // Only a uniformly expired set may reopen consent and repeat the call.
+      let mixed = false
+      const keepSections = () => {
+        if (rule.partialResults !== true) return
+        mixed = true
+        delete attempt.failure
+      }
       return async (url, options) => {
         guard()
-        if (attempt.failure) fail(attempt.failure, '查询已停止。')
+        if (attempt.failure && rule.partialResults !== true) fail(attempt.failure, '查询已停止。')
         try {
           const result = await read(url, options)
           guard()
+          keepSections()
           return result
         } catch (error) {
           guard()
           // Do not wait for a human inside a short-lived web request. Only
           // the desktop broker may resume this exact read after the CLI exits.
-          if (expired(error.code)) attempt.failure = error.code
+          if (!expired(error.code)) keepSections()
+          else if (!mixed) attempt.failure = error.code
           throw error
         }
       }
