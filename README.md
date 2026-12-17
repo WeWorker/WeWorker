@@ -122,7 +122,7 @@ The core execution path is:
 User task → AI agent → WebCLI → Extension/Toolkit Adapter → website
 ```
 
-See the [WebCLI documentation](webcli/README.md) for installation and command details.
+See the [WebCLI documentation](webcli/README.md) for installation and command details, and [Adapter usage examples](docs/ADAPTER_EXAMPLES.md) for ready-to-copy commands (in Chinese).
 
 ## Safety and data boundaries
 

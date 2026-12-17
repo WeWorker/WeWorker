@@ -38,6 +38,8 @@
 | 论文 | arXiv | `arxiv.org` | 论文搜索、论文元数据、作者、分类最新列表 | 不包含 PDF 正文下载 |
 | 发票 | 诺诺网发票 | `nnfp.jss.com.cn` | 发票信息读取、PDF/OFD/XML 下载、返回邮件流程 | 通常作为邮件发票下载辅助能力 |
 
+各 Adapter 的 `webcli call` 命令示例见 [Adapter 使用示例](ADAPTER_EXAMPLES.md)。
+
 ## 使用边界
 
 - 需要认证的 Adapter 使用浏览器现有登录状态，不应在代码、Issue、测试数据、截图或日志中保存真实账号、Cookie、Token 或用户隐私数据。

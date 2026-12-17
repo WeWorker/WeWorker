@@ -62,7 +62,7 @@ webcli browser start
 webcli call github.com.repos --since=daily --language=python --limit=5
 ```
 
-更多命令、浏览器模式和首次使用说明见 [WebCLI 文档](webcli/README.md)。
+更多命令、浏览器模式和首次使用说明见 [WebCLI 文档](webcli/README.md)；常用 Adapter 的调用示例见 [Adapter 使用示例](docs/ADAPTER_EXAMPLES.md)。
 
 ## Adapter 支持
 
