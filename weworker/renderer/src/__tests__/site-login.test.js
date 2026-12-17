@@ -55,15 +55,16 @@ describe('website login display', () => {
     assert.deepEqual(calls, [{ soft: true }])
   })
 
-  it('login UI is mounted globally and never names the source package', () => {
+  it('mounts consent globally, keeps legacy notices separate and scopes settings to browser mode', () => {
     const app = fs.readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
-    assert.match(app, /<SiteLoginNotice \/>/)
+    assert.match(app, /<ConsentDrawer \/>\s*\{!embeddedBrowser && <SiteLoginNotice \/>\}/)
     const settings = fs.readFileSync(new URL('../components/settings/SettingsModal.jsx', import.meta.url), 'utf8')
-    assert.match(settings, /<SiteLoginSettings \/>/)
+    const browser = settings.slice(settings.indexOf('function BrowserTab()')).split('\n}')[0]
+    assert.match(browser, /useStatusStore\(state => state\.browserMode\)/)
     assert.match(settings, /\['browser', '浏览器'\]/)
-    assert.match(settings, /function BrowserTab\(\)[\s\S]*<BrowserSettingsGroup \/>[\s\S]*<SiteLoginSettings \/>/)
+    assert.match(browser, /<BrowserSettingsGroup \/>\s*<React.Fragment key=\{mode\}><SiteLoginSettings browserMode=\{mode\} \/>/)
     const about = settings.slice(settings.indexOf('function AboutTab('), settings.indexOf('function AboutTab(') + 12_000)
-    assert.doesNotMatch(about, /<BrowserSettingsGroup \/>|<SiteLoginSettings \/>/)
+    assert.doesNotMatch(about, /<BrowserSettingsGroup\b|<SiteLoginSettings\b/)
     for (const file of ['../utils/site-login.js', '../components/site-login/SiteLoginNotice.jsx', '../components/site-login/SiteLoginSettings.jsx', '../components/site-login/AutoLoginDialog.jsx']) {
       assert.doesNotMatch(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), /webwright/i, file)
     }
