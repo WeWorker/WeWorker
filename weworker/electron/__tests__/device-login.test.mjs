@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { deviceLogin, showAuthorization } from '../device-login.js'
+import { createBrowserDrawer } from '../browser-drawer.js'
+import { deviceLogin } from '../device-login.js'
 
 function fixture(state = 'none', response = 1) {
   const calls = []
@@ -26,7 +27,7 @@ test('passive status has no side effects, concurrent first use shares one consen
   const readers = await Promise.all([bind(), bind()])
   assert.equal(await readers[0](), 'verified')
   assert.equal(await (await bind())(), 'verified')
-  assert.deepEqual(calls, ['fingerprint', 'prompt', 'consent', 'ticket', 'ticket', 'ticket'])
+  assert.deepEqual(calls, ['fingerprint', 'consent', 'ticket', 'ticket', 'ticket'])
 })
 test('writes, providers and pages do not enter the device flow', async () => {
   const { calls, bind } = fixture()
@@ -35,8 +36,9 @@ test('writes, providers and pages do not enter the device flow', async () => {
 })
 test('refusal and account changes cannot resume a read', async () => {
   const denied = fixture('expired', 0)
+  denied.driver.authorize = async () => { throw Object.assign(Error(), { code: 'HOST_DEVICE_CANCELLED' }) }
   await assert.rejects(denied.bind(), { code: 'HOST_DEVICE_CANCELLED' })
-  assert.deepEqual(denied.calls, ['fingerprint', 'prompt'])
+  assert.deepEqual(denied.calls, ['fingerprint'])
   const { bind, device } = fixture('active')
   let current = true
   const read = await bind({}, () => current)
@@ -97,47 +99,96 @@ test('logout cannot report success on network failure or an unchanged active gra
   assert.deepEqual(await device.status(), { state: 'active' })
 })
 
-test('consent stays in a sandboxed temporary window, forbids popups and cancels on escape or close', () => {
-  let win
+test('consent reuses the drawer and isolates the manual page, address and session', async () => {
+  const views = [], events = []
   const origin = 'https://example.com'
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), {
+      isDestroyed: () => false, getZoomFactor: () => 1, send: (_, state) => events.push(state),
+    }),
+    getContentSize: () => [1000, 700], isDestroyed: () => false,
+    contentView: { addChildView(view) { views.push(view) }, removeChildView() {} },
+  })
   const electron = {
     session: { fromPartition: name => {
       assert.match(name, /^website-/)
-      return { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+      return { name, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
         webRequest: { onBeforeRequest() {} } }
     } },
-    BrowserWindow: class extends EventEmitter {
-      constructor({ webPreferences, title }) {
-        super()
+    WebContentsView: class {
+      constructor({ webPreferences }) {
         assert.equal(webPreferences.sandbox, true)
         assert.equal(webPreferences.nodeIntegration, false)
         assert.equal(webPreferences.devTools, false)
-        assert.ok(!title.includes('fixture-link'))
+        this.session = webPreferences.session
         this.webContents = Object.assign(new EventEmitter(), {
           loadURL: async () => {}, setWindowOpenHandler(handler) { assert.equal(handler().action, 'deny') },
+          navigationHistory: { canGoBack() {}, canGoForward() {} },
+          isDestroyed() { return !!this.destroyed },
+          close() { this.destroyed = true; this.emit('destroyed') },
         })
-        win = this
       }
-      show() {}
-      isDestroyed() { return !!this.destroyed }
-      destroy() { this.destroyed = true; this.emit('closed') }
+      setBounds() {}
+      setVisible(value) { this.visible = value }
     },
   }
-  const open = (controller, url = origin + '/consent?code=fixture-link') =>
-    showAuthorization(electron, url, [origin], '0123456789abcdef', controller)
+  const drawer = createBrowserDrawer(electron, win, () => new Map())
+  const bounds = { x: 400, y: 120, width: 600, height: 580 }
+  const manual = { sessionId: '', id: 'a'.repeat(36) }
+  drawer.command({ ...manual, action: 'open' })
+  drawer.command({ ...manual, action: 'layout', value: bounds })
+  const begin = controller => drawer.authorize(controller)
+  const open = (entry, url = origin + '/consent?code=fixture-link') =>
+    entry.load(url, [origin], '0123456789abcdef')
   for (const url of ['http://example.com', 'https://example.org', 'https://fixture@example.com']) {
-    assert.throws(() => open(new AbortController(), url), { code: 'HOST_SCOPE_DENIED' })
+    const entry = begin(new AbortController())
+    assert.throws(() => open(entry, url))
+    entry.close()
   }
   const done = new AbortController()
-  open(done)()
+  const entry = begin(done)
+  assert.equal(views[0].visible, false)
+  const { id } = events.at(-1)
+  open(entry)
+  drawer.command({ id, action: 'layout', value: bounds })
+  const view = views.at(-1)
+  assert.notEqual(view.session.name, views[0].session.name)
+  assert.equal(view.visible, false)
+  view.webContents.emit('did-finish-load')
+  assert.equal(view.visible, true)
+  assert.throws(() => drawer.command({ id, action: 'navigate', value: origin }))
+  assert.doesNotMatch(JSON.stringify(events), /fixture-link|example.com/)
+  entry.close()
   assert.equal(done.signal.aborted, false)
+  assert.equal(views[0].visible, true)
+  assert.ok(view.webContents.isDestroyed())
   const closed = new AbortController()
-  open(closed)
-  win.destroy()
+  begin(closed)
+  drawer.command({ id: events.at(-1).id, action: 'close' })
   assert.equal(closed.signal.aborted, true)
   const redirected = new AbortController()
-  open(redirected)
+  open(begin(redirected))
   let blocked = false
-  win.webContents.emit('will-redirect', { preventDefault() { blocked = true } }, 'https://example.org/')
-  assert.ok(blocked && redirected.signal.aborted && win.isDestroyed())
+  const page = views.at(-1).webContents
+  page.emit('will-redirect', { preventDefault() { blocked = true } }, 'https://example.org/')
+  assert.ok(blocked && redirected.signal.aborted && page.isDestroyed())
+})
+
+test('connect immediately opens one drawer and never asks for a preliminary confirmation', async () => {
+  const calls = []
+  let ready
+  const driver = {
+    status: () => new Promise(resolve => { ready = resolve }),
+    fingerprint: async () => '0123456789abcdef',
+    authorize: async (_signal, show) => show('https://example.org/', ['https://example.org']),
+  }
+  const device = deviceLogin(driver, { showMessageBox: () => assert.fail() }, () => {
+    calls.push('opened')
+    return { load: () => calls.push('loaded'), close: () => calls.push('closed') }
+  })
+  const first = device.connect(), second = device.connect()
+  assert.deepEqual(calls, ['opened'])
+  ready('revoked')
+  await Promise.all([first, second])
+  assert.deepEqual(calls, ['opened', 'loaded', 'closed'])
 })

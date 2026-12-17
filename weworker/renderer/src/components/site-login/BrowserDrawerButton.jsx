@@ -51,6 +51,54 @@ function useViewport(slot, visible, command) {
   }, [command, visible, slot])
 }
 
+// The host owns the URL, session and lifecycle. The renderer only presents
+// the public fingerprint and the same native viewport used for browsing.
+export function ConsentDrawer() {
+  const [entry, setEntry] = useState(null)
+  const api = window.electronAPI
+  useLayoutEffect(() => api?.onBrowserDrawerState?.(next => {
+    if (!next?.consent) return
+    setEntry(previous => next.closed ? (previous?.id === next.id ? null : previous) : next)
+  }), [api])
+  return entry ? <ConsentPage key={entry.id} entry={entry} api={api} /> : null
+}
+
+function ConsentPage({ entry, api }) {
+  const [wide, setWide] = useState(false)
+  const slot = useRef(null)
+  const command = useCallback((action, value) => {
+    void api.browserDrawer({ id: entry.id, action, value }).catch(() => {})
+  }, [api, entry.id])
+  useViewport(slot, !entry.loading, command)
+  useLayoutEffect(() => {
+    const escape = event => {
+      if (event.key === 'Escape' && !event.isComposing && !document.querySelector('[aria-modal="true"]')) {
+        event.stopPropagation()
+        command('close')
+      }
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [command])
+  return createPortal(
+    <aside className={'browser-drawer browser-drawer--consent' + (wide ? ' is-wide' : '')} aria-label="OA 统一登录">
+      <header>
+        <Globe size={15} aria-hidden="true" /><strong>OA 统一登录</strong>
+        <div className="browser-drawer__space" />
+        <Tool label={wide ? '还原宽度' : '展开到全宽'} onClick={() => setWide(!wide)}>
+          {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+        </Tool>
+        <Tool label="关闭授权页并取消连接" onClick={() => command('close')}><X size={17} /></Tool>
+      </header>
+      <div className="browser-drawer__identity">
+        {entry.fingerprint ? <>请核对设备指纹 <code>{entry.fingerprint}</code>，一致后再授权。</> : '正在准备本机授权…'}
+      </div>
+      <div className="browser-drawer__page" ref={slot} aria-busy={entry.loading}>
+        {entry.loading && <div className="browser-drawer__welcome" role="status">正在打开官方授权页…</div>}
+      </div>
+    </aside>, document.body)
+}
+
 function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
   const [id] = useState(() => crypto.randomUUID())
   const [state, setState] = useState({})

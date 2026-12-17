@@ -1,49 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { bindSession, fail, guardWebsite } from './browser-session.js'
-
-// A one-use, non-persistent authorization window. It is never registered as
-// a website task, shared with a drawer or exposed through a browser channel.
-export function showAuthorization(electron, value, origins, fingerprint, controller) {
-  const check = url => {
-    const parsed = new URL(url)
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !origins.includes(parsed.origin)) {
-      fail('HOST_SCOPE_DENIED', '授权地址不受支持。')
-    }
-  }
-  controller.signal.throwIfAborted()
-  check(value)
-  const session = bindSession(electron.session, [randomUUID()], false)
-  const title = 'OA 统一登录 · 请核对设备指纹 ' + fingerprint
-  const win = new electron.BrowserWindow({
-    width: 960, height: 760, title, autoHideMenuBar: true, show: false,
-    webPreferences: { session, nodeIntegration: false, contextIsolation: true, sandbox: true,
-      webSecurity: true, devTools: false, webviewTag: false, allowRunningInsecureContent: false },
-  })
-  const cancel = () => controller.abort()
-  const close = () => {
-    controller.signal.removeEventListener('abort', close)
-    win.removeListener('closed', cancel)
-    if (!win.isDestroyed()) win.destroy()
-  }
-  controller.signal.addEventListener('abort', close, { once: true })
-  win.once('closed', cancel)
-  win.on('page-title-updated', event => event.preventDefault())
-  const page = win.webContents
-  page.on('render-process-gone', cancel)
-  guardWebsite(page, check, cancel)
-  try {
-    win.show()
-    page.loadURL(value).catch(() => { if (!win.isDestroyed()) cancel() })
-  } catch {
-    close()
-    fail('HOST_DEVICE_UNAVAILABLE', '无法打开官方授权页。')
-  }
-  return close
-}
+import { fail } from './browser-session.js'
 
 // The deployment owns the credential. Only a scoped read function can cross
 // into a task, never CLI output, request headers or an authenticated profile.
-export function deviceLogin(driver, dialog, electron) {
+export function deviceLogin(driver, dialog, openConsent) {
   if (!driver) return null
   let checking
   let pending
@@ -86,27 +45,25 @@ export function deviceLogin(driver, dialog, electron) {
       const current = controller = new AbortController()
       const { signal } = current
       pending = (async () => {
-        const state = await driver.status()
-        if (state === 'active') return
-        if (!['expired', 'none', 'revoked'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
-        signal.throwIfAborted()
-        const fingerprint = await driver.fingerprint()
-        if (!/^[a-f0-9]{16,64}$/i.test(fingerprint)) fail('HOST_DEVICE_UNAVAILABLE', '设备信息无法验证。')
-        signal.throwIfAborted()
-        const { response } = await dialog.showMessageBox({
-          type: 'question', message: '连接 OA 后继续', buttons: ['取消', '在内置浏览器中授权'],
-          defaultId: 0, cancelId: 0,
-          detail: '请核对设备指纹 ' + fingerprint + '，一致后在官方页面选择授权时长并确认。授权完成后会继续当前查询。',
-        })
-        if (response !== 1 || signal.aborted) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
-        let close
+        // Mount immediately, before the CLI or device lookup can block.
+        const drawer = openConsent?.(current)
         try {
+          const state = await driver.status()
+          signal.throwIfAborted()
+          if (state === 'active') return
+          if (!['expired', 'none', 'revoked'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
+          const fingerprint = await driver.fingerprint()
+          signal.throwIfAborted()
+          if (!/^[a-f0-9]{16,64}$/i.test(fingerprint)) fail('HOST_DEVICE_UNAVAILABLE', '设备信息无法验证。')
           await driver.authorize(signal, (url, origins) => {
-            if (close || current !== controller) fail('HOST_DEVICE_CANCELLED', '授权已结束。')
-            close = showAuthorization(electron, url, origins, fingerprint, current)
+            if (!drawer || signal.aborted || current !== controller) fail('HOST_DEVICE_CANCELLED', '授权已结束。')
+            drawer.load(url, origins, fingerprint)
           })
           signal.throwIfAborted()
-        } finally { close?.() }
+        } catch (error) {
+          if (signal.aborted) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
+          throw error
+        } finally { drawer?.close() }
       })().finally(() => { pending = controller = undefined })
     }
     await pending

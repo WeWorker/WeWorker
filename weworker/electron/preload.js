@@ -103,6 +103,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getDedicatedBrowserStatus: () => ipcRenderer.invoke('dedicated-browser:get-status'),
   showDedicatedBrowser: () => ipcRenderer.invoke('dedicated-browser:show'),
   hideDedicatedBrowser: (options) => ipcRenderer.invoke('dedicated-browser:hide', options?.soft === true ? { soft: true } : undefined),
+  hasDeviceLogin: process.argv.includes('--weworker-device-login'),
   siteAuthControl: (action, payload) => ipcRenderer.invoke('site-auth:control', action, payload),
   onSiteAuthEvent: (callback) => {
     if (typeof callback !== 'function') return () => {}

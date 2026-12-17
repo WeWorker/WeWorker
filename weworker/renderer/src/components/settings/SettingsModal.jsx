@@ -504,7 +504,7 @@ function BrowserTab() {
   return (
     <div className="settings-stack">
       <BrowserSettingsGroup />
-      <React.Fragment key={mode}><SiteLoginSettings /></React.Fragment>
+      <React.Fragment key={mode}><SiteLoginSettings browserMode={mode} /></React.Fragment>
     </div>
   )
 }

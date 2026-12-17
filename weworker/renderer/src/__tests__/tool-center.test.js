@@ -427,3 +427,35 @@ test('allows stopping a pending takeover, discards its late error and does not d
   assert.deepEqual(calls, ['takeover', 'stop'])
   assert.equal(document.querySelector('.browser-tasks'), null)
 })
+
+test('device capability is visible on first render while the live check is still pending', async t => {
+  const Settings = (await vite.ssrLoadModule('/src/components/site-login/SiteLoginSettings.jsx')).default
+  let finish
+  window.electronAPI = { hasDeviceLogin: true, siteAuthControl: async () => new Promise(resolve => { finish = resolve }) }
+  await mount(t, Settings, { browserMode: 'embedded' })
+  assert.match(document.body.textContent, /OA 统一登录/)
+  assert.match(document.body.textContent, /正在检查/)
+  assert.equal(button('退出登录'), undefined)
+  await act(async () => finish({ mode: 'embedded', device: { state: 'active' }, sites: [] }))
+  assert.ok(button('退出登录'))
+})
+
+test('consent drawer has no address input, can close before load and ignores stale close events', async t => {
+  const { ConsentDrawer } = await vite.ssrLoadModule('/src/components/site-login/BrowserDrawerButton.jsx')
+  const requests = []
+  let publish
+  window.electronAPI = {
+    browserDrawer: async request => { requests.push(request) },
+    onBrowserDrawerState: handler => { publish = handler; return () => {} },
+  }
+  await mount(t, ConsentDrawer)
+  await act(async () => publish({ id: 'one', loading: true, consent: true }))
+  await act(async () => publish({ id: 'other', closed: true, consent: true }))
+  const drawer = document.querySelector('aside[aria-label="OA 统一登录"]')
+  assert.match(drawer.textContent, /正在打开官方授权页/)
+  assert.equal(drawer.querySelector('input'), null)
+  await click(drawer.querySelector('[aria-label="关闭授权页并取消连接"]'))
+  assert.equal(requests.at(-1).action, 'close')
+  await act(async () => publish({ id: 'one', closed: true, consent: true }))
+  assert.equal(document.querySelector('aside'), null)
+})

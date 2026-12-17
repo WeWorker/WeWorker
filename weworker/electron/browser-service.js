@@ -62,9 +62,9 @@ const stateKey = (site, accountId) => JSON.stringify([site.profile || 'public', 
 /** Local desktop authority. Only Backend receives the issuing key. Tasks use
  * separate per-invocation channels and only handles ever enter the renderer. */
 export async function createDesktopBrowserService({
-  electron, sdk, mode, identity, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
+  electron, sdk, mode, identity, openConsent, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
 }) {
-  const device = deviceLogin(identity, electron?.dialog, electron)
+  const device = deviceLogin(identity, electron?.dialog, openConsent)
   let selected = ''
   let selectionRevision = 0
   let picking = false
@@ -430,7 +430,8 @@ export async function createDesktopBrowserService({
   return {
     explorationEnv: { ...modeEnv, ...targets?.env },
     backendEnv: { WEBCLI_DESKTOP_ENDPOINT: broker.endpoint, WEBCLI_DESKTOP_TOKEN: broker.token },
-    busy: () => tasks.size > 0 || Boolean(targets?.busy()),
+    hasDevice: Boolean(device),
+    busy: () => device?.waiting() || tasks.size > 0 || Boolean(targets?.busy()),
     invalidateTargets: () => targets?.invalidate(),
     drawerSites,
     bindDrawer,
@@ -458,7 +459,9 @@ export async function createDesktopBrowserService({
         for (const task of tasks.values()) if (task.deviceRead) task.close()
       })
       if (device && action === 'connect_device') {
-        try { await device.connect(); return { ok: true } } catch { return { ok: false } }
+        try { await device.connect(); return { ok: true } } catch (error) {
+          return { ok: false, cancelled: error?.code === 'HOST_DEVICE_CANCELLED' }
+        }
       }
       if (device && action === 'cancel_device') { device.cancel(); return { ok: true } }
       const entries = siteEntries()
@@ -535,7 +538,7 @@ export async function createDesktopBrowserService({
   }
 }
 
-export async function startDesktopBrowser({ electron, repoRoot, mode, notify, userFilesDir }) {
+export async function startDesktopBrowser({ electron, repoRoot, mode, notify, userFilesDir, openConsent }) {
   const { app } = electron
   const resourcesPath = process.resourcesPath
   const directory = app.isPackaged ? path.join(resourcesPath, 'webcli') : path.join(repoRoot, 'webcli')
@@ -545,7 +548,7 @@ export async function startDesktopBrowser({ electron, repoRoot, mode, notify, us
   const stateDir = path.join(app.getPath('userData'), 'website-host')
   let sites
   return createDesktopBrowserService({
-    electron, sdk, mode, notify, stateDir, userFilesDir,
+    electron, sdk, mode, notify, stateDir, userFilesDir, openConsent,
     identity: fs.existsSync(new URL('./device-provider.cjs', import.meta.url))
       ? createRequire(import.meta.url)('./device-provider.cjs') : null,
     profile: env.WEWORKER_BUILD_PROFILE,

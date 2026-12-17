@@ -8,7 +8,7 @@ import Sidebar from './components/layout/Sidebar.jsx'
 import AppRail from './components/layout/AppRail.jsx'
 import MainArea from './components/layout/MainArea.jsx'
 import WorkspaceToolbar from './components/layout/WorkspaceToolbar.jsx'
-import BrowserDrawerButton from './components/site-login/BrowserDrawerButton.jsx'
+import BrowserDrawerButton, { ConsentDrawer } from './components/site-login/BrowserDrawerButton.jsx'
 import SettingsPage from './components/settings/SettingsModal.jsx'
 import Tooltip from './components/Tooltip.jsx'
 import CapabilitiesToggleButton from './components/capabilities/CapabilitiesToggleButton.jsx'
@@ -539,6 +539,7 @@ export default function App() {
         </>}
       </div>
       {showExtensionGuide && <ExtensionGuide onClose={() => setShowExtensionGuide(false)} />}
+      <ConsentDrawer />
       {!embeddedBrowser && <SiteLoginNotice />}
       <GlobalFileDropLayer />
       <WebsiteExplorationGuard />

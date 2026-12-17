@@ -112,3 +112,23 @@
   font-size: 13px;
   cursor: pointer;
 }
+
+.browser-drawer--consent {
+  top: 38px;
+  z-index: 40;
+}
+.browser-drawer__identity {
+  padding: 6px 16px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.browser-drawer__identity code {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  user-select: text;
+  overflow-wrap: anywhere;
+}

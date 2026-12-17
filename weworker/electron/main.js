@@ -608,7 +608,10 @@ async function createWindow({ show = true } = {}) {
     backgroundColor: '#f5f5f7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      additionalArguments: !isDev && hubLoginProfile ? ['--weworker-hub-passport'] : [],
+      additionalArguments: [
+        ...(!isDev && hubLoginProfile ? ['--weworker-hub-passport'] : []),
+        ...(desktopBrowser?.hasDevice ? ['--weworker-device-login'] : []),
+      ],
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -715,6 +718,7 @@ const startup = app.whenReady().then(async () => {
     log('[main] model account service unavailable')
   }
   desktopBrowser = await startDesktopBrowser({
+    openConsent: controller => browserDrawer.authorize(controller),
     electron, userFilesDir, repoRoot: path.resolve(__dirname, '../..'), mode: () => browserMode,
     notify: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('site-auth:event', event) },
   })

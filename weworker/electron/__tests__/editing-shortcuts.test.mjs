@@ -13,7 +13,7 @@ async function openWindow(platform) {
   const context = {
     process: { platform, env: { WEWORKER_E2E: '1' } },
     electron: {},
-    browserDrawer: null,
+    desktopBrowser: null, browserDrawer: null,
     createBrowserDrawer: (host, window, sites) => {
       assert.equal(window, calls.window)
       assert.equal(typeof sites, 'function')

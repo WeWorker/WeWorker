@@ -69,6 +69,78 @@ function boundsFor(win, bounds) {
 export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
   let selected = ''
   let current
+  let consent
+  function createView(session) {
+    return new electron.WebContentsView({ webPreferences: {
+      session, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false,
+      webSecurity: true, webviewTag: false, devTools: false, disableDialogs: true, allowRunningInsecureContent: false,
+    } })
+  }
+
+  // Temporarily cover the manual drawer without navigating its page or
+  // mixing profiles. Only layout and cancellation are available to the UI.
+  function authorize(controller) {
+    controller.signal.throwIfAborted()
+    if (consent || win.isDestroyed()) invalid()
+    const id = randomUUID()
+    const entry = consent = { id, controller }
+    const publish = state => {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('browser:drawer-state', { id, consent: true, ...state })
+      }
+    }
+    const cancel = () => controller.abort()
+    function finish() {
+      if (entry !== consent) return
+      consent = null
+      controller.signal.removeEventListener('abort', finish)
+      if (entry.view) {
+        if (!win.isDestroyed()) win.contentView.removeChildView(entry.view)
+        const page = entry.view.webContents
+        page.removeListener('destroyed', cancel)
+        if (!page.isDestroyed()) page.close({ waitForBeforeUnload: false })
+      }
+      publish({ closed: true })
+      layout()
+    }
+    controller.signal.addEventListener('abort', finish, { once: true })
+    layout()
+    publish({ loading: true })
+    return {
+      close: finish,
+      load(value, origins, fingerprint) {
+        if (entry !== consent || entry.view || !/^[a-f0-9]{16,64}$/i.test(fingerprint)) invalid()
+        const check = value => {
+          const url = drawerUrl(value)
+          if (url.protocol !== 'https:' || !origins.includes(url.origin)) invalid()
+        }
+        check(value)
+        const view = entry.view = createView(bindSession(electron.session, ['consent', id], false))
+        const page = view.webContents
+        guardWebsite(page, check, cancel)
+        page.on('before-input-event', (event, input) => {
+          if (input.type === 'keyDown' && input.key === 'Escape' && !input.isComposing) {
+            event.preventDefault()
+            cancel()
+          }
+        })
+        page.once('render-process-gone', cancel)
+        page.once('destroyed', cancel)
+        page.once('did-finish-load', () => {
+          if (entry !== consent) return
+          entry.ready = true
+          publish({ loading: false, fingerprint })
+          layout()
+        })
+        view.setVisible(false)
+        win.contentView.addChildView(view)
+        publish({ loading: true, fingerprint })
+        page.loadURL(value).catch(error => {
+          if (entry === consent && !(error.code === 'ERR_ABORTED' && page.isLoadingMainFrame())) cancel()
+        })
+      },
+    }
+  }
   function close() {
     const entry = current
     if (!entry) return
@@ -82,17 +154,20 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     selected = typeof id === 'string' ? id : ''
   }
   function layout() {
-    if (!current || win.isDestroyed()) return
+    if (win.isDestroyed()) return
+    if (consent?.view) {
+      const bounds = boundsFor(win, consent.bounds)
+      if (bounds) consent.view.setBounds(bounds)
+      consent.view.setVisible(Boolean(bounds && consent.ready))
+    }
+    if (!current) return
     const bounds = boundsFor(win, current.bounds)
     if (bounds) current.view.setBounds(bounds)
-    current.view.setVisible(Boolean(bounds) && !current.busy)
+    current.view.setVisible(Boolean(bounds) && !current.busy && !consent)
   }
   function open(id, binding, bounds, sites = drawerSites(builtinSites())) {
     const session = binding?.session || bindSession(electron.session, ['drawer', randomUUID()], false)
-    const view = new electron.WebContentsView({ webPreferences: {
-      session, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false,
-      webSecurity: true, webviewTag: false, devTools: false, disableDialogs: true, allowRunningInsecureContent: false,
-    } })
+    const view = createView(session)
     const page = view.webContents
     const entry = current = { id, view, page, sites, binding, bounds, address: '', message: '', loading: false }
     const publish = () => {
@@ -155,7 +230,14 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     return entry
   }
   function command({ action, sessionId, id, value }) {
+    if (consent && id === consent.id) {
+      if (action === 'close') return consent.controller.abort()
+      if (action !== 'layout') invalid()
+      consent.bounds = value
+      return layout()
+    }
     if (sessionId !== selected || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) invalid()
+    if (consent && !['close', 'layout'].includes(action)) return false
     if (action === 'open' && !current) open(id)
     if (!current || current.id !== id) invalid()
     let entry = current
@@ -209,13 +291,14 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     }
   }
   win.on('resize', layout)
-  win.on('closed', close)
-  win.webContents.on('render-process-gone', close)
+  function dispose() { consent?.controller.abort(); close() }
+  win.on('closed', dispose)
+  win.webContents.on('render-process-gone', dispose)
   win.webContents.on('did-start-navigation', (_event, _url, inPlace, top) => {
     if (!inPlace && top) {
-      close()
+      dispose()
       selected = ''
     }
   })
-  return { command, select, close }
+  return { command, select, authorize, close: dispose }
 }

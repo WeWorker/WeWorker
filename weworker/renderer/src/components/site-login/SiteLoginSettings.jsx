@@ -37,7 +37,7 @@ function SiteAccounts({ entry, busy, change }) {
 }
 
 /** Settings → 网站登录: state per website, manual login, and auto-login preferences. */
-export default function SiteLoginSettings({ manageApps } = {}) {
+export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
@@ -93,6 +93,7 @@ export default function SiteLoginSettings({ manageApps } = {}) {
     try {
       const result = await work()
       await refresh(false)
+      if (key === 'connect_device' && result?.cancelled) return
       if (key === 'logout_device' && !result?.ok) setError('无法确认退出结果，请刷新 OA 状态。')
       else if (key === 'connect_device' && !result?.ok) setError('未完成统一登录，本次连接已结束。')
       else if (result === false || result?.ok === false || result?.logged_in === false) setError('请检查网站登录状态，并核对当前账号。')
@@ -112,14 +113,17 @@ export default function SiteLoginSettings({ manageApps } = {}) {
     void act(entry.site, () => api.siteAuthControl('forget_credential', { site: entry.site }))
   }
 
-  const device = status?.device
+  // Capability is known at preload time, independently of the CLI probe.
+  const initial = api.hasDeviceLogin && (!browserMode || browserMode === 'embedded')
+  const device = status?.device ?? (!status && initial ? { state: error ? 'unavailable' : 'checking' } : null)
   const connecting = busy === 'connect_device' || device?.state === 'waiting'
   const deviceState = connecting ? 'waiting' : device?.state
   const descriptions = {
+    checking: ['正在检查', '正在核实本机的 OA 登录状态…'],
     active: ['已连接', '使用支持统一登录的网站时，会自动核对当前身份。'],
     expired: ['授权到期', '重新连接后即可继续查询。'],
     none: ['未连接', '在内置浏览器的官方页面核对设备指纹并确认一次，后续查询会复用授权。'],
-    waiting: ['等待确认', '请在内置浏览器中核对指纹并完成授权，关闭授权窗口可取消。'],
+    waiting: ['等待确认', '请在右侧核对指纹并完成授权，关闭授权页可取消。'],
     missing: ['缺少登录工具', '请联系管理员安装企业统一登录工具，然后刷新状态。'],
     update: ['版本不匹配', '请联系管理员检查登录工具版本。'],
     revoked: ['未连接', '设备授权已撤销。点击连接 OA 重新授权。'],
@@ -172,7 +176,8 @@ export default function SiteLoginSettings({ manageApps } = {}) {
               <div className="settings-row-desc">{help}</div>
             </div>
             <div className="settings-row-control">
-              {connecting ? <button className="settings-btn settings-btn-secondary" type="button"
+              {deviceState === 'checking' ? <button type="button" className="settings-btn settings-btn-secondary" disabled>检查中…</button>
+                : connecting ? <button className="settings-btn settings-btn-secondary" type="button"
                 onClick={() => act('cancel_device', () => api.siteAuthControl('cancel_device'))}>取消连接</button>
                 : deviceState === 'active' ? <button type="button" className="settings-btn settings-btn-secondary"
                   disabled={!!busy} onClick={() => act('logout_device', () => api.siteAuthControl('logout_device'))}>退出登录</button>
