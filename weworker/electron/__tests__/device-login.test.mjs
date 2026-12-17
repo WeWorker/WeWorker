@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deviceLogin } from '../device-login.js'
+import { EventEmitter } from 'node:events'
+import { deviceLogin, showAuthorization } from '../device-login.js'
 
 function fixture(state = 'none', response = 1) {
   const calls = []
@@ -94,4 +95,49 @@ test('logout cannot report success on network failure or an unchanged active gra
   driver.logout = async () => {}
   assert.deepEqual(await device.logout(() => {}), { ok: false })
   assert.deepEqual(await device.status(), { state: 'active' })
+})
+
+test('consent stays in a sandboxed temporary window, forbids popups and cancels on escape or close', () => {
+  let win
+  const origin = 'https://example.com'
+  const electron = {
+    session: { fromPartition: name => {
+      assert.match(name, /^website-/)
+      return { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+        webRequest: { onBeforeRequest() {} } }
+    } },
+    BrowserWindow: class extends EventEmitter {
+      constructor({ webPreferences, title }) {
+        super()
+        assert.equal(webPreferences.sandbox, true)
+        assert.equal(webPreferences.nodeIntegration, false)
+        assert.equal(webPreferences.devTools, false)
+        assert.ok(!title.includes('fixture-link'))
+        this.webContents = Object.assign(new EventEmitter(), {
+          loadURL: async () => {}, setWindowOpenHandler(handler) { assert.equal(handler().action, 'deny') },
+        })
+        win = this
+      }
+      show() {}
+      isDestroyed() { return !!this.destroyed }
+      destroy() { this.destroyed = true; this.emit('closed') }
+    },
+  }
+  const open = (controller, url = origin + '/consent?code=fixture-link') =>
+    showAuthorization(electron, url, [origin], '0123456789abcdef', controller)
+  for (const url of ['http://example.com', 'https://example.org', 'https://fixture@example.com']) {
+    assert.throws(() => open(new AbortController(), url), { code: 'HOST_SCOPE_DENIED' })
+  }
+  const done = new AbortController()
+  open(done)()
+  assert.equal(done.signal.aborted, false)
+  const closed = new AbortController()
+  open(closed)
+  win.destroy()
+  assert.equal(closed.signal.aborted, true)
+  const redirected = new AbortController()
+  open(redirected)
+  let blocked = false
+  win.webContents.emit('will-redirect', { preventDefault() { blocked = true } }, 'https://example.org/')
+  assert.ok(blocked && redirected.signal.aborted && win.isDestroyed())
 })

@@ -64,7 +64,7 @@ const stateKey = (site, accountId) => JSON.stringify([site.profile || 'public', 
 export async function createDesktopBrowserService({
   electron, sdk, mode, identity, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
 }) {
-  const device = deviceLogin(identity, electron?.dialog)
+  const device = deviceLogin(identity, electron?.dialog, electron)
   let selected = ''
   let selectionRevision = 0
   let picking = false
