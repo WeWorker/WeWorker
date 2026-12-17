@@ -205,7 +205,7 @@ export const useUserFilesStore = create((set, get) => ({
     const nextWorkId = nextScope ? null : (workspaceWorkId || null)
     const nextProjectId = nextScope || nextWorkId ? null : (workspaceProjectId || null)
     if (nextWorkId === get().workspaceWorkId && nextProjectId === get().workspaceProjectId && nextScope === get().workspaceScope) return
-    set({ workspaceWorkId: nextWorkId, workspaceProjectId: nextProjectId, workspaceScope: nextScope, directory: '', files: [], error: null, loading: false, dragTargetPath: '', expandedPathsInitialized: false })
+    set({ workspaceWorkId: nextWorkId, workspaceProjectId: nextProjectId, workspaceScope: nextScope, directory: '', files: [], error: null, loading: false, deleteProgress: null, dragTargetPath: '', expandedPathsInitialized: false })
     if (get().open) get().load()
   },
   openPanel: async () => {
@@ -225,7 +225,9 @@ export const useUserFilesStore = create((set, get) => ({
       : state.workspaceScope || state.workspaceWorkId !== workId)) return
     await get().load(state.workspaceWorkId, state.workspaceProjectId, state.workspaceScope, true)
   },
-  load: async (workspaceWorkId = get().workspaceWorkId, workspaceProjectId = get().workspaceProjectId, workspaceScope = get().workspaceScope, silent = false) => {
+  load: async (workspaceWorkId = get().workspaceWorkId, workspaceProjectId = get().workspaceProjectId, workspaceScope = get().workspaceScope, silent = false, owner = null) => {
+    const current = () => workspaceWorkId === get().workspaceWorkId && workspaceProjectId === get().workspaceProjectId
+      && workspaceScope === get().workspaceScope && (!owner || owner === get().deleteProgress)
     // An unsent exploration is only a draft; it must not create a workspace.
     if (workspaceScope === 'website-exploration') {
       set({ directory: '', files: [], loading: false, error: null })
@@ -241,7 +243,7 @@ export const useUserFilesStore = create((set, get) => ({
       const res = await backendFetchWithRetry('/user-files' + query)
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || '\u52a0\u8f7d\u7528\u6237\u76ee\u5f55\u5931\u8d25')
-      if (workspaceWorkId !== get().workspaceWorkId || workspaceProjectId !== get().workspaceProjectId || workspaceScope !== get().workspaceScope) return
+      if (!current()) return
       const directory = data.directory || ''
       const shouldInitializeExpanded = !get().expandedPathsInitialized && directory
       const expandedPaths = shouldInitializeExpanded ? [directory] : get().expandedPaths
@@ -249,7 +251,7 @@ export const useUserFilesStore = create((set, get) => ({
       saveCachedDirectory(directory)
       set({ directory, files: data.files || [], expandedPaths, expandedPathsInitialized: true, loading: false })
     } catch (e) {
-      if (workspaceWorkId !== get().workspaceWorkId || workspaceProjectId !== get().workspaceProjectId || workspaceScope !== get().workspaceScope) return
+      if (!current()) return
       set({ error: friendlyFileError(e, '\u52a0\u8f7d\u7528\u6237\u76ee\u5f55\u5931\u8d25'), loading: false })
     }
   },
@@ -320,35 +322,43 @@ export const useUserFilesStore = create((set, get) => ({
     const targetName = basename(targetPath)
     const progress = { status: 'running', targetPath, targetName, percent: 18, error: null }
     set({ error: null, open: true, deleteProgress: progress })
+    let acknowledged = false
     try {
-      const res = await backendFetchWithRetry('/user-files/delete', {
+      // A lost acknowledgement cannot tell us whether the file still exists.
+      const res = await backendFetch('/user-files/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target_path: targetPath, ...workspaceContextPayload(get()) }),
       })
       const data = await res.json()
+      acknowledged = true
       if (!res.ok) throw new Error(data.detail || '\u5220\u9664\u5931\u8d25')
+      if (get().deleteProgress !== progress) return true
+      const refreshing = { ...progress, status: 'refreshing', percent: 76 }
       set((state) => ({
         files: removePathFromTree(state.files, targetPath),
         expandedPaths: state.expandedPaths.filter((path) => !isSameOrChildPath(path, targetPath)),
-        open: true,
-        deleteProgress: { ...progress, status: 'refreshing', percent: 76 },
+        deleteProgress: refreshing,
       }))
       saveExpandedPaths(get().expandedPaths)
       void (async () => {
-        await get().load()
-        set({ open: true, deleteProgress: { ...progress, status: 'done', percent: 100 } })
+        const { workspaceWorkId, workspaceProjectId, workspaceScope } = get()
+        await get().load(workspaceWorkId, workspaceProjectId, workspaceScope, true, refreshing)
+        if (get().deleteProgress !== refreshing) return
+        const done = { ...progress, status: 'done', percent: 100 }
+        set({ deleteProgress: done })
         setTimeout(() => {
           const state = get()
-          if (state.deleteProgress?.targetPath === targetPath && state.deleteProgress.status === 'done') {
+          if (state.deleteProgress === done) {
             set({ deleteProgress: null })
           }
         }, 1200)
       })()
       return true
     } catch (e) {
-      const message = friendlyFileError(e, '\u5220\u9664\u5931\u8d25')
-      set({ error: message, open: true, deleteProgress: { ...progress, status: 'error', error: message } })
+      if (get().deleteProgress !== progress) return false
+      const message = acknowledged ? friendlyFileError(e, '删除失败') : '未收到删除结果，请先刷新目录核实文件状态。'
+      set({ error: message, deleteProgress: { ...progress, status: 'error', error: message } })
       return false
     }
   },

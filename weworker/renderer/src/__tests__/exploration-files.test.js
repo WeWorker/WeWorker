@@ -45,6 +45,8 @@ test('all file actions carry the fixed scope, with no unrelated work or project 
   await store.getState().pasteItem('/example/source.txt', '/example/target', 'copy')
   await store.getState().importFiles(['/example/source.txt'])
   await store.getState().deleteItem('/example/old.txt')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(store.getState().deleteProgress.status, 'done')
   const writes = requests.filter(request => request.body)
   assert.equal(writes.length, 6)
   for (const { body } of writes) {
@@ -52,6 +54,37 @@ test('all file actions carry the fixed scope, with no unrelated work or project 
     assert.equal(body.work_id, undefined)
     assert.equal(body.project_id, undefined)
   }
+})
+
+test('a late delete refresh cannot reopen a panel or replace files after switching away and back', async () => {
+  const { setWorkspaceContext, closePanel, deleteItem } = store.getState()
+  setWorkspaceContext(null, null, scope)
+  const started = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  globalThis.fetch = async (_, options) => {
+    if (options?.method === 'POST') return Response.json({})
+    started.resolve()
+    return pending.promise
+  }
+  assert.equal(await deleteItem('/example/old.txt'), true)
+  await started.promise
+  closePanel()
+  setWorkspaceContext(null, null)
+  setWorkspaceContext(null, null, scope)
+  store.setState({ files: [{ name: 'current' }] })
+  pending.resolve(Response.json({ directory: '/example', files: [{ name: 'stale' }] }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(store.getState().open, false)
+  assert.equal(store.getState().deleteProgress, null)
+  assert.deepEqual(store.getState().files, [{ name: 'current' }])
+})
+
+test('missing delete acknowledgement never resubmits the request', async () => {
+  let calls = 0
+  globalThis.fetch = async () => { calls++; throw new TypeError('Failed to fetch') }
+  assert.equal(await store.getState().deleteItem('/example/old.txt'), false)
+  assert.equal(calls, 1)
+  assert.match(store.getState().error, /核实/)
 })
 
 test('artifact updates refresh the visible matching directory without showing a loader', async () => {
