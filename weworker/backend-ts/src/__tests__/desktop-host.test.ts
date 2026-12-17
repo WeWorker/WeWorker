@@ -8,7 +8,7 @@ const expired = { stdout: JSON.stringify({ error: { code: 'AUTH_REQUIRED' } }) }
 const request = { name: 'example.com.read', workId: 'fixture', requireEmbedded: true }
 const lease = (id: string) => ({ id, env: { WEBCLI_HOST_ENDPOINT: id, WEBCLI_HOST_TOKEN: 'fixture' } })
 
-async function fixture(login: (signal: AbortSignal) => unknown) {
+async function fixture(login: (signal: AbortSignal) => unknown, device = false) {
   vi.resetModules()
   vi.stubEnv('WEBCLI_DESKTOP_ENDPOINT', 'http://127.0.0.1:1/webcli/desktop/v1')
   vi.stubEnv('WEBCLI_DESKTOP_TOKEN', 'a'.repeat(64))
@@ -16,6 +16,11 @@ async function fixture(login: (signal: AbortSignal) => unknown) {
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
     const payload = JSON.parse(String(init.body))
     if (payload.status) return Response.json({ mode: 'embedded' })
+    if (payload.finishDevice) {
+      calls.push('finish:' + payload.finishDevice)
+      expect(Object.keys(payload)).toEqual(['finishDevice'])
+      return Response.json(payload.finishDevice === 'first' ? await login(init.signal!) : { ok: true })
+    }
     if (payload.login) {
       calls.push('login:' + payload.login)
       expect(payload).toEqual({ login: 'first', resumeRead: true })
@@ -26,7 +31,7 @@ async function fixture(login: (signal: AbortSignal) => unknown) {
       return Response.json({ ok: true })
     }
     calls.push('allocate')
-    return Response.json(lease('first'))
+    return Response.json({ ...lease('first'), deviceRead: device })
   })
   const { withDesktopHost } = await import('../desktop-host.js')
   return { calls, withDesktopHost }
@@ -88,4 +93,22 @@ it('never renews a write when the session expires', async () => {
   expect(await withDesktopHost({ ...request, name: 'example.com.write', writeAuthorized: true }, run)).toEqual(expired)
   expect(run).toHaveBeenCalledOnce()
   expect(calls).toEqual(['allocate', 'release:first'])
+})
+
+it.each(['exit', 'masked'])('resumes a host-verified expired device read once after %s', async kind => {
+  const { calls, withDesktopHost } = await fixture(() => ({ ...lease('new'), deviceRead: true }), true)
+  const result = await withDesktopHost(request, async env => {
+    calls.push('run:' + env.WEBCLI_HOST_ENDPOINT)
+    if (env.WEBCLI_HOST_ENDPOINT === 'new') return { stdout: 'success' }
+    if (kind === 'exit') throw expired
+    return { stdout: 'masked' }
+  })
+  expect(result.stdout).toBe('success')
+  expect(calls).toEqual(['allocate', 'run:first', 'finish:first', 'release:first', 'run:new', 'finish:new', 'release:new'])
+})
+
+it('a device-bound adapter cannot force a login by returning an authentication error', async () => {
+  const { calls, withDesktopHost } = await fixture(() => ({ ok: true }), true)
+  expect(await withDesktopHost(request, async () => expired)).toBe(expired)
+  expect(calls).toEqual(['allocate', 'finish:first', 'release:first'])
 })

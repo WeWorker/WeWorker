@@ -63,6 +63,7 @@ export type WebcliCallOptions = {
   signal?: AbortSignal
   writeAuthorized?: boolean
   requireEmbedded?: boolean
+  suppressDevicePrompt?: boolean
   /** 子进程时限（毫秒）；超时即 SIGTERM 并抛 `WebcliTimeoutError` */
   timeoutMs?: number
 }
@@ -170,7 +171,8 @@ export async function runWebcliCallEx(
   if (argsJson !== undefined && argsJson !== '') cliArgs.push('--args', argsJson)
   let result: { stdout: string; stderr: string }
   try {
-    result = await withDesktopHost({ name: toolName, argsJson, workId, signal: options.signal, writeAuthorized: options.writeAuthorized, requireEmbedded: options.requireEmbedded },
+    result = await withDesktopHost({ name: toolName, argsJson, workId, signal: options.signal, writeAuthorized: options.writeAuthorized, requireEmbedded: options.requireEmbedded,
+      suppressDevicePrompt: options.suppressDevicePrompt },
       env => spawnWebcli(cliArgs, options.timeoutMs, options.signal, env))
   } catch (error) {
     throwIfTimeout(toolName, options.timeoutMs, error)

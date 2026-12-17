@@ -48,10 +48,10 @@ test('refusal and account changes cannot resume a read', async () => {
   device.cancel()
   await assert.rejects(second(), { code: 'HOST_BINDING_CHANGED' })
 })
-test('revoked or disabled devices, unavailable network and missing tools never prompt', async () => {
-  for (const state of ['revoked', 'disabled', 'missing', 'update', 'unavailable']) {
+test('disabled devices, unavailable network and missing tools never prompt', async () => {
+  for (const state of ['disabled', 'missing', 'update', 'unavailable']) {
     const { calls, bind } = fixture(state)
-    await assert.rejects(bind(), { code: ['revoked', 'disabled'].includes(state) ? 'HOST_DEVICE_REVOKED' : 'HOST_DEVICE_UNAVAILABLE' })
+    await assert.rejects(bind(), { code: state === 'disabled' ? 'HOST_DEVICE_DISABLED' : 'HOST_DEVICE_UNAVAILABLE' })
     assert.deepEqual(calls, [])
   }
 })
@@ -85,8 +85,7 @@ test('only explicit confirmation revokes the device and invalidates old reads be
   assert.equal(logout, 1)
   assert.equal(closed, 1)
   await assert.rejects(before(), { code: 'HOST_BINDING_CHANGED' })
-  await assert.rejects(read(), { code: 'HOST_DEVICE_REVOKED' })
-  await device.connect()
+  assert.deepEqual(await device.status(), { state: 'revoked' })
   assert.equal(await (await read())(), 'ok')
 })
 
@@ -191,4 +190,67 @@ test('connect immediately opens one drawer and never asks for a preliminary conf
   ready('revoked')
   await Promise.all([first, second])
   assert.deepEqual(calls, ['opened', 'loaded', 'closed'])
+})
+
+test('a foreground read opens the settings drawer on first use, expiry and logout', async () => {
+  for (const state of ['none', 'expired', 'revoked']) {
+    const { driver, calls } = fixture(state)
+    let authorized = false
+    driver.authorize = async (_, show) => { show('https://example.org/', ['https://example.org']); authorized = true }
+    const device = deviceLogin(driver, { showMessageBox: () => assert.fail() }, () => ({
+      load: (_url, _origins, fingerprint, revoked) => {
+        assert.equal(fingerprint, '0123456789abcdef')
+        assert.equal(revoked, state === 'revoked')
+        calls.push('drawer')
+      },
+      close() { calls.push('close') },
+    }))
+    const bind = extra => device.bind({ name: 'example.org' }, { runner: 'background', write: false, ...extra },
+      new AbortController().signal, () => true)
+    await assert.rejects(bind({ suppressDevicePrompt: true }), { code: 'HOST_DEVICE_CANCELLED' })
+    assert.deepEqual(calls, [])
+    const read = await bind()
+    assert.ok(authorized)
+    assert.equal(await read(), 'verified')
+    assert.deepEqual(calls, ['fingerprint', 'drawer', 'close', 'ticket'])
+  }
+})
+
+test('a stale preflight recovers once, never on network, permission or identity errors', async () => {
+  for (const code of ['HOST_DEVICE_EXPIRED', 'HOST_DEVICE_REVOKED', 'HOST_ACCESS_DENIED', 'HOST_DEVICE_NETWORK', 'HOST_IDENTITY_MISMATCH']) {
+    const { driver, bind, calls } = fixture('active')
+    let first = true
+    driver.status = async () => first ? 'active' : 'revoked'
+    driver.open = async () => {
+      calls.push('ticket')
+      if (first) { first = false; throw Object.assign(Error(), { code }) }
+      return async () => 'ok'
+    }
+    if (['HOST_DEVICE_EXPIRED', 'HOST_DEVICE_REVOKED'].includes(code)) {
+      assert.equal(await (await bind())(), 'ok')
+      assert.deepEqual(calls, ['ticket', 'fingerprint', 'consent', 'ticket'])
+    } else {
+      await assert.rejects(bind(), { code })
+      assert.deepEqual(calls, ['ticket'])
+    }
+  }
+})
+
+test('stopping the last waiter dismisses consent, while another waiter keeps it alive', async () => {
+  const { device, driver, calls } = fixture('revoked')
+  const started = Promise.withResolvers()
+  driver.authorize = async signal => {
+    started.resolve(signal)
+    await new Promise(resolve => signal.addEventListener('abort', resolve))
+  }
+  const owners = [new AbortController(), new AbortController()]
+  const jobs = owners.map(owner => device.bind({ name: 'example.org' }, { runner: 'background', write: false }, owner.signal, () => true))
+  const signal = await started.promise
+  owners[0].abort()
+  await assert.rejects(jobs[0])
+  assert.equal(signal.aborted, false)
+  owners[1].abort()
+  await assert.rejects(jobs[1])
+  assert.equal(signal.aborted, true)
+  assert.deepEqual(calls, ['fingerprint'])
 })

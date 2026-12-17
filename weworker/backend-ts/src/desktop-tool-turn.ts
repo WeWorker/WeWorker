@@ -24,11 +24,12 @@ const connectionErrors: Record<string, string> = {
   HOST_ACCESS_DENIED: '当前账号没有查看权限，请向管理员申请权限。无需重新登录。',
   HOST_CLI_IDENTITY_UNVERIFIED: '工具账号与当前身份不一致。请核对账号后再查询。',
   HOST_IDENTITY_MISMATCH: '网站返回的身份与当前账号不一致，已停止查询。',
-  HOST_DEVICE_REVOKED: '设备授权已失效，请先核实设备安全和授权状态。',
-  HOST_DEVICE_EXPIRED: '统一登录已到期，请在账号与连接中重新连接。',
+  HOST_DEVICE_DISABLED: '本机无法使用 OA 授权，请联系管理员核实设备状态。无需重复登录。',
+  HOST_DEVICE_REVOKED: 'OA 授权已撤销，本次查询已停止。请在设置 → 浏览器中检查 OA 统一登录。',
+  HOST_DEVICE_EXPIRED: '未能恢复 OA 登录，查询已停止。请在设置 → 浏览器中检查 OA 统一登录。',
   HOST_DEVICE_NETWORK: '暂时无法连接网站，请检查网络。无需重新登录。',
   HOST_DEVICE_UNVERIFIED: '无法核实网站身份或业务权限，本次查询已停止。',
-  HOST_DEVICE_UNAVAILABLE: '统一登录暂不可用，请在账号与连接中检查状态。',
+  HOST_DEVICE_UNAVAILABLE: '统一登录暂不可用，请在设置 → 浏览器中检查 OA 统一登录。',
   HOST_DEVICE_CANCELLED: '已取消统一登录，未继续查询。',
   HOST_LOGIN_CANCELLED: '已取消网站登录，未继续查询。',
 }
@@ -87,6 +88,7 @@ function allowedInWorkspace(call: BusinessCall, directory: string | undefined) {
 /** A live chat turn owns its own pending invocations. Neither an MCP payload nor
  * a Shell environment can manufacture an approval or select another work. */
 export class DesktopToolTurn {
+  private cancelledLogin = false
   private pending = new Map<string, Selected>()
   private writes = new Set<string>()
   private used = new Set<string>()
@@ -167,13 +169,17 @@ export class DesktopToolTurn {
     }
     try {
       const raw = await this.dispatch(call.name, JSON.stringify(call.args), this.workId,
-        { signal: this.signal, writeAuthorized: write, requireEmbedded: true })
+        { signal: this.signal, writeAuthorized: write, requireEmbedded: true, suppressDevicePrompt: this.cancelledLogin })
       this.signal.throwIfAborted()
       const output = JSON.parse(raw)
       return (!write && connectionIssue(output)) || output
     } catch (error) {
       if (!write) {
         const issue = connectionIssue(error)
+        if (issue?.code === 'HOST_DEVICE_CANCELLED') {
+          this.cancelledLogin = true
+          return { error: issue.error }
+        }
         if (issue) return issue
       }
       return write ? { code: 'OUTCOME_UNKNOWN', error: '写入结果待核实，请先检查目标状态，禁止重试。' }

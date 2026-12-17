@@ -4,6 +4,8 @@ import { fail } from './browser-session.js'
 // into a task, never CLI output, request headers or an authenticated profile.
 export function deviceLogin(driver, dialog, openConsent) {
   if (!driver) return null
+  const renewable = state => ['none', 'expired', 'revoked'].includes(state)
+  const expired = code => code === 'HOST_DEVICE_EXPIRED' || code === 'HOST_DEVICE_REVOKED'
   let checking
   let pending
   let controller
@@ -39,7 +41,9 @@ export function deviceLogin(driver, dialog, openConsent) {
     } catch { return { ok: false } }
     finally { exiting = false }
   }
-  const connect = async () => {
+  let waiters = 0
+  const connect = async (owner, knownState) => {
+    owner?.throwIfAborted()
     if (exiting) fail('HOST_DEVICE_UNAVAILABLE', '正在退出登录。')
     if (!pending) {
       const current = controller = new AbortController()
@@ -48,16 +52,17 @@ export function deviceLogin(driver, dialog, openConsent) {
         // Mount immediately, before the CLI or device lookup can block.
         const drawer = openConsent?.(current)
         try {
-          const state = await driver.status()
+          const state = knownState ?? await driver.status()
           signal.throwIfAborted()
           if (state === 'active') return
-          if (!['expired', 'none', 'revoked'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
+          if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
+          if (!renewable(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
           const fingerprint = await driver.fingerprint()
           signal.throwIfAborted()
           if (!/^[a-f0-9]{16,64}$/i.test(fingerprint)) fail('HOST_DEVICE_UNAVAILABLE', '设备信息无法验证。')
           await driver.authorize(signal, (url, origins) => {
             if (!drawer || signal.aborted || current !== controller) fail('HOST_DEVICE_CANCELLED', '授权已结束。')
-            drawer.load(url, origins, fingerprint)
+            drawer.load(url, origins, fingerprint, state === 'revoked')
           })
           signal.throwIfAborted()
         } catch (error) {
@@ -66,13 +71,26 @@ export function deviceLogin(driver, dialog, openConsent) {
         } finally { drawer?.close() }
       })().finally(() => { pending = controller = undefined })
     }
-    await pending
+    // One cancelled query must not dismiss another query's consent page.
+    const shared = pending
+    waiters++
+    let abort
+    try {
+      if (!owner) return await shared
+      return await Promise.race([shared, new Promise((_, reject) => {
+        abort = () => reject(owner.reason)
+        owner.addEventListener('abort', abort, { once: true })
+      })])
+    } finally {
+      owner?.removeEventListener('abort', abort)
+      if (--waiters === 0 && shared === pending) controller?.abort()
+    }
   }
   return {
     status, cancel, connect, logout,
     waiting: () => Boolean(pending),
     independent: site => driver.independent(site),
-    async bind(site, grant, signal, current) {
+    async bind(site, grant, signal, current, attempt = {}) {
       if (grant.write !== false || grant.runner !== 'background' || !site || !signal) return
       const rule = driver.rule(site, grant)
       if (!rule) return
@@ -80,22 +98,44 @@ export function deviceLogin(driver, dialog, openConsent) {
       const guard = () => {
         if (signal.aborted || !current() || generation !== epoch) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
       }
-      guard()
-      const { state } = await status()
-      guard()
-      if (state !== 'active') {
-        if (state === 'revoked' || state === 'disabled') fail('HOST_DEVICE_REVOKED', '设备授权已失效。')
-        if (!['none', 'expired', 'waiting'].includes(state)) fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
-        await connect()
+      const acquire = async () => {
         guard()
+        const { state } = await status()
+        guard()
+        if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
+        if (state !== 'active') {
+          if (!renewable(state) && state !== 'waiting') fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
+          if (grant.suppressDevicePrompt) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
+          if (attempt.prompted) fail('HOST_DEVICE_EXPIRED', '授权未生效。')
+          attempt.prompted = true
+          await connect(signal, state === 'waiting' ? undefined : state)
+          guard()
+        }
+        const read = await driver.open(rule, signal, attempt)
+        guard()
+        return read
       }
-      const read = await driver.open(rule, signal)
-      guard()
+      let read
+      try { read = await acquire() } catch (error) {
+        // Authorization may expire between status and ticket/identity lookup.
+        if (!expired(error.code) || attempt.renewed || attempt.prompted) throw error
+        attempt.renewed = true
+        read = await acquire()
+      }
       return async (url, options) => {
         guard()
-        const result = await read(url, options)
-        guard()
-        return result
+        if (attempt.failure) fail(attempt.failure, '查询已停止。')
+        try {
+          const result = await read(url, options)
+          guard()
+          return result
+        } catch (error) {
+          guard()
+          // Do not wait for a human inside a short-lived web request. Only
+          // the desktop broker may resume this exact read after the CLI exits.
+          if (expired(error.code)) attempt.failure = error.code
+          throw error
+        }
       }
     },
   }

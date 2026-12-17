@@ -14,6 +14,7 @@ interface ResponseData {
   id?: string
   env?: Record<string, string>
   mode?: string
+  deviceRead?: boolean
   legacy?: boolean
   verified?: boolean
   ok?: boolean
@@ -57,6 +58,7 @@ interface Request {
   signal?: AbortSignal
   writeAuthorized?: boolean
   requireEmbedded?: boolean
+  suppressDevicePrompt?: boolean
   screenshotDirectory?: string
 }
 
@@ -78,7 +80,9 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
   // Only approved foreground chat writes can request a native file picker.
   const interactiveFiles = Boolean(workId && request.requireEmbedded && writeAuthorized && grant.write
     && (grant.runner === 'page' || grant.runner === 'background'))
-  let lease = await broker({ ...grant, sessionId, taskId: randomUUID(), interactiveFiles }, signal, grant.write ? 5000 : 330000)
+  const readTimeout = 360000
+  let lease = await broker({ ...grant, sessionId, taskId: randomUUID(), interactiveFiles,
+    ...(request.suppressDevicePrompt && { suppressDevicePrompt: true }) }, signal, grant.write ? 5000 : readTimeout)
   for (let attempt = 0; ; attempt++) {
     if (!lease.id) throw denied('HOST_BINDING_CHANGED')
     const id = lease.id
@@ -100,6 +104,26 @@ export async function withDesktopHost<T extends { stdout: string }>(request: Req
           env[urlKey] = url
           env[key] = lease.env[key]
         }
+      }
+      if (lease.deviceRead && !grant.write) {
+        signal?.throwIfAborted()
+        // A website or adapter cannot request consent via its output. Check
+        // the original host's observation even if an adapter masked a 401.
+        const result = await run(env).then(output => ({ output }), (error: unknown) => {
+          const e = error as { signal?: string; code?: string; stdout?: string }
+          if (!e?.stdout || e.signal || e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error
+          return { error }
+        })
+        signal?.throwIfAborted()
+        const next = await broker({ finishDevice: id }, signal, readTimeout)
+        if (!next.id) {
+          if (!next.ok) throw denied('HOST_BINDING_CHANGED')
+          if ('error' in result) throw result.error
+          return result.output
+        }
+        if (attempt || !next.deviceRead || next.id === id) throw denied('HOST_BINDING_CHANGED')
+        lease = next
+        continue
       }
       try {
         signal?.throwIfAborted()

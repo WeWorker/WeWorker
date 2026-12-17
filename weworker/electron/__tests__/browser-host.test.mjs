@@ -417,3 +417,55 @@ test('reviewed official reads pin a shared account and reject identity change', 
   subject = 'changed'
   assert.equal((await read()).error.code, 'HOST_CLI_IDENTITY_UNVERIFIED')
 })
+
+test('device recovery requires a real failed read and pins the original grant across one renewal', async t => {
+  const site = { name: 'example.com', profile: 'public', digest: 'b'.repeat(64), commands: [{ id: 'read' }],
+    match: ['example.com'], auth: { login_url: 'https://example.com/login' } }
+  let state = 'active', expired = true, prompts = 0
+  const attempts = []
+  const identity = {
+    status: async () => state, fingerprint: async () => '0123456789abcdef',
+    authorize: async () => { prompts++; state = 'active' },
+    rule: () => ({}),
+    async open(rule, signal, attempt) {
+      attempts.push(attempt)
+      return async () => {
+        if (!expired) return 'success'
+        state = 'expired'
+        throw Object.assign(Error(), { code: 'HOST_DEVICE_EXPIRED' })
+      }
+    },
+  }
+  const host = await createDesktopBrowserService({ sdk, identity, mode: () => 'embedded',
+    profile: 'public', sites: new Map([[site.name, site]]) })
+  t.after(() => host.close())
+  host.select('one')
+  const issue = body => fetch(host.backendEnv.WEBCLI_DESKTOP_ENDPOINT, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + host.backendEnv.WEBCLI_DESKTOP_TOKEN },
+    body: JSON.stringify(body),
+  }).then(response => response.json())
+  const grant = { ...invocation(), toolId: 'example.com.read', digest: site.digest, runner: 'background', write: false }
+  const open = async lease => {
+    assert.equal(lease.deviceRead, true)
+    const config = readHostConfiguration(lease.env)
+    await requestHost({ ...prepare(grant), digest: site.digest, profile: 'public' }, { config })
+    return () => requestHost({ operation: 'adapter.fetch', url: 'https://example.com/read' }, { config })
+  }
+  const first = await issue(grant)
+  const read = await open(first)
+  assert.deepEqual(await issue({ finishDevice: first.id }), { ok: true })
+  await assert.rejects(read(), { code: 'HOST_DEVICE_EXPIRED' })
+  const next = await issue({ finishDevice: first.id, args: { tampered: true } })
+  assert.notEqual(next.id, first.id)
+  const retry = await open(next)
+  assert.equal(attempts[0], attempts[1])
+  assert.equal(prompts, 1)
+  expired = false
+  assert.equal(await retry(), 'success')
+  expired = true
+  await assert.rejects(retry(), { code: 'HOST_DEVICE_EXPIRED' })
+  assert.equal((await issue({ finishDevice: next.id })).error.code, 'HOST_DEVICE_EXPIRED')
+  assert.equal(prompts, 1)
+  await issue({ release: next.id })
+  assert.equal(host.tasks().length, 0)
+})

@@ -108,7 +108,7 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     publish({ loading: true })
     return {
       close: finish,
-      load(value, origins, fingerprint) {
+      load(value, origins, fingerprint, revoked = false) {
         if (entry !== consent || entry.view || !/^[a-f0-9]{16,64}$/i.test(fingerprint)) invalid()
         const check = value => {
           const url = drawerUrl(value)
@@ -129,12 +129,12 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
         page.once('did-finish-load', () => {
           if (entry !== consent) return
           entry.ready = true
-          publish({ loading: false, fingerprint })
+          publish({ loading: false, fingerprint, revoked })
           layout()
         })
         view.setVisible(false)
         win.contentView.addChildView(view)
-        publish({ loading: true, fingerprint })
+        publish({ loading: true, fingerprint, revoked })
         page.loadURL(value).catch(error => {
           if (entry === consent && !(error.code === 'ERR_ABORTED' && page.isLoadingMainFrame())) cancel()
         })

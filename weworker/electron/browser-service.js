@@ -244,7 +244,7 @@ export async function createDesktopBrowserService({
     // Unknown is not a logout. Login and takeover still require explicit success.
     return result
   }
-  const allocate = async (input, internal = false, requestSignal) => {
+  const allocate = async (input, internal = false, requestSignal, recovery) => {
     if (tasks.size >= 32 || [...tasks.values()].some(task => task.grant.taskId === input.taskId)) {
       fail('HOST_BUSY', 'Task is already active.')
     }
@@ -310,14 +310,20 @@ export async function createDesktopBrowserService({
     if (device && manifest && !internal && requestSignal && grant.manageAccount && !grant.write && !grant.resumed) {
       const revision = selectionRevision
       const current = () => !task.released && task.isCurrent() && revision === selectionRevision
-        && mode() === 'embedded' && siteFor(grant)?.name === manifest.name && !accounts.active(manifest.name)
+        && mode() === 'embedded' && siteFor(grant)?.name === manifest.name && !accounts.active(manifest.name) && !drawers.has(manifest.name)
       // An explicitly selected website account always wins. Never substitute
       // a device identity for it, or mix browser cookies with a managed read.
       if (!accounts.active(manifest.name) && !drawers.has(manifest.name)) {
-        task.deviceRead = await device.bind(manifest, grant, requestSignal, current)
+        const attempt = recovery ?? {}
+        task.deviceRead = await device.bind(manifest, grant, requestSignal, current, attempt)
+        if (task.deviceRead) {
+          task.deviceAttempt = attempt
+          task.deviceCurrent = current
+        }
         task.needsLogin = !task.deviceRead && task.isCurrent() && device.independent(manifest) && !!manifest.auth.check?.command
       }
     }
+    if (recovery && !task.deviceRead) fail('HOST_BINDING_CHANGED', '查询身份已变化。')
     if (!internal && grant.manageAccount) task.beginManual = () => {
       const restore = suspendAccount(task)
       if (enrolling.get(grant.siteName) === grant.accountId) enrolling.delete(grant.siteName)
@@ -354,7 +360,7 @@ export async function createDesktopBrowserService({
         if (task.released || requestSignal?.aborted || !task.isCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
       } catch (error) { task.close(); throw error }
     }
-    return { id: task.id, env: { ...channel.env, ...(official && { WEBCLI_HOST_USER_READ: '1' }), WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
+    return { id: task.id, ...(task.deviceRead && { deviceRead: true }), env: { ...channel.env, ...(official && { WEBCLI_HOST_USER_READ: '1' }), WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
       ...(stateDir ? { WEBCLI_HOST_STATE_DIR: stateDir } : {}) } }
   }
   const login = async task => {
@@ -383,6 +389,23 @@ export async function createDesktopBrowserService({
   const broker = await sdk.listenBrowserHost('/webcli/desktop/v1', async (request, signal) => {
     if (request.status === true) return { mode: mode() }
     if (request.release) { tasks.get(request.release)?.close(); return { ok: true } }
+    if (request.finishDevice) {
+      const task = get(request.finishDevice)
+      const attempt = task.deviceAttempt
+      if (!attempt || !task.deviceCurrent() || task.pending || task.grant.write !== false) {
+        fail('HOST_BINDING_CHANGED', '查询已变化。')
+      }
+      if (!attempt.failure) return { ok: true }
+      if (attempt.renewed || attempt.prompted) fail(attempt.failure, '统一登录未通过。')
+      // Only the main process can record an expired read. Close its channel
+      // before waiting for consent. Never accept replacement arguments.
+      attempt.renewed = true
+      delete attempt.failure
+      task.close()
+      const next = await allocate({ ...task.grant, taskId: randomUUID() }, false, signal, attempt)
+      if (signal.aborted) get(next.id).close()
+      return next
+    }
     if (request.login) {
       const task = get(request.login)
       signal.addEventListener('abort', task.close, { once: true })

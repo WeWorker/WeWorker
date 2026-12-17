@@ -91,7 +91,9 @@ function ConsentPage({ entry, api }) {
         <Tool label="关闭授权页并取消连接" onClick={() => command('close')}><X size={17} /></Tool>
       </header>
       <div className="browser-drawer__identity">
+        {entry.revoked && '上次 OA 授权已撤销。'}
         {entry.fingerprint ? <>请核对设备指纹 <code>{entry.fingerprint}</code>，一致后再授权。</> : '正在准备本机授权…'}
+        <div>授权成功后会自动继续等待中的查询，关闭此页可取消。</div>
       </div>
       <div className="browser-drawer__page" ref={slot} aria-busy={entry.loading}>
         {entry.loading && <div className="browser-drawer__welcome" role="status">正在打开官方授权页…</div>}

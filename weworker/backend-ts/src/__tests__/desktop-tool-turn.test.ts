@@ -171,3 +171,13 @@ describe('desktop tool authorization', () => {
     expect(isWebcliCall('Read', { command: 'webgo call sample.update' })).toBe(false)
   })
 })
+
+it('closing the drawer suppresses follow-up prompts only for this chat turn', async () => {
+  const { turn, dispatch } = fixture('full', 'read')
+  dispatch.mockRejectedValueOnce({ code: 'HOST_DEVICE_CANCELLED' })
+  expect((await turn.prepare(request, 'one'))!(request, false)).toBe(true)
+  expect(await turn.call(request, 'work')).toEqual({ error: '已取消统一登录，未继续查询。' })
+  expect((await turn.prepare(request, 'two'))!(request, false)).toBe(true)
+  await turn.call(request, 'work')
+  expect(dispatch.mock.calls.map(call => call[3]?.suppressDevicePrompt)).toEqual([false, true])
+})
