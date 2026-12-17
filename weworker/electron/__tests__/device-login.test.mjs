@@ -216,6 +216,51 @@ test('a foreground read opens the settings drawer on first use, expiry and logou
   }
 })
 
+test('issuer-verified reads open a fresh grant per task and still honor logout and recovery', async () => {
+  const { driver, bind, device, calls } = fixture('active', 0)
+  driver.verifiesGrantOnOpen = true
+  driver.status = async () => { calls.push('status'); return 'active' }
+  await bind()
+  await bind()
+  assert.deepEqual(calls, ['ticket', 'ticket'])
+  await device.bind({ name: 'example.org' }, { runner: 'background', write: false },
+    new AbortController().signal, () => true, { renewed: true })
+  assert.deepEqual(calls.slice(2), ['status', 'ticket'])
+  driver.logout = async () => assert.fail()
+  const closing = device.logout(() => assert.fail())
+  await assert.rejects(bind(), { code: 'HOST_DEVICE_UNAVAILABLE' })
+  await closing
+  assert.deepEqual(calls.slice(4), ['prompt'])
+})
+
+test('issuer refusal rechecks renewable state once and never prompts for other failures', async () => {
+  for (const code of ['HOST_DEVICE_EXPIRED', 'HOST_DEVICE_REVOKED', 'HOST_DEVICE_DISABLED',
+    'HOST_ACCESS_DENIED', 'HOST_DEVICE_NETWORK', 'HOST_IDENTITY_MISMATCH', 'HOST_DEVICE_UNAVAILABLE']) {
+    const { driver, calls, bind } = fixture()
+    driver.verifiesGrantOnOpen = true
+    driver.status = async () => { calls.push('status'); return 'none' }
+    driver.open = async () => { calls.push('ticket'); throw Object.assign(Error(), { code }) }
+    await assert.rejects(bind(), { code })
+    assert.deepEqual(calls, ['HOST_DEVICE_EXPIRED', 'HOST_DEVICE_REVOKED'].includes(code)
+      ? ['ticket', 'status', 'fingerprint', 'consent', 'ticket'] : ['ticket'])
+  }
+})
+
+test('issuer verification joins existing consent and respects dismissal', async () => {
+  const { driver, calls, device, bind } = fixture('revoked')
+  driver.verifiesGrantOnOpen = true
+  let finish
+  driver.authorize = () => new Promise(resolve => { finish = resolve })
+  const connected = device.connect()
+  const pending = bind()
+  await assert.rejects(bind({ suppressDevicePrompt: true }), { code: 'HOST_DEVICE_CANCELLED' })
+  assert.deepEqual(calls, ['fingerprint'])
+  finish()
+  await connected
+  assert.equal(await (await pending)(), 'verified')
+  assert.deepEqual(calls, ['fingerprint', 'ticket'])
+})
+
 test('a stale preflight recovers once, never on network, permission or identity errors', async () => {
   for (const code of ['HOST_DEVICE_EXPIRED', 'HOST_DEVICE_REVOKED', 'HOST_ACCESS_DENIED', 'HOST_DEVICE_NETWORK', 'HOST_IDENTITY_MISMATCH']) {
     const { driver, bind, calls } = fixture('active')

@@ -98,8 +98,7 @@ export function deviceLogin(driver, dialog, openConsent) {
       const guard = () => {
         if (signal.aborted || !current() || generation !== epoch) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
       }
-      const acquire = async () => {
-        guard()
+      const ensureConnected = async () => {
         const { state } = await status()
         guard()
         if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
@@ -111,12 +110,23 @@ export function deviceLogin(driver, dialog, openConsent) {
           await connect(signal, state === 'waiting' ? undefined : state)
           guard()
         }
+      }
+      const acquire = async (checkStatus = true) => {
+        guard()
+        if (checkStatus) {
+          await ensureConnected()
+          guard()
+        }
         const read = await driver.open(rule, signal, attempt)
         guard()
         return read
       }
       let read
-      try { read = await acquire() } catch (error) {
+      // An opt-in driver validates the grant with the issuer on every open.
+      // Never cache a credential or bypass an in-flight consent or recovery.
+      const direct = driver.verifiesGrantOnOpen === true && !pending && !checking && !exiting
+        && !attempt.renewed && !attempt.prompted
+      try { read = await acquire(!direct) } catch (error) {
         // Authorization may expire between status and ticket/identity lookup.
         if (!expired(error.code) || attempt.renewed || attempt.prompted) throw error
         attempt.renewed = true
