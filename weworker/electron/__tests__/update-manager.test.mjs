@@ -10,17 +10,23 @@ const source = fs.readFileSync(new URL('../update-manager.js', import.meta.url),
   .replace(/^import .*\r?\n/gm, '')
   .replace('export class UpdateManager', 'class UpdateManager')
 
-function setup({ check, download } = {}) {
-  const calls = { checks: [], downloads: [] }
+function setup({ check, download, beforeInstall, onInstallFailure, platform = 'win32' } = {}) {
+  const calls = { checks: [], downloads: [], installs: [], states: [] }
   const autoUpdater = new EventEmitter()
+  autoUpdater.quitAndInstall = (...args) => calls.installs.push(args)
   let activeSource
   autoUpdater.setFeedURL = ({ url }) => { activeSource = url.includes('github.com') ? 'github' : 'mirror' }
   autoUpdater.checkForUpdates = async () => {
     calls.checks.push(activeSource)
     try {
-      const version = await check?.(activeSource) || '1.0.1'
+      autoUpdater.emit('checking-for-update')
+      const version = await check?.(activeSource) ?? '1.0.1'
+      if (version === false) {
+        autoUpdater.emit('update-not-available', { version: '1.0.0' })
+        return { isUpdateAvailable: false }
+      }
       autoUpdater.emit('update-available', { version })
-      return { updateInfo: { version } }
+      return { isUpdateAvailable: true, updateInfo: { version } }
     } catch (error) {
       autoUpdater.emit('error', error)
       throw error
@@ -40,7 +46,7 @@ function setup({ check, download } = {}) {
     app: { isPackaged: true, getPath: () => '.', getVersion: () => '1.0.0' },
     fs: { existsSync: () => false },
     path,
-    process: { platform: 'win32', arch: 'x64' },
+    process: { platform, arch: 'x64' },
     updater: { autoUpdater },
     normalizeUpdateSettings,
     deploymentRaw: {
@@ -53,10 +59,13 @@ function setup({ check, download } = {}) {
     },
     deploymentConfigModule: { normalizeDeploymentConfig: value => value },
   })
-  const manager = new UpdateManager()
+  const manager = new UpdateManager({ beforeInstall, onInstallFailure, getWindow: () => ({
+    isDestroyed: () => false,
+    webContents: { send: (_, state) => calls.states.push(state.status) },
+  }) })
   manager.settings.autoCheckEnabled = false
   manager.start()
-  return { manager, calls }
+  return { manager, calls, autoUpdater }
 }
 
 test('uses the first configured source when its update check succeeds', async () => {
@@ -100,7 +109,11 @@ test('retries download from the next source when the active source installer fai
     },
   })
   await manager.checkForUpdates()
+  calls.states.length = 0
   const state = await manager.downloadUpdate()
+  assert.equal(calls.states.at(-1), 'downloaded')
+  assert.ok(calls.states.length >= 3)
+  assert.ok(calls.states.slice(0, -1).every(status => status === 'downloading'))
   assert.equal(state.status, 'downloaded')
   assert.equal(state.activeUpdateSource.id, 'github')
   assert.deepEqual(calls.checks, ['mirror', 'github'])
@@ -116,4 +129,88 @@ test('reports failure when installers from both sources cannot be downloaded', a
   assert.equal(state.sourceErrors.length, 2)
   assert.match(state.error, /所有更新源下载失败/)
   assert.deepEqual(calls.downloads, ['mirror', 'github'])
+})
+
+test('download is opt-in, progress is not readiness, and checks cannot displace restart', async () => {
+  let finish
+  const { manager, autoUpdater, calls } = setup({ download: () => new Promise(resolve => { finish = resolve }) })
+  assert.equal(autoUpdater.autoDownload, false)
+  assert.equal(autoUpdater.autoInstallOnAppQuit, false)
+  await manager.runScheduledCheck('startup')
+  assert.deepEqual(calls.downloads, [])
+  const download = manager.downloadUpdate()
+  autoUpdater.emit('download-progress', { percent: 100 })
+  assert.equal((await manager.installUpdate()).status, 'downloading')
+  await manager.downloadUpdate()
+  assert.deepEqual(calls.downloads, ['mirror'])
+  finish()
+  await download
+  await manager.runScheduledCheck('interval')
+  await manager.checkForUpdates()
+  autoUpdater.emit('download-progress', { percent: 12 })
+  assert.equal(manager.getState().status, 'downloaded')
+  assert.deepEqual(calls.checks, ['mirror'])
+  assert.deepEqual(calls.installs, [])
+})
+
+test('retry rechecks the sources and skips a fallback without a newer version', async () => {
+  let offline = true
+  const { manager, calls } = setup({
+    download: async () => { if (offline) throw new Error('offline') },
+    check: source => source === 'github' ? false : '1.0.1',
+  })
+  await manager.checkForUpdates()
+  assert.equal((await manager.downloadUpdate()).errorStage, 'download')
+  await manager.runScheduledCheck('interval')
+  assert.equal(manager.getState().errorStage, 'download')
+  offline = false
+  assert.equal((await manager.downloadUpdate()).status, 'downloaded')
+  assert.deepEqual(calls.downloads, ['mirror', 'mirror'])
+  assert.deepEqual(calls.checks, ['mirror', 'github', 'mirror'])
+})
+
+for (const platform of ['win32', 'darwin']) {
+  test(`${platform}: only one restart after cleanup, with silent NSIS flags on Windows`, async () => {
+    let finish
+    const { manager, calls } = setup({ platform, beforeInstall: () => new Promise(resolve => { finish = resolve }) })
+    await manager.checkForUpdates()
+    await manager.downloadUpdate()
+    const install = manager.installUpdate()
+    assert.equal((await manager.installUpdate()).status, 'installing')
+    await manager.runScheduledCheck('interval')
+    assert.deepEqual(calls.installs, [])
+    finish()
+    await install
+    assert.deepEqual(calls.installs, [platform === 'win32' ? [true, true] : []])
+  })
+}
+
+test('failed install preparation leaves a retryable restart action', async () => {
+  let fail = true
+  const { manager, calls } = setup({ beforeInstall: async () => { if (fail) throw new Error('not ready') } })
+  await manager.checkForUpdates()
+  await manager.downloadUpdate()
+  const state = await manager.installUpdate()
+  assert.equal(state.status, 'downloaded')
+  assert.equal(state.errorStage, 'install')
+  assert.deepEqual(calls.installs, [])
+  fail = false
+  await manager.installUpdate()
+  assert.deepEqual(calls.installs, [[true, true]])
+})
+
+test('installer errors restore services once before enabling another restart', async () => {
+  let recoveries = 0
+  const { manager, autoUpdater, calls } = setup({ onInstallFailure: () => { recoveries++ } })
+  await manager.checkForUpdates()
+  await manager.downloadUpdate()
+  await manager.installUpdate()
+  autoUpdater.emit('error', new Error('installer unavailable'))
+  autoUpdater.emit('error', new Error('duplicate error'))
+  await manager.installUpdate()
+  await manager.installRecovery
+  assert.equal(recoveries, 1)
+  assert.equal(manager.getState().status, 'downloaded')
+  assert.equal(manager.getState().errorStage, 'install')
+  assert.equal(calls.installs.length, 1)
 })
