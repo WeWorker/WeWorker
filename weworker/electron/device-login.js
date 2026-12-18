@@ -175,6 +175,19 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked) {
     // Whether the site may share the device identity at all. The site's own
     // policy answers, never the command that happens to ask.
     shares: (site, grant) => Boolean(siteSession(site, grant)),
+    // Whether the deployment could run this operation with the device identity
+    // at all: it has a browser session for the command, a reader of the site
+    // alone, or a reviewed background rule for it. The provider is asked for
+    // the rule only, so nothing here issues a ticket or opens a consent. A
+    // policy that refuses the package or the command throws, as it does when
+    // asked to run: that is not a site the device identity never serves.
+    serves: (site, grant) => {
+      if (!site || grant.write !== false) return false
+      const session = typeof driver.browserSession === 'function' ? driver.browserSession(site, grant) : undefined
+      const shared = siteSession(site, grant)
+      const rule = typeof driver.rule === 'function' ? driver.rule(site, grant) : undefined
+      return Boolean(session || shared || rule)
+    },
     async bind(site, grant, signal, current, attempt = {}) {
       if (grant.write !== false || grant.runner !== 'background' || !site || !signal) return
       const rule = driver.rule(site, grant)

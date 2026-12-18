@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import * as sdk from '../../../webcli/browser-host.js'
 import { createDesktopBrowserService } from '../browser-service.js'
 import { websiteAccounts } from '../browser-accounts.js'
-import { bindSession } from '../browser-session.js'
+import { bindSession, digest } from '../browser-session.js'
 
 // A managed session may reach the drawer or a query only after the host has
 // proved, in the process that hands it over, the current authorization and the
@@ -35,7 +35,10 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
     answer: undefined, unreadable: false, noProbe: false, plain: [], direct: [],
     // The browser mode the host reads, sites whose policy approves no sharing,
     // a site exchange that follows nobody, and a hold inside the page probe.
-    mode: undefined, solo: [], noExchange: false, probeHold: undefined }
+    mode: undefined, solo: [], noExchange: false, probeHold: undefined,
+    // A site the provider lists as signing in on its own, sites it has no
+    // browser session for at all, and commands whose package its policy refuses.
+    independent: false, alone: [], refuse: [] }
   f.electron = { session: { fromPartition(partition) {
     partitions.push(partition)
     const jar = f.jars.get(partition) || (f.jars.set(partition, new Map()), f.jars.get(partition))
@@ -110,17 +113,27 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
     if (f.noProbe) delete session.probe
     return session
   }
+  // A policy that refuses the package or the command throws, as the pinned one does.
+  const refused = (site, grant) => {
+    if (f.refuse.includes(grant.toolId)) throw Object.assign(Error('package'), { code: 'HOST_BINDING_CHANGED' })
+  }
   f.identity = {
-    status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => false,
+    status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => f.independent === true,
     // An audited background read: one ticket per request, never a partition.
-    rule: (site, grant) => grant.write === false && f.direct.includes(grant.toolId) ? {} : undefined,
+    rule: (site, grant) => {
+      refused(site, grant)
+      return grant.write === false && f.direct.includes(grant.toolId) ? {} : undefined
+    },
     open: async () => { f.audited++; return async () => ({ ok: true, status: 200, redirected: false, headers: {}, url: 'https://example.com/api', body: '{}' }) },
     authorize: async () => { f.consents++; f.state = 'active' },
     logout: async () => { f.state = 'revoked' },
     // Without a command the site alone is asked: only a site whose policy
     // approves sharing answers then.
-    browserSession: (site, grant) => grant.write === false && !(grant.toolId === undefined && f.solo.includes(site.name))
-      && !f.plain.includes(grant.toolId) ? browserSession(site) : undefined,
+    browserSession: (site, grant) => {
+      if (grant.write === false) refused(site, grant)
+      return grant.write === false && !f.alone.includes(site.name) && !(grant.toolId === undefined && f.solo.includes(site.name))
+        && !f.plain.includes(grant.toolId) ? browserSession(site) : undefined
+    },
   }
   return f
 }
@@ -961,4 +974,412 @@ test('S02 a page probe that is interrupted while it waits is followed by nothing
     const row = await site()
     assert.deepEqual([row.accounts.length, row.browserProfile === page.drawer.accountId], [1, true], choice)
   }
+})
+
+// S02-R2: an identity still being chosen when the account, the conversation,
+// the browser mode or the device authorization changes; a site the provider
+// has nothing for; and a managed account the user disconnects.
+
+// A page opened before any account existed, with somebody signed in to it by
+// hand, and a valid authorization again: a temporary browse the device
+// identity may take over only while the provider's reader says nobody signed
+// in there. The page is closed; its account stays selected.
+async function signedInPage() {
+  const f = lifecycleFixture()
+  f.state = 'none'
+  const h = await lifecycleHost(f, { checkCommand: async () => false })
+  const page = await h.open()
+  assert.equal(shown(page), null)
+  const temporary = page.drawer.accountId
+  const { partition } = page.drawer.session
+  f.jars.get(partition).set('site', 'manual')
+  page.drawer.close()
+  f.state = 'active'
+  return { ...h, f, temporary, partition }
+}
+
+// Two accounts of one site: a temporary page and, beside it, an independent
+// account the user signed in to earlier. The page is what was browsed last.
+function pageBesideAccount() {
+  const f = lifecycleFixture()
+  f.state = 'none'
+  const preset = websiteAccounts(f.stateDir, 'public')
+  const own = preset.pending('example.com'), temporary = preset.pending('example.com')
+  preset.browse('example.com', temporary)
+  preset.verify('example.com', own, 'manual')
+  const file = path.join(f.stateDir, 'accounts-' + digest('public') + '.json')
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+  stored.records[0][1].selected = temporary
+  fs.writeFileSync(file, JSON.stringify(stored))
+  f.jars.set(partitionOf(f, own), new Map([['site', 'manual']]))
+  return { f, own, temporary }
+}
+
+test('S02-R2 a page answered after its account was disconnected issues nothing: the late answer keeps no account, asks no ticket and reaches no channel', async t => {
+  // What the provider's reader says about the page once it is released: the
+  // user who signed in to it by hand, or nobody. Nothing of the site runs
+  // while the page is asked, so the user's disconnect goes through either way.
+  const seen = []
+  for (const signedIn of [true, false]) {
+    const { f, host, read, release, site, observed, temporary, partition } = await signedInPage()
+    t.after(() => { f.probeHold?.resolve(); host.close() })
+    if (!signedIn) f.jars.get(partition).clear()
+    f.probeHold = Promise.withResolvers()
+    const before = [f.entered + f.audited, f.sets.length, observed.length]
+    const query = settled(read())
+    await until(() => f.probed === 1, 'the page was asked')
+    assert.equal((await host.siteAuth('disconnect', { site: 'example.com', browserProfile: temporary })).status, 'disconnected')
+    f.probeHold.resolve()
+    const late = await query
+    const row = await site()
+    if (!late.error) await release(late)
+    // A disconnect retires the reference and erases nothing: the page's own session stays as it was.
+    seen.push({ signedIn, error: late.error?.code, deviceRead: late.deviceRead, ticketsAsked: f.entered + f.audited - before[0],
+      written: f.sets.length - before[1], channels: observed.length - before[2], tasks: host.tasks().length,
+      accounts: row.accounts.length, selected: row.browserProfile ?? null, session: [...f.jars.get(partition)].map(([name]) => name).join() })
+  }
+  assert.deepEqual(seen, [
+    { signedIn: true, error: 'HOST_BINDING_CHANGED', deviceRead: undefined, ticketsAsked: 0, written: 0, channels: 0, tasks: 0, accounts: 0, selected: null, session: 'site' },
+    { signedIn: false, error: 'HOST_BINDING_CHANGED', deviceRead: undefined, ticketsAsked: 0, written: 0, channels: 0, tasks: 0, accounts: 0, selected: null, session: '' },
+  ])
+})
+
+test('S02-R2 a conversation that moves away and back while a page is asked ends that query as well: the selection is not read as the same account it was', async t => {
+  for (const back of [false, true]) {
+    const { f, host, read, release, site, observed, temporary } = await signedInPage()
+    t.after(() => { f.probeHold?.resolve(); host.close() })
+    f.probeHold = Promise.withResolvers()
+    const before = [f.entered + f.audited, f.sets.length, observed.length]
+    const query = settled(read())
+    await until(() => f.probed === 1, 'the page was asked')
+    host.select('another conversation')
+    if (back) host.select('one')
+    f.probeHold.resolve()
+    const late = await query
+    host.select('one')
+    if (!late.error) await release(late)
+    const row = await site()
+    // The page stays what it was: a temporary browse, selected, with the session it had.
+    assert.deepEqual({ back, error: late.error?.code, ticketsAsked: f.entered + f.audited - before[0], written: f.sets.length - before[1],
+      channels: observed.length - before[2], tasks: host.tasks().length, accounts: row.accounts.length, selected: row.browserProfile,
+      temporary: websiteAccounts(f.stateDir, 'public').isTemporary('example.com', temporary) },
+    { back, error: 'HOST_BINDING_CHANGED', ticketsAsked: 0, written: 0, channels: 0, tasks: 0, accounts: 1, selected: temporary, temporary: true })
+  }
+})
+
+test('S02-R2 a choice made while a page is asked takes effect, and the answer asked of the page before it is dropped; the account chosen serves the next query', async t => {
+  // The user moves the site to another account, or chooses the page itself:
+  // the same account by ID, no longer a temporary browse.
+  for (const choice of ['another account', 'the page itself']) {
+    const { f, own, temporary } = pageBesideAccount()
+    const chosen = choice === 'the page itself' ? temporary : own
+    const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+    t.after(() => { f.probeHold?.resolve(); host.close() })
+    const page = await open()
+    assert.deepEqual([shown(page), page.drawer.accountId === temporary], [null, true])
+    f.jars.get(page.drawer.session.partition).set('site', 'manual')
+    page.drawer.close()
+    f.state = 'active'
+    f.probeHold = Promise.withResolvers()
+    const before = [f.entered + f.audited, f.sets.length, observed.length, f.probed]
+    const query = settled(read())
+    await until(() => f.probed === before[3] + 1, 'the page was asked')
+    // Nothing of the site runs while the page is asked, so the choice goes through.
+    assert.equal((await host.siteAuth('select_account', { site: 'example.com', browserProfile: chosen })).status, 'selected')
+    f.probeHold.resolve()
+    const late = await query
+    const row = await site()
+    assert.deepEqual({ choice, error: late.error?.code, ticketsAsked: f.entered + f.audited - before[0], written: f.sets.length - before[1],
+      channels: observed.length - before[2], tasks: host.tasks().length, accounts: row.accounts.length, selected: row.browserProfile === chosen },
+    { choice, error: 'HOST_BINDING_CHANGED', ticketsAsked: 0, written: 0, channels: 0, tasks: 0, accounts: 2, selected: true })
+    // The account chosen serves the site now, on its own session and without
+    // the device. Nothing is asked about the page again.
+    f.probeHold = undefined
+    const next = await read()
+    assert.equal(next.error, undefined, choice)
+    assert.equal(next.deviceRead, undefined)
+    await release(next)
+    assert.deepEqual([observed.at(-1)[1] === partitionOf(f, chosen), f.probed - before[3] - 1, f.entered + f.audited - before[0], host.tasks().length],
+      [true, 0, 0, 0], choice)
+  }
+})
+
+test('S02-R2 a mode change, a logout or a revocation seen while a signed-in page is asked ends the query before its answer is used; the next query, with things as they were, succeeds', async t => {
+  for (const [choice, act, restore] of [
+    ['browser mode changes', f => { f.mode = 'dedicated' }, f => { f.mode = undefined }],
+    ['device authorization is logged out', async (f, host) => { f.response = 1; await host.siteAuth('logout_device', {}) }, f => { f.state = 'active' }],
+    ['a revocation is seen by the status', async (f, host) => { f.state = 'revoked'; await host.siteAuth('status', {}) }, f => { f.state = 'active' }],
+  ]) {
+    const { f, host, read, release, site, observed, temporary, partition } = await signedInPage()
+    t.after(() => { f.probeHold?.resolve(); host.close() })
+    f.probeHold = Promise.withResolvers()
+    const before = [f.entered + f.audited, f.sets.length, observed.length]
+    const query = settled(read())
+    await until(() => f.probed === 1, 'the page was asked')
+    await act(f, host)
+    f.probeHold.resolve()
+    const late = await query
+    const row = await site()
+    assert.deepEqual({ choice, error: late.error?.code, deviceRead: late.deviceRead, ticketsAsked: f.entered + f.audited - before[0],
+      written: f.sets.length - before[1], channels: observed.length - before[2], tasks: host.tasks().length,
+      accounts: row.accounts.length, selected: row.browserProfile },
+    { choice, error: 'HOST_BINDING_CHANGED', deviceRead: undefined, ticketsAsked: 0, written: 0, channels: 0, tasks: 0, accounts: 1, selected: temporary }, choice)
+    // The page is still a temporary browse with the session it had.
+    assert.deepEqual([websiteAccounts(f.stateDir, 'public').isTemporary('example.com', temporary), f.jars.get(partition)], [true, new Map([['site', 'manual']])], choice)
+    // With things as they were, the next query is answered as before: the page
+    // was signed in to by hand, so it is kept and serves the query itself.
+    restore(f)
+    f.probeHold = undefined
+    const next = await read()
+    assert.equal(next.error, undefined, choice)
+    assert.equal(next.deviceRead, undefined)
+    await release(next)
+    const kept = await site()
+    assert.deepEqual([f.entered + f.audited - before[0], f.sets.length - before[1], kept.browserProfile === temporary, kept.accounts.length, host.tasks().length],
+      [0, 0, true, 1, 0], choice)
+  }
+})
+
+test('S02-R2 a disconnect or a choice refused because the site is busy leaves the selection as it was, and the page asked meanwhile serves its query as before', async t => {
+  for (const action of ['disconnect', 'select_account']) {
+    const { f, own, temporary } = pageBesideAccount()
+    const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+    t.after(() => { f.probeHold?.resolve(); host.close() })
+    const page = await open()
+    f.jars.get(page.drawer.session.partition).set('site', 'manual')
+    page.drawer.close()
+    f.state = 'active'
+    // A write of the site still holds its channel, so the site is busy.
+    const running = await read('example.com', { tool: 'example.com.write', toolId: 'example.com.write', write: true, writeAuthorized: true })
+    assert.equal(running.error, undefined, JSON.stringify({ action, ...running, env: undefined }))
+    f.probeHold = Promise.withResolvers()
+    const before = [f.entered + f.audited, f.sets.length, observed.length, f.probed]
+    const query = settled(read())
+    await until(() => f.probed === before[3] + 1, 'the page was asked')
+    await assert.rejects(host.siteAuth(action, { site: 'example.com', browserProfile: action === 'disconnect' ? temporary : own }), { code: 'HOST_BUSY' })
+    // The refusal changed nothing: the page is still the selected account, and still a temporary browse.
+    const row = await site()
+    assert.deepEqual([row.browserProfile, row.accounts.length, websiteAccounts(f.stateDir, 'public').isTemporary('example.com', temporary)], [temporary, 2, true], action)
+    await release(running)
+    f.probeHold.resolve()
+    const late = await query
+    assert.equal(late.error, undefined, action)
+    await release(late)
+    // Nobody ended the query: the page was signed in to by hand, so it is kept
+    // and served the query there, with nothing asked of the device.
+    const kept = await site()
+    assert.deepEqual([late.deviceRead, f.entered + f.audited - before[0], f.sets.length - before[1], observed.length - before[2], kept.browserProfile === temporary,
+      websiteAccounts(f.stateDir, 'public').isTemporary('example.com', temporary), host.tasks().length],
+    [undefined, 0, 0, 1, true, false, 0], action)
+  }
+})
+
+test('S02-R2 with the provider installed and the switch on, a site the device identity never serves keeps its own sign-in: a page somebody signed in to is not asked of the provider', async t => {
+  // The provider has neither a browser session nor a reviewed rule for this
+  // command, and no reader of the site alone. Whether it lists the site as one
+  // that signs in by itself makes no difference to that.
+  const seen = []
+  for (const independent of [false, true]) {
+    const f = lifecycleFixture()
+    Object.assign(f, { plain: ['example.com.read'], solo: ['example.com'], direct: [], independent })
+    f.state = 'none'
+    const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+    t.after(() => host.close())
+    const page = await open()
+    const temporary = page.drawer.accountId
+    const { partition } = page.drawer.session
+    f.jars.get(partition).set('site', 'manual')
+    page.drawer.close()
+    f.state = 'active'
+    const before = [f.entered + f.audited, f.sets.length, observed.length]
+    const query = await settled(read())
+    if (!query.error) await release(query)
+    const row = await site()
+    seen.push({ independent, error: query.error?.code, deviceRead: query.deviceRead, probed: f.probed, ticketsAsked: f.entered + f.audited - before[0],
+      consents: f.consents, written: f.sets.length - before[1], channels: observed.length - before[2],
+      place: observed.length === before[2] ? 'none' : observed.at(-1)?.[1] === partition ? 'the page' : 'another',
+      tasks: host.tasks().length, selected: row.browserProfile === temporary ? 'the page' : 'another account', accounts: row.accounts.length })
+  }
+  assert.deepEqual(seen, [
+    // The query runs on the page's own session, as before the provider was
+    // asked about pages: nothing is asked of the provider or of the device.
+    { independent: false, error: undefined, deviceRead: undefined, probed: 0, ticketsAsked: 0, consents: 0, written: 0, channels: 1, place: 'the page',
+      tasks: 0, selected: 'the page', accounts: 1 },
+    // A site that signs in by itself is led to its own login page, which this
+    // host cannot open; the provider is not asked to prove anything first.
+    { independent: true, error: 'HOST_LOGIN_CANCELLED', deviceRead: undefined, probed: 0, ticketsAsked: 0, consents: 0, written: 0, channels: 1, place: 'the page',
+      tasks: 0, selected: 'the page', accounts: 1 },
+  ])
+})
+
+test('S02-R2 a policy that refuses the package of a command is not a site without device identity: a temporary page is not handed to that command', async t => {
+  const f = lifecycleFixture()
+  f.refuse = ['example.com.read']
+  f.state = 'none'
+  const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+  t.after(() => host.close())
+  const page = await open()
+  f.jars.get(page.drawer.session.partition).set('site', 'manual')
+  page.drawer.close()
+  f.state = 'active'
+  const before = [f.entered + f.audited, f.sets.length, observed.length]
+  const query = await settled(read())
+  if (!query.error) await release(query)
+  // The refusal is reported, as it is when the device identity is asked to run
+  // the command; it does not pass as a site the provider never serves.
+  assert.deepEqual([query.error?.code, f.entered + f.audited - before[0], f.sets.length - before[1], observed.length - before[2], host.tasks().length],
+    ['HOST_BINDING_CHANGED', 0, 0, 0, 0])
+  assert.equal((await site()).browserProfile, page.drawer.accountId)
+})
+
+test('S02-R2 one host and one provider serve a sharing site and a site they have nothing for: each keeps its own account, and a disconnect on one leaves the other as it was', async t => {
+  const names = ['example.com', 'solo.example.org']
+  const f = lifecycleFixture({ names })
+  f.alone = [names[1]]
+  const { host, read, release, site, open, observed } = await lifecycleHost(f)
+  t.after(() => host.close())
+  // The sharing site is signed in by the device identity when it is first opened.
+  const signed = await open(names[0])
+  assert.equal(shown(signed), 'fixture')
+  const managed = signed.drawer.accountId
+  signed.drawer.close()
+  // The other one opens as an ordinary page; somebody signs in to it by hand.
+  const page = await open(names[1])
+  assert.equal(shown(page), null)
+  const own = page.drawer.accountId
+  const { partition } = page.drawer.session
+  f.jars.get(partition).set('site', 'manual')
+  page.drawer.close()
+  // Alternating: each keeps its identity, and only the sharing site asks the device.
+  const before = [f.entered + f.audited, f.probed]
+  const shared = await read(names[0])
+  assert.equal(shared.deviceRead, true, JSON.stringify({ ...shared, env: undefined }))
+  await release(shared)
+  const manual = await read(names[1])
+  assert.equal(manual.error, undefined, JSON.stringify({ ...manual, env: undefined }))
+  assert.equal(manual.deviceRead, undefined)
+  await release(manual)
+  assert.equal(observed.at(-1)[1], partition)
+  const again = await open(names[0])
+  assert.deepEqual([shown(again), again.drawer.accountId === managed], ['fixture', true])
+  again.drawer.close()
+  const mine = await open(names[1])
+  assert.deepEqual([shown(mine), mine.drawer.accountId === own], ['manual', true])
+  mine.drawer.close()
+  // Neither page is asked about: a managed account is proved by the device
+  // session alone, and the other site never uses the device identity.
+  assert.deepEqual([(await site(names[0])).browserProfile, (await site(names[1])).browserProfile, f.probed - before[1], f.consents], [managed, own, 0, 0])
+  // Disconnecting the managed account of the sharing site ends that alone: the
+  // manual account of the other site still serves its query, and the device
+  // authorization is as it was.
+  const tickets = f.entered + f.audited
+  assert.equal((await host.siteAuth('disconnect', { site: names[0], browserProfile: managed })).status, 'disconnected')
+  const still = await read(names[1])
+  assert.equal(still.error, undefined, JSON.stringify({ ...still, env: undefined }))
+  await release(still)
+  assert.deepEqual([observed.at(-1)[1] === partition, f.entered + f.audited - tickets, f.state, host.tasks().length], [true, 0, 'active', 0])
+  // The other way round as well, and the sharing site stays disconnected.
+  assert.equal((await host.siteAuth('disconnect', { site: names[1], browserProfile: own })).status, 'disconnected')
+  assert.deepEqual([(await site(names[0])).accounts.length, (await site(names[1])).accounts.length, shown(await open(names[0])), f.entered + f.audited - tickets],
+    [0, 0, 'HOST_ACCOUNT_UNAVAILABLE', 0])
+})
+
+test('S02-R2 the last managed account, disconnected by the user, is not connected again: reopening the site and querying it, in this host or a rebuilt one, keep it disconnected', async t => {
+  // Two ways back to the site, the drawer first or a query first, each in the
+  // host that saw the disconnect and in one rebuilt on the same data directory.
+  for (const rebuilt of [false, true]) for (const first of ['drawer', 'query']) {
+    const f = lifecycleFixture()
+    let h = await lifecycleHost(f)
+    t.after(() => h.host.close())
+    const signed = await h.open()
+    assert.equal(shown(signed), 'fixture')
+    const bound = signed.drawer.accountId
+    const shared = partitionOf(f, bound)
+    signed.drawer.close()
+    if (rebuilt) { h.host.close(); h = await lifecycleHost(f) }
+    assert.deepEqual([(await h.site()).accounts.length, f.tickets], [1, 1])
+    assert.equal((await h.host.siteAuth('disconnect', { site: 'example.com', browserProfile: bound })).status, 'disconnected')
+    const before = [f.entered + f.audited, f.sets.length, h.observed.length, f.asks.length]
+    const opened = [], asked = []
+    const openIt = async () => { const value = await h.open(); opened.push(value.code ?? 'handed over: ' + value.user); value.drawer?.close() }
+    const readIt = async () => { const value = await settled(h.read()); asked.push(value.error?.code ?? 'issued'); if (!value.error) await h.release(value) }
+    if (first === 'drawer') { await openIt(); await readIt() } else { await readIt(); await openIt() }
+    const row = await h.site()
+    // Nothing was asked of the device, no channel was issued and no page of the
+    // site was asked for its session. The site is not back to never connected,
+    // and the old partition keeps its data.
+    assert.deepEqual([rebuilt, first, opened, asked, f.entered + f.audited - before[0], f.sets.length - before[1], h.observed.length - before[2],
+      f.asks.length - before[3], f.consents, row.accounts.length, row.browserProfile, h.host.tasks().length,
+      websiteAccounts(f.stateDir, 'public').unconnected('example.com'), f.jars.get(shared)?.get('site')],
+    [rebuilt, first, ['HOST_ACCOUNT_UNAVAILABLE'], ['HOST_ACCOUNT_UNAVAILABLE'], 0, 0, 0, 0, 0, 0, undefined, 0, false, 'fixture'],
+    JSON.stringify({ rebuilt, first }))
+  }
+})
+
+test('S02-R2 after the managed account is disconnected, an account the user chooses serves the site again on its own; the device is asked for nothing', async t => {
+  const { f, managed, own, host, read, release, site, open, observed } = await twoAccounts()
+  t.after(() => host.close())
+  const signed = await open()
+  assert.equal(shown(signed), 'fixture')
+  signed.drawer.close()
+  const before = [f.entered + f.audited, f.sets.length, observed.length]
+  assert.equal((await host.siteAuth('disconnect', { site: 'example.com', browserProfile: managed })).status, 'disconnected')
+  assert.deepEqual([shown(await open()), (await settled(read())).error?.code], ['HOST_ACCOUNT_UNAVAILABLE', 'HOST_ACCOUNT_UNAVAILABLE'])
+  // The site has another account: the user chooses it.
+  assert.equal((await host.siteAuth('select_account', { site: 'example.com', browserProfile: own })).status, 'selected')
+  const next = await read()
+  assert.equal(next.error, undefined, JSON.stringify({ ...next, env: undefined }))
+  assert.equal(next.deviceRead, undefined)
+  await release(next)
+  assert.deepEqual([observed.at(-1)[1] === partitionOf(f, own), f.entered + f.audited - before[0], f.sets.length - before[1], host.tasks().length], [true, 0, 0, 0])
+})
+
+test('S02-R2 two queries asked about the same anonymous page at once are both served: an account another task of the site publishes is not a choice of the user', async t => {
+  const f = lifecycleFixture()
+  f.state = 'none'
+  const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+  t.after(() => { f.probeHold?.resolve(); host.close() })
+  const page = await open()
+  const temporary = page.drawer.accountId
+  page.drawer.close()
+  f.state = 'active'
+  f.probeHold = Promise.withResolvers()
+  const before = [f.entered + f.audited, observed.length]
+  const queries = [settled(read()), settled(read())]
+  await until(() => f.probed === 2, 'the page was asked twice')
+  f.probeHold.resolve()
+  const leases = await Promise.all(queries)
+  assert.deepEqual(leases.map(lease => lease.error?.code ?? 'issued'), ['issued', 'issued'])
+  for (const lease of leases) assert.equal(lease.deviceRead, true)
+  await Promise.all(leases.map(release))
+  const row = await site()
+  // Each query proved a candidate of its own; the identity published the same account twice, and the page gave way to it.
+  assert.deepEqual([f.entered + f.audited - before[0], observed.length - before[1], row.accounts.length, row.browserProfile === temporary, host.tasks().length], [2, 2, 1, false, 0])
+})
+
+test('S02-R2 a query ended by a disconnect on one site leaves a task of another site, and the device authorization, as they were', async t => {
+  const names = ['example.com', 'example.org']
+  const f = lifecycleFixture({ names })
+  const { host, read, release, site, open } = await lifecycleHost(f, { checkCommand: async () => false })
+  t.after(() => { f.probeHold?.resolve(); host.close() })
+  // A task of the other site, on a managed account of its own, still running.
+  const running = await read(names[1])
+  assert.equal(running.deviceRead, true, JSON.stringify({ ...running, env: undefined }))
+  const other = (await site(names[1])).browserProfile
+  f.state = 'none'
+  const page = await open(names[0])
+  const temporary = page.drawer.accountId
+  f.jars.get(page.drawer.session.partition).set('site', 'manual')
+  page.drawer.close()
+  f.state = 'active'
+  f.probeHold = Promise.withResolvers()
+  const query = settled(read(names[0]))
+  await until(() => f.probed === 1, 'the page was asked')
+  assert.equal((await host.siteAuth('disconnect', { site: names[0], browserProfile: temporary })).status, 'disconnected')
+  f.probeHold.resolve()
+  assert.equal((await query).error?.code, 'HOST_BINDING_CHANGED')
+  assert.deepEqual([host.tasks().map(task => task.siteName), (await site(names[1])).browserProfile === other, (await site(names[0])).accounts.length, f.state],
+    [[names[1]], true, 0, 'active'])
+  await release(running)
+  assert.equal(host.tasks().length, 0)
 })

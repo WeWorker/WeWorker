@@ -118,6 +118,11 @@ export async function createDesktopBrowserService({
     if (!enrolling.has(site)) enrolling.set(site, accounts.pending(site))
     return enrolling.get(site)
   }
+  // The choices the user made among the accounts of a site, by the settings
+  // page. An answer asked about a page before a choice was made is not used
+  // after it, even when the choice ends on the account it began with.
+  const choices = new Map()
+  const choice = site => choices.get(site) || 0
   const busy = site => targets?.busy(site) || [...tasks.values()].some(task => task.grant.siteName === site)
   const drawers = new Map()
   // A drawer whose managed account the host is still proving.
@@ -605,8 +610,21 @@ export async function createDesktopBrowserService({
       // never costs a device authorization to stay an independent account. Every
       // command is asked, one served by an audited background read as well: a
       // site's reader decides, not the command's own browser session.
-      const temporary = deviceBrowser && accounts.isTemporary(manifest.name, grant.accountId) ? grant.accountId : undefined
+      // Whether the operation could run with the device identity at all is
+      // asked of the provider first, apart from what the page says. A site it
+      // has no browser session, no reader and no rule for never does: its page
+      // is not asked about, and the command keeps its own sign-in and check.
+      const temporary = deviceBrowser && accounts.isTemporary(manifest.name, grant.accountId) && device.serves(manifest, grant)
+        ? grant.accountId : undefined
+      // The answer of the page, and the ticket that may follow it, belong to
+      // the account, the conversation, the mode and the authorization as they
+      // were when the page was asked. A disconnect, or a choice even one that
+      // returns to the same account, ends that; so does a change of
+      // conversation, mode or authorization.
+      let asked = temporary ? choice(manifest.name) : undefined
+      const same = () => current() && (asked === undefined || choice(manifest.name) === asked)
       const yielded = temporary ? await anonymous(manifest, grant, requestSignal) : true
+      if (temporary && !same()) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
       if (temporary && !yielded) {
         // One with a login is an independent account: no device state is mixed into it.
         accounts.keep(manifest.name, temporary)
@@ -617,19 +635,24 @@ export async function createDesktopBrowserService({
           delete grant.accountLabel
         }
         // Only an opt-in host lets Chromium carry the device login state.
-        if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, current, attempt)
+        if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, same, attempt)
         if (task.deviceSession) {
           // The candidate is verified in a partition of this task's own.
           task.isolate()
           task.deviceAttempt = attempt
           task.deviceCurrent = current
         } else {
-          task.deviceRead = await device.bind(manifest, grant, requestSignal, current, attempt)
+          task.deviceRead = await device.bind(manifest, grant, requestSignal, same, attempt)
           if (task.deviceRead) {
             task.deviceAttempt = attempt
             task.deviceCurrent = current
           }
         }
+        // The ticket is issued. The credential issued keeps the guard it was
+        // given, and from here that guard asks only whether the task is still
+        // current: the task joins the site's tasks next, and a choice on the
+        // site is refused as long as one of them runs.
+        asked = undefined
         task.needsLogin = !task.deviceRead && !task.deviceSession && task.isCurrent()
           && device.independent(manifest) && !!manifest.auth.check?.command
       }
@@ -865,18 +888,24 @@ export async function createDesktopBrowserService({
         const before = accounts.describe(site, () => 'unknown').browserProfile
         const moved = () => { if (accounts.describe(site, () => 'unknown').browserProfile !== before) endProof(site) }
         if (action === 'disconnect') {
-          if (managed(site, browserProfile)) accounts.forget(site, browserProfile)
-          else accounts.disconnect(site, browserProfile)
+          // A user's disconnect ends a managed account the way it ends an
+          // independent one: the site keeps its record and selects nothing
+          // again until the user selects or adds an account. Only what the host
+          // clears when an authorization ends is forgotten, which alone lets a
+          // site start over. No partition is erased either way.
+          accounts.disconnect(site, browserProfile)
           targets?.forget(site)
           enrolling.delete(site)
           devicePending.delete(site)
           states.delete(stateKey(manifest, browserProfile))
+          choices.set(site, choice(site) + 1)
           moved()
           return { site, status: 'disconnected' }
         }
         if (action === 'select_account') {
           accounts.select(site, browserProfile)
           targets?.forget(site)
+          choices.set(site, choice(site) + 1)
           moved()
           return { site, status: 'selected' }
         }

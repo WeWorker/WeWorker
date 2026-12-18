@@ -42,11 +42,15 @@ const counts = { who: 0, api: 0, exchange: 0, bridge: 0, login: 0, page: 0 }
 // API requests per signed-in name: which identity a query really carried.
 // Page loads are not counted; the host's own exchange page loads one too.
 const seen = new Map()
-const server = createServer((req, res) => {
+// A second site of the same host and provider, at localhost: the provider has
+// no browser session and no rule for it, so it never uses the device identity.
+const seenAlone = new Map()
+const answer = (req, res) => {
   const cookie = req.headers.cookie || ''
   const value = name => cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'))?.[1]
   const site = value('site'), login = value('login'), manual = value('manual') ? 'manual' : ''
   const userOf = () => site || manual || 'anonymous'
+  const elsewhere = String(req.headers.host || '').startsWith('localhost')
   const kind = req.url === '/exchange' ? 'exchange' : req.url === '/bridge' ? 'bridge' : req.url === '/who' ? 'identity'
     : req.url === '/api' ? 'business' : req.url === '/login' ? 'login page' : ['/work', '/'].includes(req.url) ? 'page ' + req.url : ''
   if (kind) order.push([kind, userOf()])
@@ -69,7 +73,8 @@ const server = createServer((req, res) => {
   } else if (req.url === '/api') {
     counts.api++
     res.setHeader('Content-Type', 'application/json')
-    seen.set(userOf(), (seen.get(userOf()) || 0) + 1)
+    const counted = elsewhere ? seenAlone : seen
+    counted.set(userOf(), (counted.get(userOf()) || 0) + 1)
     res.end(JSON.stringify({ logged_in: userOf() !== 'anonymous', value: '0042', via: userOf() }))
   } else if (req.url === '/login') {
     counts.login++
@@ -88,17 +93,27 @@ const server = createServer((req, res) => {
     // The page names the signed-in subject, as the drawer will show it.
     res.end('<title>Fixture</title><h1>' + userOf() + '</h1>')
   }
-})
+}
+const server = createServer(answer)
+// The same site answered at the loopback of both address families, so the
+// browser reaches it whichever it tries first for localhost.
+const alone = createServer(answer), alone6 = createServer(answer)
 
 async function main() {
   await app.whenReady()
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const origin = 'http://127.0.0.1:' + server.address().port
+  await new Promise(resolve => alone.listen(0, '127.0.0.1', resolve))
+  const port = alone.address().port
+  // No IPv6 loopback on this machine is fine; the fixture stays on the loopback.
+  await new Promise(resolve => alone6.once('error', resolve).listen(port, '::1', resolve))
+  const separate = 'http://localhost:' + port
   const sdk = await load('webcli/browser-host.js')
   const { installAdapter } = await load('webcli/adapter-install-store.js')
   const { createDesktopBrowserService } = await load('weworker/electron/browser-service.js')
   const { createBrowserDrawer } = await load('weworker/electron/browser-drawer.js')
   const { EmbeddedTask } = await load('weworker/electron/embedded-browser.js')
+  const { digest } = await load('weworker/electron/browser-session.js')
   // Where a task installed a device login state, to compare it with what a drawer shows.
   const install = EmbeddedTask.prototype.installDeviceSession
   EmbeddedTask.prototype.installDeviceSession = function (cookies, names) {
@@ -122,6 +137,17 @@ async function main() {
   installAdapter({ files: new Map([['manifest.json', JSON.stringify(site)], ...site.commands.map(command => [
     command.module, '__webcliRegisterCommand(' + JSON.stringify(command.id) + ',' + commands[command.id] + ')',
   ])]), origin: { kind: 'local' } })
+  // The site the provider has nothing for: signed in to by hand, like one that
+  // never joins the unified login. Same host, same provider, its own adapter.
+  const solo = { schema_version: 2, name: 'solo.example', version: '1.0.0', description: 'Local fixture', match: ['localhost'],
+    homepage_url: separate + '/', auth: { login_url: separate + '/login', check: { cookies: { url: separate + '/', all: ['manual'] } } },
+    commands: [{ id: 'read', description: 'read', runtime: 'extension', safety: 'read', module: 'extension/commands/read.js',
+      schema: { type: 'object', properties: {} }, execution: { type: 'api', runtime: 'background' } }] }
+  sites.set(solo.name, solo)
+  installAdapter({ files: new Map([['manifest.json', JSON.stringify(solo)], ...solo.commands.map(command => [
+    command.module, '__webcliRegisterCommand(' + JSON.stringify(command.id) + ',async()=>window.__webmcpWecliRuntime.fetchJson('
+      + JSON.stringify(separate + '/api') + '))',
+  ])]), origin: { kind: 'local' } })
   // What the drawer host was told. It only carries layout and state, never a cookie.
   const messages = []
   let service, drawer, used, win
@@ -137,7 +163,7 @@ async function main() {
     win.webContents.send = (...args) => { messages.push(JSON.stringify(args)); return send(...args) }
     await win.loadURL('data:text/html,<body></body>')
     const f = { state: 'active', reject: false, subject: 'device-user', bridge: false, consents: 0, logouts: 0, response: 0, tickets: 0, entered: 0, probed: 0,
-      hold: undefined, released: undefined, partitions: [], ...options }
+      hold: undefined, released: undefined, partitions: [], probeHold: undefined, independent: false, ...options }
     service = await createDesktopBrowserService({
       electron: { BaseWindow: electron.BaseWindow, WebContentsView: electron.WebContentsView,
         session: { fromPartition: partition => { f.partitions.push(partition); return electron.session.fromPartition(partition) } },
@@ -146,10 +172,16 @@ async function main() {
       sdk: { ...sdk, createBrowserHost(options) { used = options.driver.session; return sdk.createBrowserHost(options) } },
       userFilesDir: user, mode: () => f.mode || 'embedded', stateDir: path.join(data, 'state-' + name), sites, deviceBrowser: f.switch !== false,
       identity: f.provider === false ? null : {
-        status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => false,
+        status: async () => f.state, fingerprint: async () => '0123456789abcdef',
+        // Whether the deployment lists a site as one that signs in on its own.
+        independent: target => target?.name === solo.name && f.independent === true,
         authorize: async () => { f.consents++; f.state = 'active' },
         logout: async () => { f.logouts++; f.state = 'revoked' },
-        browserSession: () => ({
+        // Like the pinned provider: a reviewed background rule for a command,
+        // and none for the commands of these sites.
+        rule: () => undefined,
+        // A browser session for the sharing site alone; nothing for the other one.
+        browserSession: target => target?.name !== site.name ? undefined : {
           async open() {
             f.entered++
             // A test may hold the ticket here, and act while the host is proving an account.
@@ -174,9 +206,11 @@ async function main() {
           },
           // Like the pinned provider: whether the site itself sees a signed-in
           // user in the partition that asks, with no ticket. Only the answer the
-          // site gives for a page without a login is anonymous.
+          // site gives for a page without a login is anonymous. A test may hold
+          // the answer, and act while the host still waits for it.
           async probe(request) {
             f.probed++
+            await f.probeHold?.promise
             let body
             try {
               const response = await request(origin + '/who', {})
@@ -186,7 +220,7 @@ async function main() {
             if (body?.user) return 'signed_in'
             return body?.via === 'anonymous' ? 'anonymous' : 'unknown'
           },
-        }),
+        },
       },
     })
     service.select('first')
@@ -200,8 +234,9 @@ async function main() {
     })
     return response.json()
   }
-  const acquire = (tool, extra = {}) => post({ sessionId: 'first', taskId: randomUUID(), tool, toolId: tool, args: {}, origins: [origin],
-    runner: 'background', write: false, ...extra })
+  // A query names its site's own origin, as the CLI does.
+  const acquire = (tool, extra = {}) => post({ sessionId: 'first', taskId: randomUUID(), tool, toolId: tool, args: {},
+    origins: [tool.startsWith(solo.name + '.') ? separate : origin], runner: 'background', write: false, ...extra })
   const cliCall = async (lease, tool) => {
     const result = await run(process.execPath, [path.join(cli, 'index.js'), 'call', tool, '--args', '{}'], {
       timeout: 26000, windowsHide: true, env: { ...process.env, ...lease.env, ELECTRON_RUN_AS_NODE: '1' },
@@ -232,10 +267,11 @@ async function main() {
     return (await profile()).browserProfile
   }
   const profile = async () => (await service.siteAuth('status', {})).sites[0]
+  const profileOf = async name => (await service.siteAuth('status', {})).sites.find(row => row.name === name)
   const close = id => drawer.command({ action: 'close', sessionId: '', id })
-  // Opens the drawer on a page of the site and reports what it shows, or why the
+  // Opens the drawer on a page of a site and reports what it shows, or why the
   // host refused to hand over an account. navigating runs once the drawer waits.
-  const visit = async (url, hold, navigating) => {
+  const visit = async (url, hold, navigating, at = origin) => {
     const id = randomUUID()
     const first = messages.length
     drawer.command({ action: 'open', sessionId: '', id })
@@ -252,7 +288,7 @@ async function main() {
     assert.ok(page, 'drawer page')
     if (hold) await hold(page)
     return { id, page, session: page.session, shown: await page.executeJavaScript('document.querySelector("h1").textContent'),
-      cookies: (await page.session.cookies.get({ url: origin + '/' })).map(c => c.name).sort() }
+      cookies: (await page.session.cookies.get({ url: at + '/' })).map(c => c.name).sort() }
   }
   // Opens a business page and waits until its own first business request has named the user.
   const business = async () => {
@@ -260,6 +296,26 @@ async function main() {
     if (visited.refused || !visited.page) return visited
     for (let n = 0; n < 150 && (await visited.page.executeJavaScript('document.querySelector("h1").textContent')) === 'loading'; n++) await sleep(40)
     return { ...visited, shown: await visited.page.executeJavaScript('document.querySelector("h1").textContent') }
+  }
+  // Opens a page the host is expected to refuse an account for, and reports
+  // why: at once, while the address is entered, or once a proof ended. A page
+  // that is handed over after all is reported with what it shows.
+  const refusal = async url => {
+    const id = randomUUID()
+    const first = messages.length
+    drawer.command({ action: 'open', sessionId: '', id })
+    const entered = drawer.command({ action: 'navigate', sessionId: '', id, value: url })
+    const why = () => JSON.parse(messages.slice(first).find(m => /"message":"[^"]/.test(m)) ?? '[0,{}]')[1].message
+    if (entered !== true) return { id, refused: why() }
+    for (let n = 0; n < 300; n++) {
+      await sleep(40)
+      if (why()) return { id, refused: why() }
+      const contents = win.contentView.children.at(-1)?.webContents
+      if (contents && contents !== win.webContents && contents.getURL().startsWith(url) && !contents.isLoadingMainFrame()) {
+        return { id, page: contents, shown: await contents.executeJavaScript('document.querySelector("h1").textContent') }
+      }
+    }
+    return { id }
   }
   const pagesOfSite = () => webContents.getAllWebContents().filter(c => c !== win.webContents && c.getURL().startsWith(origin)).length
   const report = {}
@@ -645,15 +701,147 @@ async function main() {
       assert.equal(service.tasks().length, 0)
       report.choice.push({ choice, lateAnswerDiscarded: true, nothingWritten: true })
     }
-    assert.equal(counts.login, 2 + report.choice.length)
+    const earlierLogins = 2 + report.choice.length
+
+    // S02-R2: the user disconnects the account of a page while the provider is
+    // still asked whether somebody signed in there. The late answer keeps no
+    // account and reaches no channel: nothing is asked of the device, and the
+    // API of the site is not asked anything.
+    report.lateAnswer = []
+    for (const signedIn of [true, false]) {
+      f = await start('r2-late-' + signedIn, { state: 'none' })
+      const manual = await visit(origin + '/', signedIn ? page => page.executeJavaScript('document.cookie="manual=yes; Path=/"') : undefined)
+      assert.equal(manual.shown, 'anonymous')
+      const account = (await profile()).browserProfile
+      close(manual.id)
+      f.state = 'active'
+      seen.clear()
+      const before = [f.tickets, f.entered, f.consents]
+      f.probeHold = Promise.withResolvers()
+      const query = acquire('example.com.read').then(value => value, error => error)
+      for (let n = 0; n < 300 && f.probed < 1; n++) await sleep(40)
+      assert.equal(f.probed, 1, 'the page was asked')
+      // Nothing of the site runs while the page is asked, so the disconnect goes through.
+      assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: account })).status, 'disconnected')
+      assert.deepEqual((await profile()).accounts, [])
+      f.probeHold.resolve()
+      const late = await query
+      // A lease that was issued is used, as the CLI uses it.
+      if (!late.error) await cliCall(late, 'example.com.read').catch(() => undefined)
+      await post({ release: late.id })
+      await sleep(150)
+      assert.deepEqual({ error: late.error?.code, businessRequests: [...seen.values()].reduce((sum, n) => sum + n, 0), tickets: f.tickets - before[0],
+        entered: f.entered - before[1], consents: f.consents - before[2], accounts: (await profile()).accounts.length, tasks: service.tasks().length },
+      { error: 'HOST_BINDING_CHANGED', businessRequests: 0, tickets: 0, entered: 0, consents: 0, accounts: 0, tasks: 0 }, signedIn ? 'signed in by hand' : 'anonymous')
+      // The page's own session is left as it was: a disconnect retires the reference and erases nothing.
+      assert.deepEqual((await manual.session.cookies.get({ url: origin + '/' })).map(c => c.name), signedIn ? ['manual'] : [])
+      report.lateAnswer.push({ page: signedIn ? 'signed in by hand' : 'anonymous', discarded: true, businessRequests: 0, tickets: 0 })
+    }
+
+    // S02-R2: one host and one provider, a sharing site and a site the provider
+    // has nothing for. The second is signed in to by hand in the drawer; its
+    // query runs on that page's own session through the CLI, with no ticket, no
+    // prompt and no question asked of the provider. Whether the provider lists
+    // the site as one that signs in by itself makes no difference.
+    report.standalone = []
+    for (const independent of [false, true]) {
+      f = await start('r2-standalone-' + independent, { independent })
+      seenAlone.clear()
+      // The sharing site first: its first open signs it in, with one ticket.
+      const signed = await business()
+      assert.equal(signed.shown, 'device-user')
+      close(signed.id)
+      const managed = (await profile()).browserProfile
+      const before = [f.tickets, f.entered, f.probed, f.consents]
+      // The other site opens as an ordinary page, where the user signs in to it by hand.
+      const mine = await visit(separate + '/', page => page.executeJavaScript('document.cookie="manual=yes; Path=/"'), undefined, separate)
+      assert.equal(mine.shown, 'anonymous')
+      close(mine.id)
+      const shown = await visit(separate + '/', undefined, undefined, separate)
+      assert.equal(shown.shown, 'manual')
+      close(shown.id)
+      // Alternating: a query of each site keeps its own identity. Only the sharing site asks the device.
+      const shared = await read()
+      assert.equal(shared.body.result.via, 'device-user')
+      const own = await read('solo.example.read')
+      assert.deepEqual([own.body.result.logged_in, own.body.result.via, used === mine.session], [true, 'manual', true])
+      assert.equal((await read()).body.result.via, 'device-user')
+      assert.deepEqual([f.tickets - before[0], f.entered - before[1], f.probed - before[2], f.consents - before[3], [...seenAlone], service.tasks().length],
+        [2, 2, 0, 0, [['manual', 1]], 0])
+      // The settings page checks the manual account as well, without the provider.
+      assert.deepEqual(await service.siteAuth('check', { site: solo.name }), { logged_in: true })
+      assert.deepEqual([f.tickets - before[0], f.probed - before[2]], [2, 0])
+      // Disconnecting the managed account of the sharing site ends that alone:
+      // the manual account still serves its query, and the authorization is as it was.
+      assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: managed })).status, 'disconnected')
+      const still = await read('solo.example.read')
+      assert.deepEqual([still.body.result.logged_in, still.body.result.via, used === mine.session], [true, 'manual', true])
+      assert.deepEqual([f.state, f.tickets - before[0] - 2, f.entered - before[1] - 2, f.probed - before[2]], ['active', 0, 0, 0])
+      // The sharing site is not connected again by a later open.
+      const refused = await refusal(origin + '/')
+      assert.match(refused.refused, /核实或选择账号/)
+      close(refused.id)
+      assert.equal(f.tickets - before[0] - 2, 0)
+      // The other way round: the manual account goes, and nothing else moves.
+      const account = (await profileOf(solo.name)).browserProfile
+      assert.equal((await service.siteAuth('disconnect', { site: solo.name, browserProfile: account })).status, 'disconnected')
+      assert.deepEqual([(await profileOf(solo.name)).accounts, (await profile()).accounts, f.state, f.tickets - before[0] - 2, f.consents], [[], [], 'active', 0, 0])
+      assert.equal(service.tasks().length, 0)
+      report.standalone.push({ independent, manualPartitionServed: true, businessRequests: 1, tickets: 0, prompts: 0, disconnectsKeptApart: true })
+    }
+
+    // S02-R2: the user disconnects the last managed account. The site is not
+    // connected again, not by reopening it, not by a query, not by a host
+    // rebuilt on the same data. An account the user adds serves it again.
+    {
+      f = await start('r2-disconnected')
+      const openedFirst = await visit(origin + '/')
+      assert.equal(openedFirst.shown, 'device-user')
+      close(openedFirst.id)
+      const last = (await profile()).browserProfile
+      // The partition the drawer was shown in keeps its data.
+      const oldPartition = electron.session.fromPartition('persist:website-' + digest(['public', last]))
+      assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: last })).status, 'disconnected')
+      assert.deepEqual((await profile()).accounts, [])
+      // Reopened first, then queried, in the host that saw the disconnect.
+      const reopened = await refusal(origin + '/')
+      assert.match(reopened.refused, /核实或选择账号/)
+      close(reopened.id)
+      const refusedQuery = await acquire('example.com.read')
+      assert.equal(refusedQuery.error?.code, 'HOST_ACCOUNT_UNAVAILABLE')
+      await post({ release: refusedQuery.id })
+      assert.deepEqual([f.tickets, f.entered, f.consents, (await profile()).accounts.length, service.tasks().length], [1, 1, 0, 0, 0])
+      assert.ok((await oldPartition.cookies.get({ url: origin + '/' })).some(cookie => cookie.name === 'site'))
+      // A host rebuilt on the same data: queried first, then reopened.
+      f = await start('r2-disconnected')
+      const cold = await acquire('example.com.read')
+      assert.equal(cold.error?.code, 'HOST_ACCOUNT_UNAVAILABLE')
+      await post({ release: cold.id })
+      const again = await refusal(origin + '/')
+      assert.match(again.refused, /核实或选择账号/)
+      close(again.id)
+      assert.deepEqual([f.tickets, f.entered, f.consents, (await profile()).accounts.length, service.tasks().length], [0, 0, 0, 0, 0])
+      assert.ok((await oldPartition.cookies.get({ url: origin + '/' })).some(cookie => cookie.name === 'site'))
+      // An account the user adds serves the site again, on its own.
+      const added = await addAccount()
+      assert.notEqual(added, last)
+      assert.deepEqual([f.tickets, f.entered, f.consents, (await profile()).accounts.length], [0, 0, 0, 1])
+      const own = await read()
+      assert.deepEqual([own.body.result.logged_in, own.body.result.via, f.tickets, f.entered], [true, 'manual', 0, 0])
+      report.disconnected = { reopened: 'refused', queried: 'HOST_ACCOUNT_UNAVAILABLE', rebuiltHost: 'refused', ticketsAfterDisconnect: 0,
+        oldPartitionKept: true, addedAccountServes: true }
+    }
+
+    // One login page more than before: the account the user adds at the end.
+    // The manual sign-ins of the other site are made in its own page.
+    assert.equal(counts.login, earlierLogins + 1)
     assert.equal(service.tasks().length, 0)
     console.log(JSON.stringify({ success: true, electron: process.versions.electron, ...report, counts }))
   } finally {
     drawer?.close()
     service?.close()
     win?.destroy()
-    server.closeAllConnections()
-    server.close()
+    for (const local of [server, alone, alone6]) { local.closeAllConnections(); local.close() }
   }
 }
 

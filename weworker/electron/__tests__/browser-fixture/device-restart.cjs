@@ -3,8 +3,10 @@
 // leaves the site's session in the managed partition and exits. The second
 // navigates the manual drawer first, before any settings page or query. Only a
 // proved identity may load: a revoked, unavailable or switched-off device never
-// shows the old one, and a valid authorization recovers silently. Synthetic
-// identities only; only booleans, counts and synthetic names are reported.
+// shows the old one, and a valid authorization recovers silently. A managed
+// account the user disconnects, in a process of its own, is not connected again
+// by the next cold start either. Synthetic identities only; only booleans,
+// counts and synthetic names are reported.
 //   node weworker/electron/__tests__/browser-fixture/device-restart.cjs
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -15,7 +17,7 @@ const { createServer } = require('node:http')
 const { setTimeout: delay } = require('node:timers/promises')
 const { promisify } = require('node:util')
 const desktop = path.resolve(__dirname, '../../..')
-const stages = ['seed', 'revoked', 'active', 'off', 'unavailable']
+const stages = ['seed', 'disconnect', 'revoked', 'active', 'off', 'unavailable', 'disconnected-drawer', 'disconnected-query']
 
 // The site: its exchange follows the ticket of the partition that asks, and the
 // session it sets survives the process. Requests are counted per signed-in name.
@@ -52,6 +54,10 @@ async function launch() {
     off: { shown: 'anonymous', refused: false, tickets: 0, accounts: 1, kept: false },
     unavailable: { shown: null, refused: true, tickets: 0, accounts: 1, kept: true },
     active: { shown: 'device-user', refused: false, tickets: 1, accounts: 1, kept: true },
+    // The user disconnected the last managed account in a process of its own.
+    // The next one starts cold: the drawer first, or a query first.
+    'disconnected-drawer': { shown: null, refused: true, tickets: 0, accounts: 0, kept: false, query: null },
+    'disconnected-query': { shown: null, refused: true, tickets: 0, accounts: 0, kept: false, query: 'HOST_ACCOUNT_UNAVAILABLE' },
   }
   const results = []
   for (const [stage, want] of Object.entries(expected)) {
@@ -72,11 +78,13 @@ async function launch() {
       assert.equal(seed.proved, true, JSON.stringify(seed))
       const before = local.seen.get('device-user') || 0
       const stale = () => (local.seen.get('device-user') || 0) - before
+      if (stage.startsWith('disconnected')) await run('disconnect')
       const result = await run(stage)
       const report = { stage, ...result }
       assert.equal(result.shown, want.shown, JSON.stringify(report))
       assert.equal(Boolean(result.refused), want.refused, JSON.stringify(report))
       if (want.refused) assert.match(result.refused, /核实或选择账号/)
+      assert.equal(result.query ?? null, want.query ?? null, JSON.stringify(report))
       // A valid authorization recovers silently; nothing else issues a ticket or a prompt.
       assert.deepEqual([result.tickets, result.consents], [want.tickets, 0], JSON.stringify(report))
       assert.deepEqual([result.accounts, result.kept], [want.accounts, want.kept], JSON.stringify(report))
@@ -86,7 +94,9 @@ async function launch() {
       results.push(report)
     } finally { local.close() }
   }
-  console.log(JSON.stringify({ success: true, electron: require('electron/package.json').version, processes: results.length * 2, results }))
+  // The seed and the stage for every pair; the disconnect in its own process between them.
+  const processes = results.reduce((sum, result) => sum + (result.stage.startsWith('disconnected') ? 3 : 2), 0)
+  console.log(JSON.stringify({ success: true, electron: require('electron/package.json').version, processes, results }))
 }
 
 async function child() {
@@ -140,7 +150,9 @@ async function child() {
     const id = randomUUID()
     const first = messages.length
     drawer.command({ action: 'open', sessionId: '', id })
-    assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: origin + '/' }), true)
+    const entered = drawer.command({ action: 'navigate', sessionId: '', id, value: origin + '/' })
+    // A refusal the host gives while the address is entered leaves no page to wait for.
+    assert.ok(entered === true || messages.slice(first).some(m => /"message":"[^"]/.test(m)), 'the drawer was not navigated')
     let page
     for (let n = 0; n < 400 && !page; n++) {
       await delay(40)
@@ -152,10 +164,17 @@ async function child() {
     assert.ok(page, 'drawer page')
     return { page, shown: await page.executeJavaScript('document.querySelector("h1").textContent'), refused: null }
   }
+  const post = async payload => (await fetch(service.backendEnv.WEBCLI_DESKTOP_ENDPOINT, { method: 'POST', body: JSON.stringify(payload),
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + service.backendEnv.WEBCLI_DESKTOP_TOKEN } })).json()
+  // A desktop background query, as the CLI asks for one. It reports the refusal when there is one.
+  const query = async () => {
+    const lease = await post({ sessionId: 'first', taskId: randomUUID(), tool: 'example.com.read', toolId: 'example.com.read', args: {},
+      origins: [origin], pageHosts: [origin], digest: site.digest, runner: 'background', write: false })
+    if (!lease.error) await post({ release: lease.id })
+    return lease.error?.code ?? 'issued'
+  }
   try {
     if (stage === 'seed') {
-      const post = async payload => (await fetch(service.backendEnv.WEBCLI_DESKTOP_ENDPOINT, { method: 'POST', body: JSON.stringify(payload),
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + service.backendEnv.WEBCLI_DESKTOP_TOKEN } })).json()
       const lease = await post({ sessionId: 'first', taskId: randomUUID(), tool: 'example.com.read', toolId: 'example.com.read', args: {},
         origins: [origin], pageHosts: [origin], digest: site.digest, runner: 'background', write: false })
       assert.equal(lease.deviceRead, true, JSON.stringify(lease))
@@ -171,14 +190,25 @@ async function child() {
       console.log(JSON.stringify({ stage, proved: true, tickets: f.tickets }))
       return
     }
-    // A cold start. The drawer is navigated first: no settings page or query runs before it.
+    if (stage === 'disconnect') {
+      // The user disconnects the last managed account the seed left; this process ends there.
+      const row = (await service.siteAuth('status', {})).sites[0]
+      assert.deepEqual([row.accounts.length, row.browserProfile === fs.readFileSync(path.join(dir, 'managed'), 'utf8')], [1, true])
+      assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: row.browserProfile })).status, 'disconnected')
+      assert.deepEqual((await service.siteAuth('status', {})).sites[0].accounts, [])
+      console.log(JSON.stringify({ stage, disconnected: true }))
+      return
+    }
+    // A cold start. Where a query comes first, it is asked before any drawer.
+    const asked = stage === 'disconnected-query' ? await query() : null
+    // The drawer is navigated next: no settings page runs before it.
     drawer = createBrowserDrawer(electron, win, () => sites, (url, changed) => service.bindDrawer(url, changed))
     const opened = await visit()
     assert.equal(webContents.getAllWebContents().filter(c => c !== win.webContents && c.getURL().startsWith(origin)).length, opened.page ? 1 : 0)
     const row = (await service.siteAuth('status', {})).sites[0]
     const seeded = fs.readFileSync(path.join(dir, 'managed'), 'utf8')
     console.log(JSON.stringify({ stage, shown: opened.shown, refused: opened.refused, tickets: f.tickets, consents: f.consents,
-      accounts: row.accounts.length, kept: row.browserProfile === seeded }))
+      accounts: row.accounts.length, kept: row.browserProfile === seeded, query: asked }))
   } finally {
     drawer?.close()
     service.close()

@@ -688,25 +688,17 @@ test('an identity conflict pauses reuse; only a confirmed logout or revocation e
   // The drawer is handed the paused account only after a fresh proof, which this ticket cannot give.
   await assert.rejects(host.bindDrawer(new URL('https://example.com/'), () => {}), { code: 'HOST_IDENTITY_MISMATCH' })
   assert.equal(await profile(), bound)
-  // The user disconnects the paused account; a fresh session verifies again.
-  assert.equal((await host.siteAuth('disconnect', { site: f.site.name, browserProfile: bound })).status, 'disconnected')
+  // The device names the bound user again: the account resumes without a prompt.
   f.subject = 'fixture'
-  const fresh = await read()
-  assert.equal(fresh.deviceRead, true, JSON.stringify(fresh))
-  await release(fresh)
-  const next = await profile()
-  assert.ok(next)
-  assert.notEqual(next, bound)
-  assert.notEqual(f.partitions.at(-1), f.partitions[0])
   // A cancelled logout keeps the session; a confirmed one retires the drawer and forgets it.
   let retired
   const drawer = await host.bindDrawer(new URL('https://example.com/'), state => { retired = state })
-  assert.equal(drawer.accountId, next)
-  assert.equal(drawer.session.partition, managedPartition(f, next))
+  assert.equal(drawer.accountId, bound)
+  assert.equal(drawer.session.partition, managedPartition(f, bound))
   f.response = 0
   assert.deepEqual(await host.siteAuth('logout_device', {}), { ok: true, cancelled: true })
   assert.equal(retired, undefined)
-  assert.equal(await profile(), next)
+  assert.equal(await profile(), bound)
   f.response = 1
   assert.deepEqual(await host.siteAuth('logout_device', {}), { ok: true })
   assert.equal(retired, 'retired')
@@ -714,6 +706,11 @@ test('an identity conflict pauses reuse; only a confirmed logout or revocation e
   const reauthorized = await read()
   assert.equal(reauthorized.deviceRead, true, JSON.stringify(reauthorized))
   await release(reauthorized)
+  // The device binding having ended, a fresh session verifies again: another account, in a partition of its own.
+  const next = await profile()
+  assert.ok(next)
+  assert.notEqual(next, bound)
+  assert.notEqual(f.partitions.at(-1), f.partitions[0])
   assert.equal(f.consents, 1)
   assert.notEqual(f.partitions.at(-1), drawer.session.partition, JSON.stringify(f.partitions))
   // A revocation seen by the passive status ends the shared session as well.
@@ -726,6 +723,25 @@ test('an identity conflict pauses reuse; only a confirmed logout or revocation e
   assert.notEqual(anonymous.session.partition, managedPartition(f, last))
   anonymous.close()
   assert.equal(host.tasks().length, 0)
+  // The user disconnects the account while it is paused. Nothing connects the
+  // site again afterwards, neither a query nor the drawer, and the device
+  // authorization stays as it was.
+  f.state = 'active'
+  f.subject = 'fixture'
+  const later = await read()
+  assert.equal(later.deviceRead, true, JSON.stringify(later))
+  await release(later)
+  const paused = await profile()
+  assert.ok(paused)
+  f.subject = 'changed'
+  assert.equal((await read()).error.code, 'HOST_IDENTITY_MISMATCH')
+  f.subject = 'fixture'
+  assert.equal((await host.siteAuth('disconnect', { site: f.site.name, browserProfile: paused })).status, 'disconnected')
+  const tickets = f.tickets
+  assert.equal(await profile(), undefined)
+  assert.equal((await read()).error.code, 'HOST_ACCOUNT_UNAVAILABLE')
+  assert.throws(() => host.bindDrawer(new URL('https://example.com/'), () => {}), { code: 'HOST_ACCOUNT_UNAVAILABLE' })
+  assert.deepEqual([f.tickets, f.state, host.tasks().length], [tickets, 'active', 0])
 })
 
 test('a shared session survives restart and is handed to the drawer only after a fresh proof; it never serves writes or temporary pages', async t => {
