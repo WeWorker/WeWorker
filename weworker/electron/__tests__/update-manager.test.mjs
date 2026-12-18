@@ -10,7 +10,7 @@ const source = fs.readFileSync(new URL('../update-manager.js', import.meta.url),
   .replace(/^import .*\r?\n/gm, '')
   .replace('export class UpdateManager', 'class UpdateManager')
 
-function setup({ check, download, beforeInstall, onInstallFailure, platform = 'win32' } = {}) {
+function setup({ check, download, beforeInstall, onInstallFailure, prepare, arm, platform = 'win32' } = {}) {
   const calls = { checks: [], downloads: [], installs: [], states: [] }
   const autoUpdater = new EventEmitter()
   autoUpdater.quitAndInstall = (...args) => calls.installs.push(args)
@@ -36,18 +36,20 @@ function setup({ check, download, beforeInstall, onInstallFailure, platform = 'w
     calls.downloads.push(activeSource)
     try {
       await download?.(activeSource)
-      autoUpdater.emit('update-downloaded', { version: '1.0.1' })
+      autoUpdater.emit('update-downloaded', { version: '1.0.1', downloadedFile: 'fixture.exe' })
     } catch (error) {
       autoUpdater.emit('error', error)
       throw error
     }
   }
   const UpdateManager = vm.runInNewContext(`${source}\nUpdateManager`, {
-    app: { isPackaged: true, getPath: () => '.', getVersion: () => '1.0.0' },
+    app: { isPackaged: true, getPath: () => '.', getVersion: () => '1.0.0', quit: () => calls.installs.push(['quit']) },
     fs: { existsSync: () => false },
     path,
     process: { platform, arch: 'x64' },
     updater: { autoUpdater },
+    prepareWindowsUpdate: prepare || (async ({ version }) => ({ version })),
+    armWindowsActivation: arm || (async () => ({ commit: async () => calls.installs.push(['commit']), cancel: async () => {} })),
     normalizeUpdateSettings,
     deploymentRaw: {
       officialUrl: 'https://example.com',
@@ -141,6 +143,7 @@ test('download is opt-in, progress is not readiness, and checks cannot displace 
   const download = manager.downloadUpdate()
   autoUpdater.emit('download-progress', { percent: 100 })
   assert.equal((await manager.installUpdate()).status, 'downloading')
+  assert.equal(manager.getState().progress.percent, 85)
   await manager.downloadUpdate()
   assert.deepEqual(calls.downloads, ['mirror'])
   finish()
@@ -170,7 +173,7 @@ test('retry rechecks the sources and skips a fallback without a newer version', 
 })
 
 for (const platform of ['win32', 'darwin']) {
-  test(`${platform}: only one restart after cleanup, with silent NSIS flags on Windows`, async () => {
+  test(`${platform}: only one restart after cleanup`, async () => {
     let finish
     const { manager, calls } = setup({ platform, beforeInstall: () => new Promise(resolve => { finish = resolve }) })
     await manager.checkForUpdates()
@@ -181,7 +184,7 @@ for (const platform of ['win32', 'darwin']) {
     assert.deepEqual(calls.installs, [])
     finish()
     await install
-    assert.deepEqual(calls.installs, [platform === 'win32' ? [true, true] : []])
+    assert.deepEqual(calls.installs, platform === 'win32' ? [['commit'], ['quit']] : [[]])
   })
 }
 
@@ -196,7 +199,7 @@ test('failed install preparation leaves a retryable restart action', async () =>
   assert.deepEqual(calls.installs, [])
   fail = false
   await manager.installUpdate()
-  assert.deepEqual(calls.installs, [[true, true]])
+  assert.deepEqual(calls.installs, [['commit'], ['quit']])
 })
 
 test('installer errors restore services once before enabling another restart', async () => {
@@ -212,5 +215,32 @@ test('installer errors restore services once before enabling another restart', a
   assert.equal(recoveries, 1)
   assert.equal(manager.getState().status, 'downloaded')
   assert.equal(manager.getState().errorStage, 'install')
-  assert.equal(calls.installs.length, 1)
+  assert.deepEqual(calls.installs, [['commit'], ['quit']])
+})
+
+test('Windows withholds 100 percent and restart until extraction and validation finish', async () => {
+  let ready
+  const { manager, calls } = setup({ prepare: ({ installer, version, onProgress }) => {
+    assert.equal(installer, 'fixture.exe')
+    onProgress(100)
+    return new Promise(resolve => { ready = () => resolve({ version }) })
+  } })
+  await manager.checkForUpdates()
+  const download = manager.downloadUpdate()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(manager.getState().phase, 'preparing')
+  assert.equal(manager.getState().progress.percent, 99)
+  await manager.installUpdate()
+  assert.deepEqual(calls.installs, [])
+  ready()
+  assert.equal((await download).status, 'downloaded')
+  assert.equal(manager.getState().progress.percent, 100)
+})
+
+test('an incompatible Windows target never offers restart or runs the installer', async () => {
+  const { manager, calls } = setup({ prepare: async () => { throw new Error('old package') } })
+  await manager.checkForUpdates()
+  assert.equal((await manager.downloadUpdate()).status, 'error')
+  await manager.installUpdate()
+  assert.deepEqual(calls.installs, [])
 })
