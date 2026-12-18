@@ -148,3 +148,52 @@ test('a device-managed entry keeps its verified identity across restart and only
     entries: [{ id, number: 1, identity: 'a'.repeat(64), device: 'yes' }] }]] }))
   assert.throws(() => websiteAccounts(root, 'public'), denied)
 })
+
+test('a temporary anonymous browse yields to the host; a chosen or verified one is an independent account', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-temporary-'))
+  const accounts = websiteAccounts(root, 'public')
+  // The first drawer page of a site is a temporary browse, not an account.
+  const page = accounts.browse(site, accounts.pending(site))
+  assert.equal(accounts.isTemporary(site, page), true)
+  assert.equal(accounts.active(site), page)
+  assert.equal(websiteAccounts(root, 'public').isTemporary(site, page), true)
+  // The user chooses it, or a login is proved in it: an independent account.
+  const chosen = accounts.browse('chosen.example.org', accounts.pending('chosen.example.org'))
+  accounts.select('chosen.example.org', chosen)
+  assert.equal(accounts.isTemporary('chosen.example.org', chosen), false)
+  const proved = accounts.browse('proved.example.org', accounts.pending('proved.example.org'))
+  accounts.verify('proved.example.org', proved)
+  assert.equal(accounts.isTemporary('proved.example.org', proved), false)
+  // Only the host drops a temporary browse. An independent account is never forgotten.
+  accounts.forget(site, page)
+  assert.equal(accounts.describe(site, () => 'unknown').accounts.length, 0)
+  assert.equal(accounts.active(site), undefined)
+  accounts.forget('chosen.example.org', chosen)
+  assert.equal(accounts.describe('chosen.example.org', () => 'unknown').accounts.length, 1)
+  // A temporary browse carries neither an identity nor a device binding.
+  const [name] = fs.readdirSync(root)
+  const file = path.join(root, name)
+  for (const entry of [{ id: page, number: 1, temporary: true, identity: 'a'.repeat(64) },
+    { id: page, number: 1, temporary: true, device: true }, { id: page, number: 1, temporary: 'yes' }]) {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, profile: 'public', records: [[site, { sequence: 1, selected: page, entries: [entry] }]] }))
+    assert.throws(() => websiteAccounts(root, 'public'), denied)
+  }
+})
+
+test('the device bindings of a site are every managed entry, selected or not', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-device-entries-'))
+  const accounts = websiteAccounts(root, 'public')
+  const first = accounts.pending(site), own = accounts.pending(site), second = accounts.pending(site)
+  accounts.verify(site, first, 'subject', { device: true })
+  accounts.verify(site, own, 'manual')
+  accounts.verify(site, second, 'subject', { device: true })
+  accounts.select(site, own)
+  assert.equal(accounts.active(site), own)
+  assert.deepEqual(accounts.deviceEntries(site), [first, second])
+  assert.deepEqual(accounts.deviceEntries('other.example.com'), [])
+  // A confirmed logout ends both, and only them.
+  for (const id of accounts.deviceEntries(site)) accounts.forget(site, id)
+  assert.deepEqual(accounts.describe(site, () => 'unknown').accounts.map(row => row.browserProfile), [own])
+  assert.equal(accounts.active(site), own)
+  assert.deepEqual(accounts.deviceEntries(site), [])
+})

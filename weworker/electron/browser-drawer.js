@@ -184,6 +184,7 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
       entry.message = message
       publish()
     }
+    entry.refresh = publish
     entry.changed = state => {
       if (current !== entry) return
       if (state === 'retired') {
@@ -243,7 +244,7 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     let entry = current
     const { page } = entry
     const history = page.navigationHistory
-    if (entry.busy && !['open', 'close', 'layout', 'submitDraft'].includes(action)) return false
+    if ((entry.busy || entry.verifying) && !['open', 'close', 'layout', 'submitDraft'].includes(action)) return false
     switch (action) {
       case 'open': return
       case 'submitDraft':
@@ -257,28 +258,61 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
       case 'navigate': {
         let url
         try { url = entry.sites.resolve(value) } catch { return entry.error(blocked) }
+        const load = () => {
+          entry.address = url.origin + url.pathname
+          entry.pendingUrl = url.href
+          entry.loading = true
+          entry.message = ''
+          entry.page.loadURL(url.href).catch(error => {
+            if (error.code !== 'ERR_ABORTED' && !entry.message && entry.pendingUrl === url.href) entry.error(failed)
+          })
+        }
         if (bindDrawer && !entry.binding?.matches(url)) {
           const { bounds, sites } = entry
           let binding
+          const refused = error => error.code === 'HOST_BUSY' ? '请等待网站任务结束后重试。' : '请先在网站连接中核实或选择账号。'
           try {
             binding = bindDrawer(url, state => entry.changed(state))
+            if (binding?.then) {
+              // The host may have to prove an account first. No page of this
+              // site loads until it has; closing meanwhile discards the result.
+              entry.verifying = true
+              entry.loading = true
+              entry.message = ''
+              entry.pendingUrl = url.href
+              entry.refresh()
+              const settled = () => {
+                entry.verifying = false
+                return current === entry && entry.pendingUrl === url.href
+              }
+              binding.then(value => {
+                if (!settled()) return value?.close()
+                try {
+                  if (value || entry.binding) {
+                    close()
+                    entry = open(id, value, bounds, sites)
+                  }
+                } catch (error) {
+                  value?.close()
+                  if (!current) entry = open(id)
+                  return entry.error(refused(error))
+                }
+                load()
+              }, error => { if (settled()) entry.error(refused(error)) })
+              return true
+            }
             if (binding || entry.binding) {
               close()
               entry = open(id, binding, bounds, sites)
             }
           } catch (error) {
-            binding?.close()
+            binding?.close?.()
+            binding?.then?.(value => value?.close(), () => {})
             if (!current) entry = open(id)
-            return entry.error(error.code === 'HOST_BUSY' ? '请等待网站任务结束后重试。' : '请先在网站连接中核实或选择账号。')
+            return entry.error(refused(error))
           }
         }
-        entry.address = url.origin + url.pathname
-        entry.pendingUrl = url.href
-        entry.loading = true
-        entry.message = ''
-        entry.page.loadURL(url.href).catch(error => {
-          if (error.code !== 'ERR_ABORTED' && !entry.message && entry.pendingUrl === url.href) entry.error(failed)
-        })
+        load()
         return true
       }
       case 'back': if (history.canGoBack()) history.goBack(); return

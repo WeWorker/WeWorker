@@ -43,7 +43,8 @@ export function websiteAccounts(directory, profile) {
             || item.number > record.sequence || (item.identity && !/^[a-f0-9]{64}$/.test(item.identity))
             || (item.requiresCheck !== undefined && item.requiresCheck !== true)
             || (item.device !== undefined && item.device !== true)
-            || (item.manualCheck !== undefined && (item.manualCheck !== true || !item.requiresCheck || !item.identity))) invalid()
+            || (item.manualCheck !== undefined && (item.manualCheck !== true || !item.requiresCheck || !item.identity))
+            || (item.temporary !== undefined && (item.temporary !== true || item.identity || item.device === true))) invalid()
           seen.add(item.id)
         }
         if (record.selected !== '' && !seen.has(record.selected)) invalid()
@@ -87,7 +88,9 @@ export function websiteAccounts(directory, profile) {
   const select = (site, id, disconnect) => {
     const record = read(site)
     if (!validId(id) || !record.entries.some(row => row.id === id)) invalid()
-    const entries = disconnect ? record.entries.filter(entry => entry.id !== id) : record.entries
+    // An account the user chooses is no longer a temporary browse.
+    const entries = disconnect ? record.entries.filter(entry => entry.id !== id)
+      : record.entries.map(entry => entry.id === id && entry.temporary ? { id, number: entry.number } : entry)
     const selected = disconnect ? record.selected === id ? '' : record.selected : id
     save(site, { ...record, entries, selected })
   }
@@ -105,7 +108,9 @@ export function websiteAccounts(directory, profile) {
       const record = read(site)
       if (!record.sequence) {
         if (!validId(initialId)) invalid()
-        save(site, { sequence: 1, selected: initialId, entries: [{ id: initialId, number: 1 }] })
+        // Until a login is proved in it or the user chooses it, the page is only
+        // a temporary browse, not an independent account.
+        save(site, { sequence: 1, selected: initialId, entries: [{ id: initialId, number: 1, temporary: true }] })
         return initialId
       }
       const entry = current(site)
@@ -117,9 +122,21 @@ export function websiteAccounts(directory, profile) {
       const entry = current(site)
       return entry?.manualCheck ? entry.id : undefined
     },
-    // A device-managed entry stays bound to the identity the host verified.
     isManaged(site, id) {
       return read(site).entries.some(entry => entry.id === id && entry.device === true)
+    },
+    // Every entry bound to the device authorization of a site, selected or not.
+    deviceEntries(site) {
+      return read(site).entries.filter(entry => entry.device === true).map(entry => entry.id)
+    },
+    isTemporary(site, id) {
+      return read(site).entries.some(entry => entry.id === id && entry.temporary === true)
+    },
+    // A login proved in a temporary page makes it an independent account.
+    keep(site, id) {
+      const record = read(site)
+      if (!record.entries.some(entry => entry.id === id && entry.temporary === true)) return
+      save(site, { ...record, entries: record.entries.map(entry => entry.id === id ? { id, number: entry.number } : entry) })
     },
     guardManual(site, id) {
       const entry = current(site)
@@ -140,7 +157,7 @@ export function websiteAccounts(directory, profile) {
         return false
       }
       if (entry) {
-        if (entry.requiresCheck || (!entry.identity && proof)) {
+        if (entry.requiresCheck || entry.temporary === true || (!entry.identity && proof)) {
           const verified = { id, number: entry.number, identity: proof, ...(device && { device: true }) }
           save(site, { ...record, entries: record.entries.map(row => row === entry ? verified : row) })
         }
@@ -153,11 +170,11 @@ export function websiteAccounts(directory, profile) {
     },
     select(site, id) { select(site, id, false) },
     disconnect(site, id) { select(site, id, true) },
-    // Only the host revokes a device-managed entry. A site without any
-    // entry starts over; unrelated accounts and their partitions stay.
+    // Only the host revokes a device-managed entry or a temporary browse. A
+    // site without any entry starts over; unrelated accounts and their partitions stay.
     forget(site, id) {
       const record = read(site)
-      if (!record.entries.some(entry => entry.id === id && entry.device === true)) return
+      if (!record.entries.some(entry => entry.id === id && (entry.device === true || entry.temporary === true))) return
       const entries = record.entries.filter(entry => entry.id !== id)
       save(site, entries.length ? { ...record, entries, selected: record.selected === id ? '' : record.selected } : empty())
     },

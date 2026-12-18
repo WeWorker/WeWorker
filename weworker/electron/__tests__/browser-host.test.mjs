@@ -11,7 +11,7 @@ import { businessDigest } from '../../../webcli/call-identity.js'
 import { requestHost, readHostConfiguration } from '../../../webcli/host-client.js'
 import { runBrowserControlStdio } from '../../../webcli/shared-browser-client.js'
 import { desktopBrowserMode, saveDesktopBrowserMode, createDesktopBrowserService } from '../browser-service.js'
-import { cookieStatus, downloadGrantedFile, readGrantedFile, sessionFetch, uploadFiles } from '../browser-session.js'
+import { cookieStatus, digest, downloadGrantedFile, readGrantedFile, sessionFetch, uploadFiles } from '../browser-session.js'
 import { screenshotDestination } from '../browser-screenshot.js'
 import { desktopScreenshotGrant } from '../../../webcli/desktop-grant.js'
 import { EmbeddedTask } from '../embedded-browser.js'
@@ -25,6 +25,7 @@ const prepare = grant => ({
   operation: 'adapter.prepare', name: 'example.com', commandId: 'read', argsDigest: businessDigest(grant.args),
   hosts: ['example.com', 'api.example.com'], pageHosts: ['example.com'], invokedCommand: grant.tool, write: false,
 })
+const managedPartition = (f, id) => 'persist:website-' + digest(['public', id])
 const deny = { code: 'HOST_AUTHORIZATION_DENIED' }
 const scopeDenied = { code: 'HOST_SCOPE_DENIED' }
 
@@ -532,10 +533,11 @@ test('an opt-in device browser session seeds one partition, verifies through Chr
   assert.equal((await issue({ login: first.id })).error.code, 'HOST_DEVICE_EXPIRED')
   await issue({ release: first.id })
   assert.equal(host.tasks().length, 0)
-  // Every task issues its own login state into the same site partition.
+  // Every task issues its own login state into a partition of its own.
   const second = await read()
   assert.deepEqual(sets, [cookie, cookie])
-  assert.equal(partitions.at(-1), partitions.at(-2))
+  assert.notEqual(partitions.at(-1), partitions.at(-2))
+  assert.equal(partitions.some(partition => partition.startsWith('persist:')), false)
   assert.deepEqual(await issue({ finishDevice: second.id }), { ok: true })
   await issue({ release: second.id })
   subject = undefined
@@ -553,13 +555,19 @@ function sharedFixture({ origin = 'https://example.com', match = ['example.com']
     match, auth: { login_url: origin + '/login' } }
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-session-'))
   const sets = [], partitions = [], who = []
-  const f = { site, origin, stateDir, sets, partitions, who, subject: 'fixture', grant: 'fixture', state: 'active', tickets: 0, consents: 0, response: 0 }
+  const f = { site, origin, stateDir, sets, partitions, who, subject: 'fixture', grant: 'fixture', state: 'active', tickets: 0, consents: 0, response: 0,
+    declined: false }
   const cookie = { url: origin + '/', name: 'login', value: 'fixture-ticket', path: '/', secure: true, httpOnly: true }
-  f.electron = { session: { fromPartition: partition => {
+  // Each partition keeps the login state it was given; the site names the ticket
+  // of the partition that asks.
+  const jars = new Map()
+  f.electron = { session: { fromPartition(partition) {
     partitions.push(partition)
+    const jar = jars.get(partition) || (jars.set(partition, new Map()), jars.get(partition))
     return { partition, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {}, webRequest: { onBeforeRequest() {} },
-      cookies: { set: async c => { sets.push(c) }, get: async () => [] },
-      fetch: async url => { who.push(url); return new Response(JSON.stringify({ user: f.subject })) } }
+      cookies: { set: async c => { sets.push(c); jar.set(c.name, c.value) },
+        get: async () => [...jar].map(([name, value]) => ({ name, value })) },
+      fetch: async url => { who.push(url); return new Response(JSON.stringify({ user: jar.get('login') || null })) } }
   } }, dialog: { showMessageBox: async () => ({ response: f.response }) } }
   f.identity = {
     status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => false,
@@ -568,9 +576,9 @@ function sharedFixture({ origin = 'https://example.com', match = ['example.com']
     browserSession: (_site, grant) => grant.toolId !== 'example.com.write' ? {
       async open() {
         f.tickets++
-        return { cookies: [cookie], names: ['login'], share: true, async verify(request) {
+        return { cookies: [{ ...cookie, value: f.subject }], names: ['login'], share: true, async verify(request) {
           const { user } = JSON.parse((await request(origin + '/who', {})).body)
-          if (user === 'nobody') return undefined
+          if (f.declined || !user) return undefined
           // A strict reader, like the pinned issuer's, refuses a site that names another user.
           if (strict && user !== f.grant) throw Object.assign(Error('identity'), { code: 'HOST_IDENTITY_MISMATCH' })
           return user
@@ -602,20 +610,23 @@ test('a declined candidate is never shared; a verified device session is shared 
   const first = await read()
   assert.equal(first.deviceRead, true, JSON.stringify(first))
   await release(first)
-  const partition = f.partitions.at(-1)
   const bound = await profile()
   assert.ok(bound)
   assert.equal((await host.siteAuth('status', {})).sites[0].accounts.length, 1)
+  // The managed partition belongs to the drawer alone. A task verifies its
+  // candidate in a partition of its own and never writes there.
+  const partition = managedPartition(f, bound)
+  assert.equal(f.partitions.includes(partition), false)
   let retired
-  const drawer = host.bindDrawer(new URL('https://example.com/'), state => { retired = state })
+  const drawer = await host.bindDrawer(new URL('https://example.com/'), state => { retired = state })
   assert.equal(drawer.session.partition, partition)
   drawer.close()
-  // After the drawer, the next call rechecks the shared identity with fresh tickets.
+  // After the drawer, the next call verifies the shared identity again with a fresh ticket.
   const before = f.tickets
   const second = await read()
   assert.equal(second.deviceRead, true, JSON.stringify(second))
   assert.ok(f.tickets > before)
-  assert.equal(f.partitions.at(-1), partition)
+  assert.notEqual(f.partitions.at(-1), partition)
   assert.equal((await issue({ login: second.id })).error.code, 'HOST_DEVICE_EXPIRED')
   await release(second)
   assert.equal(await profile(), bound)
@@ -624,11 +635,11 @@ test('a declined candidate is never shared; a verified device session is shared 
   assert.equal(host.tasks().length, 0)
 })
 
-test('a declined candidate leaves nothing to share: the drawer opens its own anonymous account', async t => {
+test('a declined candidate leaves nothing to share; an anonymous page opened afterwards does not keep a later query from the device session', async t => {
   const f = sharedFixture()
   const { host, issue, read, profile } = await sharedHost(f)
   t.after(() => host.close())
-  f.subject = 'nobody'
+  f.declined = true
   assert.equal((await read()).error.code, 'HOST_DEVICE_UNVERIFIED')
   assert.equal(f.sets.length, 1)
   assert.equal(await profile(), undefined)
@@ -638,13 +649,16 @@ test('a declined candidate leaves nothing to share: the drawer opens its own ano
   assert.equal((await host.siteAuth('status', {})).sites[0].accounts.length, 1)
   assert.equal(await profile(), own.accountId)
   own.close()
-  // The independent account wins; the device identity is not mixed into it.
-  f.subject = 'fixture'
+  // The anonymous page was only a temporary browse. A verified device identity
+  // takes the site over silently; the declined candidate is never reused.
+  f.declined = false
   const later = await read()
-  assert.equal(later.deviceRead, undefined, JSON.stringify(later))
-  assert.equal(f.sets.length, 1)
-  assert.equal(f.partitions.at(-1), own.session.partition)
+  assert.equal(later.deviceRead, true, JSON.stringify(later))
   await issue({ release: later.id })
+  assert.equal(f.sets.length, 2)
+  assert.notEqual(f.partitions.at(-1), declined)
+  assert.notEqual(await profile(), own.accountId)
+  assert.equal((await host.siteAuth('status', {})).sites[0].accounts.length, 1)
   assert.equal(host.tasks().length, 0)
 })
 
@@ -661,7 +675,8 @@ test('an identity conflict pauses reuse; only a confirmed logout or revocation e
   assert.equal((await read()).error.code, 'HOST_IDENTITY_MISMATCH')
   assert.equal((await read()).error.code, 'HOST_ACCOUNT_UNAVAILABLE')
   await assert.rejects(host.siteAuth('check', { site: f.site.name }), { code: 'HOST_IDENTITY_MISMATCH' })
-  assert.throws(() => host.bindDrawer(new URL('https://example.com/'), () => {}), { code: 'HOST_ACCOUNT_UNAVAILABLE' })
+  // The drawer is handed the paused account only after a fresh proof, which this ticket cannot give.
+  await assert.rejects(host.bindDrawer(new URL('https://example.com/'), () => {}), { code: 'HOST_IDENTITY_MISMATCH' })
   assert.equal(await profile(), bound)
   // The user disconnects the paused account; a fresh session verifies again.
   assert.equal((await host.siteAuth('disconnect', { site: f.site.name, browserProfile: bound })).status, 'disconnected')
@@ -675,8 +690,9 @@ test('an identity conflict pauses reuse; only a confirmed logout or revocation e
   assert.notEqual(f.partitions.at(-1), f.partitions[0])
   // A cancelled logout keeps the session; a confirmed one retires the drawer and forgets it.
   let retired
-  const drawer = host.bindDrawer(new URL('https://example.com/'), state => { retired = state })
-  assert.equal(drawer.session.partition, f.partitions.at(-1))
+  const drawer = await host.bindDrawer(new URL('https://example.com/'), state => { retired = state })
+  assert.equal(drawer.accountId, next)
+  assert.equal(drawer.session.partition, managedPartition(f, next))
   f.response = 0
   assert.deepEqual(await host.siteAuth('logout_device', {}), { ok: true, cancelled: true })
   assert.equal(retired, undefined)
@@ -696,14 +712,13 @@ test('an identity conflict pauses reuse; only a confirmed logout or revocation e
   f.state = 'revoked'
   await host.siteAuth('status', {})
   assert.equal(await profile(), undefined)
-  const managedPartition = f.partitions.at(-1)
-  const anonymous = host.bindDrawer(new URL('https://example.com/'), () => {})
-  assert.notEqual(anonymous.session.partition, managedPartition)
+  const anonymous = await host.bindDrawer(new URL('https://example.com/'), () => {})
+  assert.notEqual(anonymous.session.partition, managedPartition(f, last))
   anonymous.close()
   assert.equal(host.tasks().length, 0)
 })
 
-test('a shared session survives restart with a fresh recheck and never serves writes or temporary pages', async t => {
+test('a shared session survives restart and is handed to the drawer only after a fresh proof; it never serves writes or temporary pages', async t => {
   const f = sharedFixture()
   const first = await sharedHost(f)
   t.after(() => first.host.close())
@@ -711,7 +726,6 @@ test('a shared session survives restart with a fresh recheck and never serves wr
   assert.equal(initial.deviceRead, true, JSON.stringify(initial))
   await first.issue({ release: initial.id })
   const bound = await first.profile()
-  const partition = f.partitions.at(-1)
   assert.equal((await first.read({ tool: 'example.com.write', toolId: 'example.com.write', write: true, writeAuthorized: true })).error.code, 'HOST_LOGIN_UNAVAILABLE')
   const shot = await first.issue({ sessionId: 'one', taskId: randomUUID(), tool: 'screenshot', args: { url: 'https://example.com/' }, origins: ['https://example.com'], write: false })
   assert.ok(shot.id, JSON.stringify(shot))
@@ -726,18 +740,25 @@ test('a shared session survives restart with a fresh recheck and never serves wr
   assert.equal(next.deviceRead, true, JSON.stringify(next))
   await again.issue({ release: next.id })
   assert.equal(f.sets.length, 2)
-  assert.equal(f.partitions.at(-1), partition)
+  // The kept account is bound again only after this process proved it: one
+  // candidate ticket, then the one published to the managed partition.
+  const drawer = await again.host.bindDrawer(new URL('https://example.com/'), () => {})
+  assert.equal(drawer.accountId, bound)
+  assert.equal(f.sets.length, 4)
+  assert.equal(drawer.session.partition, managedPartition(f, bound))
+  drawer.close()
   assert.equal(again.host.tasks().length, 0)
 })
 
-test('concurrent tasks on one shared session each recheck it and cannot replace the bound identity', async t => {
+test('concurrent tasks on one shared session each verify a candidate of their own and cannot replace the bound identity', async t => {
   const f = sharedFixture()
   const { host, issue, read, profile } = await sharedHost(f)
   t.after(() => host.close())
   const initial = await Promise.all([read(), read()])
   assert.deepEqual(initial.map(lease => lease.deviceRead), [true, true], JSON.stringify(initial))
   assert.equal((await host.siteAuth('status', {})).sites[0].accounts.length, 1)
-  assert.equal(new Set(f.partitions).size, 1)
+  // No task writes a partition another one still uses.
+  assert.equal(new Set(f.partitions).size, 2)
   for (const lease of initial) await issue({ release: lease.id })
   f.subject = 'changed'
   const conflicted = await Promise.all([read(), read()])
@@ -748,7 +769,7 @@ test('concurrent tasks on one shared session each recheck it and cannot replace 
   assert.equal(host.tasks().length, 0)
 })
 
-test('the recheck of a shared session reaches a plain HTTP site through its login hosts', async t => {
+test('the proof for a managed partition reaches a plain HTTP site through its login hosts', async t => {
   // Loopback pages have no host pattern: only their exact origin is in the login scope.
   const f = sharedFixture({ origin: 'http://127.0.0.1:8080', match: ['127.0.0.1'] })
   const { host, issue, read, profile } = await sharedHost(f)
@@ -758,7 +779,7 @@ test('the recheck of a shared session reaches a plain HTTP site through its logi
   await issue({ release: first.id })
   const bound = await profile()
   assert.ok(bound)
-  const drawer = host.bindDrawer(new URL(f.origin + '/'), () => {})
+  const drawer = await host.bindDrawer(new URL(f.origin + '/'), () => {})
   drawer.close()
   const second = await read()
   assert.equal(second.deviceRead, true, JSON.stringify(second))
@@ -780,9 +801,9 @@ test('an identity the deployment refuses pauses the shared session until an expl
   assert.equal((await read()).error.code, 'HOST_IDENTITY_MISMATCH')
   assert.equal((await read()).error.code, 'HOST_ACCOUNT_UNAVAILABLE')
   await assert.rejects(host.siteAuth('check', { site: f.site.name }), { code: 'HOST_IDENTITY_MISMATCH' })
-  assert.throws(() => host.bindDrawer(new URL(f.origin + '/'), () => {}), { code: 'HOST_ACCOUNT_UNAVAILABLE' })
+  await assert.rejects(host.bindDrawer(new URL(f.origin + '/'), () => {}), { code: 'HOST_IDENTITY_MISMATCH' })
   assert.equal(await profile(), bound)
-  // Only the user's own check resumes it, once the site names the bound user again.
+  // The account resumes once the site names the bound user again, without any prompt.
   f.subject = 'fixture'
   assert.deepEqual(await host.siteAuth('check', { site: f.site.name }), { logged_in: true })
   const resumed = await read()

@@ -1,0 +1,190 @@
+// Run with Node. Two Electron processes share one test data directory and one
+// loopback site whose session outlives them. The first proves a device session,
+// leaves the site's session in the managed partition and exits. The second
+// navigates the manual drawer first, before any settings page or query. Only a
+// proved identity may load: a revoked, unavailable or switched-off device never
+// shows the old one, and a valid authorization recovers silently. Synthetic
+// identities only; only booleans, counts and synthetic names are reported.
+//   node weworker/electron/__tests__/browser-fixture/device-restart.cjs
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+const { createServer } = require('node:http')
+const { setTimeout: delay } = require('node:timers/promises')
+const { promisify } = require('node:util')
+const desktop = path.resolve(__dirname, '../../..')
+const stages = ['seed', 'revoked', 'active', 'off', 'unavailable']
+
+// The site: its exchange follows the ticket of the partition that asks, and the
+// session it sets survives the process. Requests are counted per signed-in name.
+async function site() {
+  const seen = new Map()
+  const server = createServer((req, res) => {
+    const value = name => (req.headers.cookie || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'))?.[1]
+    const user = value('site')
+    if (user) seen.set(user, (seen.get(user) || 0) + 1)
+    if (req.url === '/exchange') {
+      const login = value('login')
+      if (!login) return res.writeHead(302, { Location: '/login' }).end()
+      res.writeHead(302, { Location: '/', 'Set-Cookie': 'site=' + login + '; Path=/; HttpOnly; Max-Age=3600' }).end()
+    } else if (req.url === '/who') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ user: user || null }))
+    } else if (req.url === '/api') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ logged_in: !!user, value: '0042' }))
+    } else {
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<title>Fixture</title><h1>' + (user || 'anonymous') + '</h1>')
+    }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  return { seen, origin: 'http://127.0.0.1:' + server.address().port,
+    close() { server.closeAllConnections(); server.close() } }
+}
+
+async function launch() {
+  // What the second process may show and keep, by the state of the device.
+  const expected = {
+    revoked: { shown: null, refused: true, tickets: 0, accounts: 0, kept: false },
+    off: { shown: 'anonymous', refused: false, tickets: 0, accounts: 1, kept: false },
+    unavailable: { shown: null, refused: true, tickets: 0, accounts: 1, kept: true },
+    active: { shown: 'device-user', refused: false, tickets: 1, accounts: 1, kept: true },
+  }
+  const results = []
+  for (const [stage, want] of Object.entries(expected)) {
+    // A data directory of its own for every pair of processes.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'device-restart-'))
+    const env = { ...process.env }
+    for (const key of Object.keys(env)) if (/^(?:WEBCLI_|WEWORKER_|ELECTRON_|NODE_OPTIONS|NODE_PATH)/i.test(key)) delete env[key]
+    Object.assign(env, { HOME: home, USERPROFILE: home, WEWORKER_METRICS_TEST_BUILD: '1', WEWORKER_DISABLE_LOGIN_ITEM: '1',
+      WEBCLI_METRICS_UPLOAD: 'off', DEVICE_RESTART_DIR: home })
+    const local = await site()
+    const run = async name => {
+      const { stdout } = await promisify(require('node:child_process').execFile)(require('electron'), [__filename], {
+        env: { ...env, DEVICE_RESTART_ORIGIN: local.origin, DEVICE_RESTART_STAGE: name }, timeout: 150000, windowsHide: true })
+      return JSON.parse(stdout.trim().split('\n').at(-1))
+    }
+    try {
+      const seed = await run('seed')
+      assert.equal(seed.proved, true, JSON.stringify(seed))
+      const before = local.seen.get('device-user') || 0
+      const stale = () => (local.seen.get('device-user') || 0) - before
+      const result = await run(stage)
+      const report = { stage, ...result }
+      assert.equal(result.shown, want.shown, JSON.stringify(report))
+      assert.equal(Boolean(result.refused), want.refused, JSON.stringify(report))
+      if (want.refused) assert.match(result.refused, /核实或选择账号/)
+      // A valid authorization recovers silently; nothing else issues a ticket or a prompt.
+      assert.deepEqual([result.tickets, result.consents], [want.tickets, 0], JSON.stringify(report))
+      assert.deepEqual([result.accounts, result.kept], [want.accounts, want.kept], JSON.stringify(report))
+      // The old identity page never loads first. Nothing asks with its session
+      // unless a valid authorization has proved the candidate first.
+      assert.equal(stale() > 0, stage === 'active', JSON.stringify(report))
+      results.push(report)
+    } finally { local.close() }
+  }
+  console.log(JSON.stringify({ success: true, electron: require('electron/package.json').version, processes: results.length * 2, results }))
+}
+
+async function child() {
+  const electron = require('electron')
+  const { app, BrowserWindow, webContents } = electron
+  const stage = process.env.DEVICE_RESTART_STAGE
+  const dir = process.env.DEVICE_RESTART_DIR, origin = process.env.DEVICE_RESTART_ORIGIN
+  assert.ok(stages.includes(stage) && dir && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin))
+  app.setPath('userData', dir)
+  app.setPath('sessionData', dir)
+  app.on('window-all-closed', () => {})
+  app.disableHardwareAcceleration()
+  await app.whenReady()
+  const root = path.resolve(__dirname, '../../../..')
+  const load = relative => import((require('node:url').pathToFileURL(path.join(root, relative))).href)
+  const sdk = await load('webcli/browser-host.js')
+  const { createDesktopBrowserService } = await load('weworker/electron/browser-service.js')
+  const { createBrowserDrawer } = await load('weworker/electron/browser-drawer.js')
+  const site = { name: 'example.com', profile: 'public', digest: 'b'.repeat(64), match: ['127.0.0.1'], homepage_url: origin + '/',
+    auth: { login_url: origin + '/login' }, commands: [{ id: 'read', safety: 'read', runtime: 'extension' }] }
+  const sites = new Map([[site.name, site]])
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  const messages = []
+  const send = win.webContents.send.bind(win.webContents)
+  win.webContents.send = (...args) => { messages.push(JSON.stringify(args)); return send(...args) }
+  await win.loadURL('data:text/html,<body></body>')
+  const f = { state: stage === 'revoked' ? 'revoked' : stage === 'unavailable' ? 'unavailable' : 'active', tickets: 0, consents: 0 }
+  const service = await createDesktopBrowserService({
+    electron, sdk, mode: () => 'embedded', profile: 'public', stateDir: path.join(dir, 'website-host'), userFilesDir: path.join(dir, 'user'), sites,
+    // The second process starts without the opt-in switch in the "off" stage.
+    deviceBrowser: stage !== 'off',
+    identity: {
+      status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => false,
+      authorize: async () => { f.consents++; f.state = 'active' },
+      browserSession: () => ({
+        async open() {
+          f.tickets++
+          // A persistent ticket, as the pinned issuer sets it.
+          return { cookies: [{ url: origin + '/', name: 'login', value: 'device-user', path: '/', expirationDate: Date.now() / 1000 + 1800 }],
+            names: ['login'], share: true,
+            async establish({ navigate }) { await navigate(origin + '/exchange') },
+            async verify(request) { return JSON.parse((await request(origin + '/who', {})).body).user || undefined } }
+        },
+      }),
+    },
+  })
+  service.select('first')
+  let drawer
+  // Navigates the manual drawer to the site and reports what it shows.
+  const visit = async () => {
+    const id = randomUUID()
+    const first = messages.length
+    drawer.command({ action: 'open', sessionId: '', id })
+    assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: origin + '/' }), true)
+    let page
+    for (let n = 0; n < 400 && !page; n++) {
+      await delay(40)
+      const refused = messages.slice(first).find(m => /"message":"[^"]/.test(m))
+      if (refused) return { shown: null, refused: JSON.parse(refused)[1].message }
+      const contents = win.contentView.children.at(-1)?.webContents
+      if (contents && contents !== win.webContents && contents.getURL().startsWith(origin) && !contents.isLoadingMainFrame()) page = contents
+    }
+    assert.ok(page, 'drawer page')
+    return { page, shown: await page.executeJavaScript('document.querySelector("h1").textContent'), refused: null }
+  }
+  try {
+    if (stage === 'seed') {
+      const post = async payload => (await fetch(service.backendEnv.WEBCLI_DESKTOP_ENDPOINT, { method: 'POST', body: JSON.stringify(payload),
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + service.backendEnv.WEBCLI_DESKTOP_TOKEN } })).json()
+      const lease = await post({ sessionId: 'first', taskId: randomUUID(), tool: 'example.com.read', toolId: 'example.com.read', args: {},
+        origins: [origin], pageHosts: [origin], digest: site.digest, runner: 'background', write: false })
+      assert.equal(lease.deviceRead, true, JSON.stringify(lease))
+      await post({ release: lease.id })
+      // The site's session reaches the shared partition the way a drawer sees it.
+      drawer = createBrowserDrawer(electron, win, () => sites, (url, changed) => service.bindDrawer(url, changed))
+      const opened = await visit()
+      assert.equal(opened.shown, 'device-user')
+      // Flush the storage, then exit: the next process starts cold.
+      await opened.page.session.cookies.flushStore()
+      // The managed account the next process must or must not reuse.
+      fs.writeFileSync(path.join(dir, 'managed'), (await service.siteAuth('status', {})).sites[0].browserProfile)
+      console.log(JSON.stringify({ stage, proved: true, tickets: f.tickets }))
+      return
+    }
+    // A cold start. The drawer is navigated first: no settings page or query runs before it.
+    drawer = createBrowserDrawer(electron, win, () => sites, (url, changed) => service.bindDrawer(url, changed))
+    const opened = await visit()
+    assert.equal(webContents.getAllWebContents().filter(c => c !== win.webContents && c.getURL().startsWith(origin)).length, opened.page ? 1 : 0)
+    const row = (await service.siteAuth('status', {})).sites[0]
+    const seeded = fs.readFileSync(path.join(dir, 'managed'), 'utf8')
+    console.log(JSON.stringify({ stage, shown: opened.shown, refused: opened.refused, tickets: f.tickets, consents: f.consents,
+      accounts: row.accounts.length, kept: row.browserProfile === seeded }))
+  } finally {
+    drawer?.close()
+    service.close()
+  }
+}
+
+if (process.versions.electron) {
+  child().then(() => require('electron').app.exit(0), error => { console.error(error.stack); require('electron').app.exit(1) })
+} else launch().catch(error => { console.error(error.stderr || error.stack); process.exitCode = 1 })

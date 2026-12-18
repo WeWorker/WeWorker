@@ -64,10 +64,15 @@ Python 通过宿主 WebCLI 获取状态、占用、确认、续期和释放。�
 
 ~~~powershell
 node --test weworker/electron/__tests__/browser-host.test.mjs weworker/electron/__tests__/browser-accounts.test.mjs
+node --test weworker/electron/__tests__/browser-lifecycle.test.mjs weworker/electron/__tests__/browser-drawer.test.mjs
 node weworker/electron/__tests__/browser-fixture/restart.cjs
+node weworker/electron/__tests__/browser-fixture/device-restart.cjs
 & .\weworker\node_modules\electron\dist\electron.exe .\weworker\electron\__tests__\browser-fixture\targets.cjs
+& .\weworker\node_modules\electron\dist\electron.exe .\weworker\electron\__tests__\browser-fixture\device-session.cjs
 ~~~
 
 重启测试应在两次真实 Electron 进程中复用测试登录，关页后后台请求前后均为零个网页。探索测试使用真实 Python Playwright、模型响应夹具与生成的测试 Adapter，验证同页继续、代码验证、回放、取消和越权拒绝，结束时应释放全部测试页面。
+
+设备登录相关验证默认关闭，仅由部署按需接入，以上夹具全部使用合成身份和本机站点。需要登录的查询在任务自己的分区核验候选身份，失败、取消或迟到的结果不发布。抽屉仅在宿主于当前进程重新核实授权与站点身份后取得受管分区：授权失效、提供方不可用或接入关闭时拒绝，不先加载旧身份页面；授权有效时静默恢复。退出或确认撤销会结束该授权在本站的全部受管绑定，保留独立账号。匿名打开的页面只是临时浏览，查询需要登录时可静默接管；用户选择过或已实际登录的页面仍是独立账号。device-restart.cjs 以两个真实 Electron 进程共用一个数据目录核实冷启动，device-session.cjs 核实刷新被拒、先浏览后查询（关闭、收起、打开）及注销范围。
 
 安装包验收还应逐平台核实进程树、首次启动和重启、状态检查、模式切换、连接断开、最后一个窗口关闭及应用退出。确认未修改既有用户页面和资料。使用获准的只读站点另行核实登录、业务字段和页面兼容性。合作应用、真实模型和生产网站的结果不能由这些夹具推断。

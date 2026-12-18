@@ -147,3 +147,60 @@ test('manual navigation reuses the site view, confines redirects and retires sta
   drawer.close()
   assert.deepEqual(views, closed)
 })
+
+test('the host may prove an account first: nothing loads until it answers, and a late answer binds nothing', async () => {
+  const states = [], views = [], closed = [], loaded = [], answers = []
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send: (_, state) => states.push(state), getZoomFactor: () => 1 }),
+    isDestroyed: () => false, getContentSize: () => [800, 600],
+    contentView: { addChildView: view => views.push(view), removeChildView() {} },
+  })
+  const electron = {
+    session: { fromPartition: () => ({ setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      webRequest: { onBeforeRequest() {} } }) },
+    WebContentsView: class {
+      constructor({ webPreferences }) { this.session = webPreferences.session }
+      webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, close() {},
+        async loadURL(url) { loaded.push(url); this.emit('did-navigate', {}, url) },
+        setWindowOpenHandler() {}, navigationHistory: { canGoBack: () => false, canGoForward: () => false } })
+      setBounds() {}
+      setVisible() {}
+    },
+  }
+  const bind = url => new Promise((resolve, reject) => answers.push({ hostname: url.hostname, resolve, reject }))
+  const drawer = createBrowserDrawer(electron, win, () => new Map(), bind)
+  const id = randomUUID()
+  const send = (action, value) => drawer.command({ id, sessionId: '', action, value })
+  const settled = () => new Promise(resolve => setImmediate(resolve))
+  const binding = hostname => ({ session: { hostname }, close: () => closed.push(hostname),
+    matches: next => next.hostname === hostname, allowsNavigation: () => true })
+  send('open')
+  send('layout', { x: 10, y: 100, width: 400, height: 420 })
+  assert.equal(send('navigate', 'example.com'), true)
+  // The account is still being proved: no page loads and the page cannot be driven.
+  assert.deepEqual(loaded, [])
+  assert.equal(states.at(-1).loading, true)
+  for (const action of ['navigate', 'reload', 'back', 'stop']) assert.equal(send(action, 'example.org'), false)
+  answers[0].resolve(binding('example.com'))
+  await settled()
+  assert.equal(views.at(-1).session.hostname, 'example.com')
+  assert.deepEqual(loaded, ['https://example.com/'])
+  assert.equal(states.at(-1).loading, true)
+  // The host refuses another site: the address stays and nothing of it loads.
+  assert.equal(send('navigate', 'example.org'), true)
+  answers[1].reject(Object.assign(Error('refused'), { code: 'HOST_ACCOUNT_UNAVAILABLE' }))
+  await settled()
+  assert.match(states.at(-1).message, /核实或选择账号/)
+  assert.equal(states.at(-1).loading, false)
+  assert.deepEqual(loaded, ['https://example.com/'])
+  // Closing the drawer while a proof is still running discards the late answer.
+  assert.equal(send('navigate', 'example.org'), true)
+  assert.equal(send('close'), undefined)
+  answers[2].resolve(binding('example.org'))
+  await settled()
+  assert.ok(closed.includes('example.org'))
+  assert.equal(views.some(view => view.session.hostname === 'example.org'), false)
+  assert.deepEqual(loaded, ['https://example.com/'])
+  // A drawer closed that way stays closed.
+  assert.throws(() => send('navigate', 'example.org'))
+})

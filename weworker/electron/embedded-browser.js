@@ -33,8 +33,15 @@ export class EmbeddedTask {
     this.released = false
   }
 
+  // A task that carries a device login state keeps its candidate in a partition
+  // of its own, never in the one a drawer shares. Called before first use.
+  isolate() {
+    this.isolated = true
+    this.bindings = [this.grant.profile || 'public', this.id]
+  }
+
   get session() {
-    return this._session ??= bindSession(this.electron.session, this.bindings, Boolean(this.grant.accountId))
+    return this._session ??= bindSession(this.electron.session, this.bindings, Boolean(this.grant.accountId) && !this.isolated)
   }
 
   get contents() { return this.view?.webContents }
