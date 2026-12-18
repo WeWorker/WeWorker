@@ -2,10 +2,17 @@ import { fail } from './browser-session.js'
 
 // The deployment owns the credential. Only a scoped read function can cross
 // into a task, never CLI output, request headers or an authenticated profile.
-export function deviceLogin(driver, dialog, openConsent) {
+export function deviceLogin(driver, dialog, openConsent, onRevoked) {
   if (!driver) return null
   const renewable = state => ['none', 'expired', 'revoked'].includes(state)
   const expired = code => code === 'HOST_DEVICE_EXPIRED' || code === 'HOST_DEVICE_REVOKED'
+  let revoked = ''
+  // Managed sessions end only on confirmed revocation or a disabled device.
+  const observe = state => {
+    if (revoked === state) return
+    revoked = ['revoked', 'disabled'].includes(state) ? state : ''
+    if (revoked) onRevoked?.(state)
+  }
   let checking
   let pending
   let controller
@@ -17,7 +24,9 @@ export function deviceLogin(driver, dialog, openConsent) {
     try {
       checking ??= driver.status().finally(() => { checking = undefined })
       const state = await checking
-      return { state: ['active', 'expired', 'none', 'revoked', 'disabled', 'missing', 'update'].includes(state) ? state : 'unavailable' }
+      const known = ['active', 'expired', 'none', 'revoked', 'disabled', 'missing', 'update'].includes(state) ? state : 'unavailable'
+      observe(known)
+      return { state: known }
     } catch { return { state: 'unavailable' } }
   }
   const cancel = () => {
@@ -123,16 +132,39 @@ export function deviceLogin(driver, dialog, openConsent) {
       && !attempt.renewed && !attempt.prompted
     try { credential = await acquire(!direct) } catch (error) {
       // Authorization may expire between status and ticket/identity lookup.
+      if (error.code === 'HOST_DEVICE_REVOKED') observe('revoked')
+      if (error.code === 'HOST_DEVICE_DISABLED') observe('disabled')
       if (!expired(error.code) || attempt.renewed || attempt.prompted) throw error
       attempt.renewed = true
       credential = await acquire()
     }
     return { credential, guard }
   }
+  // Chromium carries the device login state inside one task partition. The
+  // same grant issues it; a failed exchange or identity check is recorded
+  // like an expired read and never opens a website login.
+  const issued = async (session, grant, signal, current, attempt) => {
+    if (!session) return
+    const { credential, guard } = await issue((signal, attempt) => session.open(signal, attempt),
+      grant, signal, current, attempt)
+    const step = run => async (...args) => {
+      guard()
+      try {
+        const value = await run(...args)
+        guard()
+        return value
+      } catch (error) {
+        if (expired(error.code)) attempt.failure = error.code
+        throw error
+      }
+    }
+    return { ...credential, ...(credential.establish && { establish: step(credential.establish) }), verify: step(credential.verify) }
+  }
   return {
     status, cancel, connect, logout,
     waiting: () => Boolean(pending),
     independent: site => driver.independent(site),
+    offers: (site, grant) => typeof driver.browserSession === 'function' && !!driver.browserSession(site, grant),
     async bind(site, grant, signal, current, attempt = {}) {
       if (grant.write !== false || grant.runner !== 'background' || !site || !signal) return
       const rule = driver.rule(site, grant)
@@ -165,27 +197,16 @@ export function deviceLogin(driver, dialog, openConsent) {
         }
       }
     },
-    // Chromium carries the device login state inside one task partition. The
-    // same grant issues it; a failed exchange or identity check is recorded
-    // like an expired read and never opens a website login.
     async browser(site, grant, signal, current, attempt = {}) {
       if (grant.write !== false || !site || !signal || typeof driver.browserSession !== 'function') return
-      const session = driver.browserSession(site, grant)
-      if (!session) return
-      const { credential, guard } = await issue((signal, attempt) => session.open(signal, attempt),
-        grant, signal, current, attempt)
-      const step = run => async (...args) => {
-        guard()
-        try {
-          const value = await run(...args)
-          guard()
-          return value
-        } catch (error) {
-          if (expired(error.code)) attempt.failure = error.code
-          throw error
-        }
-      }
-      return { ...credential, ...(credential.establish && { establish: step(credential.establish) }), verify: step(credential.verify) }
+      return issued(driver.browserSession(site, grant), grant, signal, current, attempt)
+    },
+    // Recheck an already shared session before any further use. The site
+    // identity is read through the caller's own partition with a fresh grant.
+    async identity(site, grant, signal, current, attempt = {}) {
+      if (grant.write === true || !site || !signal || typeof driver.browserSession !== 'function') return
+      return issued(driver.browserSession(site, { ...grant, toolId: undefined, runner: 'background', write: false }),
+        { ...grant, write: false }, signal, current, attempt)
     },
   }
 }

@@ -42,6 +42,7 @@ export function websiteAccounts(directory, profile) {
           if (!validId(item.id) || seen.has(item.id) || !Number.isSafeInteger(item.number) || item.number < 1
             || item.number > record.sequence || (item.identity && !/^[a-f0-9]{64}$/.test(item.identity))
             || (item.requiresCheck !== undefined && item.requiresCheck !== true)
+            || (item.device !== undefined && item.device !== true)
             || (item.manualCheck !== undefined && (item.manualCheck !== true || !item.requiresCheck || !item.identity))) invalid()
           seen.add(item.id)
         }
@@ -72,6 +73,7 @@ export function websiteAccounts(directory, profile) {
     const entry = record.entries.find(row => row.id === id)
     if (!entry || (entry.requiresCheck && (!entry.manualCheck || manualCheck))) return
     const blocked = { id, number: entry.number, identity: entry.identity, requiresCheck: true,
+      ...(entry.device && { device: true }),
       ...(manualCheck ? { manualCheck: true } : {}) }
     save(site, { ...record, entries: record.entries.map(row => row === entry ? blocked : row) })
     // Only the task that initiated an unchanged handoff can restore its own
@@ -115,6 +117,10 @@ export function websiteAccounts(directory, profile) {
       const entry = current(site)
       return entry?.manualCheck ? entry.id : undefined
     },
+    // A device-managed entry stays bound to the identity the host verified.
+    isManaged(site, id) {
+      return read(site).entries.some(entry => entry.id === id && entry.device === true)
+    },
     guardManual(site, id) {
       const entry = current(site)
       if (entry?.id === id && entry.identity && !entry.requiresCheck) suspend(site, id, true)
@@ -123,29 +129,38 @@ export function websiteAccounts(directory, profile) {
       if (read(site).entries.length >= 32) fail('HOST_ACCOUNT_LIMIT', '该网站的账号数量已达上限。')
       return randomUUID()
     },
-    verify(site, id, identity) {
+    verify(site, id, identity, flags = {}) {
       if (!validId(id)) invalid()
       const record = read(site)
       const entry = record.entries.find(row => row.id === id)
       const proof = identity ? digest([profile, site, id, identity]) : undefined
+      const device = flags.device === true || entry?.device === true
       if (entry?.identity && entry.identity !== proof) {
         suspend(site, id)
         return false
       }
       if (entry) {
         if (entry.requiresCheck || (!entry.identity && proof)) {
-          const verified = { id, number: entry.number, identity: proof }
+          const verified = { id, number: entry.number, identity: proof, ...(device && { device: true }) }
           save(site, { ...record, entries: record.entries.map(row => row === entry ? verified : row) })
         }
         return true
       }
       if (record.entries.length >= 32) invalid()
       const number = record.sequence + 1
-      save(site, { sequence: number, selected: id, entries: [...record.entries, { id, number, identity: proof }] })
+      save(site, { sequence: number, selected: id, entries: [...record.entries, { id, number, identity: proof, ...(device && { device: true }) }] })
       return true
     },
     select(site, id) { select(site, id, false) },
     disconnect(site, id) { select(site, id, true) },
+    // Only the host revokes a device-managed entry. A site without any
+    // entry starts over; unrelated accounts and their partitions stay.
+    forget(site, id) {
+      const record = read(site)
+      if (!record.entries.some(entry => entry.id === id && entry.device === true)) return
+      const entries = record.entries.filter(entry => entry.id !== id)
+      save(site, entries.length ? { ...record, entries, selected: record.selected === id ? '' : record.selected } : empty())
+    },
     describe(site, state) {
       const selected = current(site)
       return {

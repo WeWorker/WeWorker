@@ -75,7 +75,8 @@ export class EmbeddedTask {
 
   // A trusted host may install a device-provided login state into this task's
   // isolated partition. Chromium alone decides which requests carry it. Page
-  // scripts cannot read it and adapters never receive its value.
+  // scripts cannot read it and adapters never receive any cookie from it,
+  // neither the device ticket nor the session the site issued.
   async installDeviceSession(cookies, names) {
     const session = this.session
     for (const cookie of cookies) await session.cookies.set(cookie)
@@ -215,7 +216,7 @@ export class EmbeddedTask {
     if (action === 'backend_fetch' || (action === 'browser_fetch' && !this.contents)) return sessionFetch(this.session, payload, this.scope, grant, this.signal)
     if (action === 'cookies_get') {
       const { cookies } = await readCookies(this.session, payload, this.scope, grant)
-      return { cookies: this.deviceCookies ? cookies.filter(row => !this.deviceCookies.has(row.name)) : cookies }
+      return { cookies: this.deviceCookies ? [] : cookies }
     }
     if (action === 'download') {
       const { destination } = await this.fileSelection(action, payload, grant, check)

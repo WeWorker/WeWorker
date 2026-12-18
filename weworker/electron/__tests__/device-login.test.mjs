@@ -361,3 +361,37 @@ test('a browser session issues one login state per task, renews an expired grant
     assert.equal(failing.failure, code === 'HOST_DEVICE_EXPIRED' ? code : undefined)
   }
 })
+
+test('a shared session is rechecked through its own partition and only confirmed revocation ends managed accounts', async () => {
+  const { calls, driver } = fixture('active')
+  let state = 'active', revoked = false
+  const observed = []
+  driver.status = async () => state
+  driver.browserSession = (_site, grant) => ({
+    async open() {
+      calls.push(grant.toolId === undefined ? 'identity' : 'session')
+      if (revoked) { revoked = false; throw Object.assign(Error(), { code: 'HOST_DEVICE_REVOKED' }) }
+      return { cookies: [{ name: 'login' }], names: ['login'], share: true, async verify() { return 'subject' } }
+    },
+  })
+  const device = deviceLogin(driver, { showMessageBox: async () => ({ response: 0 }) }, undefined, value => observed.push(value))
+  const signal = () => new AbortController().signal
+  assert.equal(device.offers({}, { write: false, runner: 'background' }), true)
+  const identity = await device.identity({ name: 'example.org' }, { write: false, runner: 'page', toolId: 'x' }, signal(), () => true)
+  assert.deepEqual([identity.share, await identity.verify(), calls], [true, 'subject', ['identity']])
+  assert.equal(await device.identity({ name: 'example.org' }, { write: true }, signal(), () => true), undefined)
+  // A ticket the issuer refuses for a revoked grant reports the revocation once.
+  revoked = true
+  const session = await device.browser({ name: 'example.org' }, { runner: 'background', write: false, toolId: 'x' }, signal(), () => true)
+  assert.equal(await session.verify(), 'subject')
+  assert.deepEqual([calls.slice(1), observed], [['session', 'session'], ['revoked']])
+  for (const value of ['active', 'expired', 'none', 'revoked', 'revoked', 'disabled', 'active', 'revoked']) {
+    state = value
+    await device.status()
+  }
+  assert.deepEqual(observed, ['revoked', 'revoked', 'disabled', 'revoked'])
+  assert.equal(device.offers({}, { write: false, runner: 'background' }), true)
+  delete driver.browserSession
+  assert.equal(device.offers({}, { write: false, runner: 'background' }), false)
+  assert.equal(await device.identity({ name: 'example.org' }, { write: false }, signal(), () => true), undefined)
+})

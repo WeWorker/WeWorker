@@ -65,7 +65,6 @@ export async function createDesktopBrowserService({
   electron, sdk, mode, identity, openConsent, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
   deviceBrowser = false,
 }) {
-  const device = deviceLogin(identity, electron?.dialog, openConsent)
   let selected = ''
   let selectionRevision = 0
   let picking = false
@@ -124,6 +123,35 @@ export async function createDesktopBrowserService({
       binding.changed('retired')
     }
   }
+  const devicePending = new Map()
+  // A device session waits in its own partition until the host has verified
+  // the identity. It never becomes an ordinary account on its own.
+  const pendingDevice = site => {
+    if (!devicePending.has(site)) devicePending.set(site, randomUUID())
+    return devicePending.get(site)
+  }
+  const managed = (site, id) => id !== undefined && accounts.isManaged(site, id)
+  // A site is free for a device session when no account is selected or the
+  // selected one is device-managed. An independent account always wins.
+  const unmanaged = site => {
+    const id = accounts.active(site)
+    return id === undefined || managed(site, id)
+  }
+  // Only confirmed logout or revocation ends a shared device session.
+  const invalidateManaged = () => {
+    for (const site of siteEntries().values()) {
+      const name = site.name
+      const id = accounts.describe(name, () => 'unknown').browserProfile
+      if (!managed(name, id)) continue
+      for (const task of tasks.values()) if (task.grant.accountId === id) task.close?.()
+      retireDrawer(name)
+      accounts.forget(name, id)
+      states.delete(stateKey(site, id))
+      targets?.forget(name)
+    }
+    devicePending.clear()
+  }
+  const device = deviceLogin(identity, electron?.dialog, openConsent, invalidateManaged)
   function bindDrawer(url, changed) {
     if (mode() !== 'embedded') fail('HOST_BINDING_CHANGED', '浏览器模式已变化。')
     // Only explicit top-level navigation can select a profile. Helper hosts,
@@ -211,22 +239,40 @@ export async function createDesktopBrowserService({
     const check = manifest.auth?.check
     let result = null
     let identity
-    if (task.deviceSession) {
+    let deviceSession = false
+    const shared = task.grant.manageAccount && managed(manifest.name, task.grant.accountId)
+    if (task.deviceSession || shared) {
       // Chromium carries the device login state in this task's partition.
-      // Identity is checked again for every task; nothing is enrolled.
-      const subject = await task.deviceSession.verify((url, options) => sessionFetch(task.session, { url, options }, sdk.scopedBrowserUrl, task.grant, task.signal))
-      return !!subject && !task.released
+      // Every use checks it again; only a verified identity may be shared.
+      const attempt = (task.identityAttempt ??= {})
+      const credential = task.deviceSession
+        || await device.identity(manifest, task.grant, task.signal, () => !task.released && (task.internal || task.isCurrent()), attempt)
+      if (!credential) return false
+      let subject
+      try {
+        subject = await credential.verify((url, options) => sessionFetch(task.session, { url, options }, sdk.scopedBrowserUrl, task.grant, task.signal))
+      } catch (error) {
+        // A deployment may compare the site with its own grant and refuse another identity.
+        if (error.code === 'HOST_IDENTITY_MISMATCH') accounts.suspend(manifest.name, task.grant.accountId)
+        throw error
+      }
+      if (!subject || task.released) return false
+      if (!credential.share && !shared) return true
+      identity = subject
+      result = true
+      deviceSession = true
+      // The device identity is the only evidence for a shared session.
     }
     if (task.official) {
       const subject = await task.official.verify(task.session, task.signal)
       if (!subject) return false
       identity = subject
       result = true
-    } else if (check?.cookies) {
+    } else if (check?.cookies && !deviceSession) {
       const { href: url } = sdk.scopedBrowserUrl(check.cookies.url, task.grant.loginHosts)
       result = cookieStatus(check.cookies, await task.session.cookies.get({ url }))
     }
-    if (!task.official && result !== false && check?.command) {
+    if (!task.official && !deviceSession && result !== false && check?.command) {
       const command = manifest.commands.find(item => item.id === check.command)
       if (command?.safety !== 'read' || command.runtime !== 'extension' || !checkCommand) return false
       const tool = manifest.name + '.' + command.id
@@ -242,8 +288,9 @@ export async function createDesktopBrowserService({
     if (task.released || (task.phase === 'login' && (!task.isCurrent() || revision !== selectionRevision))) return false
     if (result === true && task.grant.manageAccount) {
       const previous = accounts.describe(manifest.name, () => 'unknown').browserProfile
-      result = accounts.verify(manifest.name, task.grant.accountId, identity)
+      result = accounts.verify(manifest.name, task.grant.accountId, identity, { device: deviceSession })
       if (!result && task.official) fail('HOST_CLI_IDENTITY_UNVERIFIED', '当前账号已变化。')
+      if (!result && deviceSession) fail('HOST_IDENTITY_MISMATCH', '当前账号已变化。')
       if (result) enrolling.delete(manifest.name)
       if (result && previous !== task.grant.accountId) targets?.forget(manifest.name)
     }
@@ -275,8 +322,11 @@ export async function createDesktopBrowserService({
         const pending = accounts.manualCheck(manifest.name)
         if (pending) {
           if (busy(manifest.name)) fail('HOST_BUSY', '网站账号正在核实。')
+          // A shared device identity is read like a login check, through the
+          // site and its login hosts. A plain HTTP site has no host pattern.
           const lease = await allocate({ sessionId: 'settings', taskId: randomUUID(), tool: manifest.name + '.login',
-            ...known, args: {}, accountId: pending, manageAccount: true }, true)
+            ...known, ...(managed(manifest.name, pending) && { origins: known.loginHosts }), args: {}, accountId: pending,
+            manageAccount: true }, true)
           const check = get(lease.id)
           try {
             if (await verify(check) !== true || accounts.active(manifest.name) !== pending) {
@@ -284,9 +334,12 @@ export async function createDesktopBrowserService({
             }
           } finally { check.close() }
         }
-        grant.accountId = accounts.active(manifest.name) || provisional(manifest.name)
+        grant.accountId = accounts.active(manifest.name)
+          || (deviceBrowser && device?.offers(manifest, grant) ? pendingDevice(manifest.name) : provisional(manifest.name))
         grant.manageAccount = true
       }
+      // Manual browsing never grants writes. An independent account is required.
+      if (grant.write && managed(manifest.name, grant.accountId)) fail('HOST_LOGIN_UNAVAILABLE', '写入需要为该网站连接独立账号。')
       if (grant.manageAccount) {
         const status = accounts.describe(manifest.name, () => 'unknown')
         grant.accountLabel = status.accounts.find(row => row.browserProfile === grant.accountId)?.accountLabel
@@ -295,7 +348,9 @@ export async function createDesktopBrowserService({
       const site = findSite(grant.args.url)
       if (site) {
         grant.siteName = site.name
-        grant.accountId = accounts.active(grant.siteName) || provisional(grant.siteName)
+        // A temporary page never borrows a shared device session.
+        const active = accounts.active(grant.siteName)
+        grant.accountId = managed(grant.siteName, active) ? undefined : active || provisional(grant.siteName)
       }
     }
     if (!internal && grant.accountId && [...tasks.values()].some(other =>
@@ -316,11 +371,14 @@ export async function createDesktopBrowserService({
     }
     if (device && manifest && !internal && requestSignal && grant.manageAccount && !grant.write && !grant.resumed) {
       const revision = selectionRevision
-      const current = () => !task.released && task.isCurrent() && revision === selectionRevision
-        && mode() === 'embedded' && siteFor(grant)?.name === manifest.name && !accounts.active(manifest.name) && !drawers.has(manifest.name)
+      const current = () => {
+        if (task.released || !task.isCurrent() || revision !== selectionRevision || mode() !== 'embedded'
+          || siteFor(grant)?.name !== manifest.name || drawers.has(manifest.name)) return false
+        try { return unmanaged(manifest.name) } catch { return false }
+      }
       // An explicitly selected website account always wins. Never substitute
       // a device identity for it, or mix browser cookies with a managed read.
-      if (!accounts.active(manifest.name) && !drawers.has(manifest.name)) {
+      if (unmanaged(manifest.name) && !drawers.has(manifest.name)) {
         const attempt = recovery ?? {}
         // Only an opt-in host lets Chromium carry the device login state.
         if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, current, attempt)
@@ -385,7 +443,11 @@ export async function createDesktopBrowserService({
         }
         if (!(await verify(task))) fail(task.deviceAttempt.failure || 'HOST_DEVICE_UNVERIFIED', '统一登录未通过。')
         if (task.released || requestSignal?.aborted || !task.isCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
-      } catch (error) { task.close(); throw error }
+      } catch (error) {
+        // A declined candidate keeps nothing for a later task or the drawer.
+        if (!managed(manifest.name, grant.accountId)) devicePending.delete(manifest.name)
+        task.close(); throw error
+      }
     }
     if (official && !grant.resumed) {
       try {
@@ -513,6 +575,7 @@ export async function createDesktopBrowserService({
     async siteAuth(action, { site, browserProfile, refresh }) {
       if (device && action === 'logout_device') return device.logout(() => {
         for (const task of tasks.values()) if (task.deviceRead || task.deviceSession) task.close()
+        invalidateManaged()
       })
       if (device && action === 'connect_device') {
         try { await device.connect(); return { ok: true } } catch (error) {
@@ -552,9 +615,11 @@ export async function createDesktopBrowserService({
         if (busy(site)) fail('HOST_BUSY', '请等待该网站的任务结束再修改账号。')
         retireDrawer(site)
         if (action === 'disconnect') {
-          accounts.disconnect(site, browserProfile)
+          if (managed(site, browserProfile)) accounts.forget(site, browserProfile)
+          else accounts.disconnect(site, browserProfile)
           targets?.forget(site)
           enrolling.delete(site)
+          devicePending.delete(site)
           states.delete(stateKey(manifest, browserProfile))
           return { site, status: 'disconnected' }
         }
