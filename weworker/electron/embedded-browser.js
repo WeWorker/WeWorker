@@ -29,6 +29,7 @@ export class EmbeddedTask {
     // create an orphaned persistent partition for every exploration.
     this.bindings = [grant.profile || 'public', grant.accountId || this.id]
     this.revision = 0
+    this.redirects = 0
     this.released = false
   }
 
@@ -43,7 +44,7 @@ export class EmbeddedTask {
     return { id: this.id, sessionId, phase: this.phase, visible: this.visible, message: this.message,
       siteName: siteName || toolId || tool, accountLabel: this.grant.accountLabel,
       origin: originOf(this.contents?.getURL()) || originOf(this.grant.loginUrl),
-      hasPage: !!this.contents && !this.offscreen }
+      hasPage: !!this.contents && !this.offscreen, redirects: this.redirects }
   }
 
   show() {
@@ -70,6 +71,15 @@ export class EmbeddedTask {
     this.closePage()
     this.resolveLogin?.(false)
     this.continue?.()
+  }
+
+  // A trusted host may install a device-provided login state into this task's
+  // isolated partition. Chromium alone decides which requests carry it. Page
+  // scripts cannot read it and adapters never receive its value.
+  async installDeviceSession(cookies, names) {
+    const session = this.session
+    for (const cookie of cookies) await session.cookies.set(cookie)
+    this.deviceCookies = new Set(names)
   }
 
   validate(value) {
@@ -130,6 +140,9 @@ export class EmbeddedTask {
     }, this.grant.tool === 'website.target' ? url => this.scope(url, this.grant.origins) : undefined)
     contents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
       if (!inPlace && isMainFrame) this.revision++
+    })
+    contents.on('will-redirect', (_event, _url, _inPlace, isMainFrame) => {
+      if (isMainFrame !== false) this.redirects++
     })
     contents.on('did-navigate', (_event, url) => {
       if (win.isDestroyed()) return
@@ -200,7 +213,10 @@ export class EmbeddedTask {
       return this.deviceRead(this.scope(payload.url, grant.origins), { ...(payload.options ?? payload), signal: this.signal })
     }
     if (action === 'backend_fetch' || (action === 'browser_fetch' && !this.contents)) return sessionFetch(this.session, payload, this.scope, grant, this.signal)
-    if (action === 'cookies_get') return readCookies(this.session, payload, this.scope, grant)
+    if (action === 'cookies_get') {
+      const { cookies } = await readCookies(this.session, payload, this.scope, grant)
+      return { cookies: this.deviceCookies ? cookies.filter(row => !this.deviceCookies.has(row.name)) : cookies }
+    }
     if (action === 'download') {
       const { destination } = await this.fileSelection(action, payload, grant, check)
       return downloadGrantedFile(this.session, payload, this.scope, grant, this.signal, destination)
@@ -313,7 +329,7 @@ export class EmbeddedTask {
       this.verifying ??= this.verifyLogin().finally(() => { this.verifying = undefined })
       return this.verifying
     }
-    if (action === 'takeover' && this.phase === 'running' && this.contents && !this.offscreen && !this.pause) {
+    if (action === 'takeover' && this.phase === 'running' && this.contents && !this.offscreen && !this.pause && !this.deviceCookies) {
       this.pause = new Promise(resolve => { this.continue = resolve })
       try {
         await this.pending

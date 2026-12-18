@@ -323,3 +323,41 @@ test('stopping the last waiter dismisses consent, while another waiter keeps it 
   assert.equal(signal.aborted, true)
   assert.deepEqual(calls, ['fingerprint'])
 })
+
+test('a browser session issues one login state per task, renews an expired grant once and records later failures', async () => {
+  const { calls, device, driver } = fixture('active')
+  let state = 'active', expire = false, failure = ''
+  driver.status = async () => state
+  driver.authorize = async () => { calls.push('consent'); state = 'active' }
+  driver.browserSession = (site, grant) => {
+    calls.push('policy')
+    return site.name === 'example.org' && grant.runner === 'background' ? {
+      async open() {
+        calls.push('browser-ticket')
+        if (expire) { expire = false; state = 'expired'; throw Object.assign(Error(), { code: 'HOST_DEVICE_EXPIRED' }) }
+        return { cookies: [{ name: 'login' }], names: ['login'],
+          async verify() { calls.push('browser-verify'); if (failure) throw Object.assign(Error(), { code: failure }); return 'subject' } }
+      },
+    } : undefined
+  }
+  const browser = (changes = {}, current = () => true, attempt = {}) => device.browser({ name: 'example.org' },
+    { runner: 'background', write: false, ...changes }, new AbortController().signal, current, attempt)
+  for (const changes of [{ write: true }, { runner: 'provider' }, { runner: 'page' }]) assert.equal(await browser(changes), undefined)
+  expire = true
+  const session = await browser()
+  assert.deepEqual(calls, ['policy', 'policy', 'policy', 'browser-ticket', 'fingerprint', 'consent', 'browser-ticket'])
+  assert.deepEqual([session.cookies, session.names, session.establish], [[{ name: 'login' }], ['login'], undefined])
+  assert.equal(await session.verify(), 'subject')
+  const attempt = {}
+  let current = true
+  const guarded = await browser({}, () => current, attempt)
+  current = false
+  await assert.rejects(guarded.verify(), { code: 'HOST_BINDING_CHANGED' })
+  assert.deepEqual(attempt, {})
+  for (const code of ['HOST_DEVICE_EXPIRED', 'HOST_IDENTITY_MISMATCH', 'HOST_ACCESS_DENIED']) {
+    failure = code
+    const failing = {}
+    await assert.rejects((await browser({}, () => true, failing)).verify(), { code })
+    assert.equal(failing.failure, code === 'HOST_DEVICE_EXPIRED' ? code : undefined)
+  }
+})

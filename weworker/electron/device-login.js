@@ -86,6 +86,49 @@ export function deviceLogin(driver, dialog, openConsent) {
       if (--waiters === 0 && shared === pending) controller?.abort()
     }
   }
+  // One credential per task from the current grant. The pinned issuer may
+  // verify it directly; otherwise a renewable state opens consent once.
+  const issue = async (open, grant, signal, current, attempt) => {
+    const epoch = generation
+    const guard = () => {
+      if (signal.aborted || !current() || generation !== epoch) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
+    }
+    const ensureConnected = async () => {
+      const { state } = await status()
+      guard()
+      if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
+      if (state !== 'active') {
+        if (!renewable(state) && state !== 'waiting') fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
+        if (grant.suppressDevicePrompt) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
+        if (attempt.prompted) fail('HOST_DEVICE_EXPIRED', '授权未生效。')
+        attempt.prompted = true
+        await connect(signal, state === 'waiting' ? undefined : state)
+        guard()
+      }
+    }
+    const acquire = async (checkStatus = true) => {
+      guard()
+      if (checkStatus) {
+        await ensureConnected()
+        guard()
+      }
+      const credential = await open(signal, attempt)
+      guard()
+      return credential
+    }
+    let credential
+    // An opt-in driver validates the grant with the issuer on every open.
+    // Never cache a credential or bypass an in-flight consent or recovery.
+    const direct = driver.verifiesGrantOnOpen === true && !pending && !checking && !exiting
+      && !attempt.renewed && !attempt.prompted
+    try { credential = await acquire(!direct) } catch (error) {
+      // Authorization may expire between status and ticket/identity lookup.
+      if (!expired(error.code) || attempt.renewed || attempt.prompted) throw error
+      attempt.renewed = true
+      credential = await acquire()
+    }
+    return { credential, guard }
+  }
   return {
     status, cancel, connect, logout,
     waiting: () => Boolean(pending),
@@ -94,44 +137,8 @@ export function deviceLogin(driver, dialog, openConsent) {
       if (grant.write !== false || grant.runner !== 'background' || !site || !signal) return
       const rule = driver.rule(site, grant)
       if (!rule) return
-      const epoch = generation
-      const guard = () => {
-        if (signal.aborted || !current() || generation !== epoch) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
-      }
-      const ensureConnected = async () => {
-        const { state } = await status()
-        guard()
-        if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
-        if (state !== 'active') {
-          if (!renewable(state) && state !== 'waiting') fail('HOST_DEVICE_UNAVAILABLE', '请检查统一登录状态。')
-          if (grant.suppressDevicePrompt) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
-          if (attempt.prompted) fail('HOST_DEVICE_EXPIRED', '授权未生效。')
-          attempt.prompted = true
-          await connect(signal, state === 'waiting' ? undefined : state)
-          guard()
-        }
-      }
-      const acquire = async (checkStatus = true) => {
-        guard()
-        if (checkStatus) {
-          await ensureConnected()
-          guard()
-        }
-        const read = await driver.open(rule, signal, attempt)
-        guard()
-        return read
-      }
-      let read
-      // An opt-in driver validates the grant with the issuer on every open.
-      // Never cache a credential or bypass an in-flight consent or recovery.
-      const direct = driver.verifiesGrantOnOpen === true && !pending && !checking && !exiting
-        && !attempt.renewed && !attempt.prompted
-      try { read = await acquire(!direct) } catch (error) {
-        // Authorization may expire between status and ticket/identity lookup.
-        if (!expired(error.code) || attempt.renewed || attempt.prompted) throw error
-        attempt.renewed = true
-        read = await acquire()
-      }
+      const { credential: read, guard } = await issue((signal, attempt) => driver.open(rule, signal, attempt),
+        grant, signal, current, attempt)
       // Some adapters settle independent sections and report partial results.
       // Only a uniformly expired set may reopen consent and repeat the call.
       let mixed = false
@@ -157,6 +164,28 @@ export function deviceLogin(driver, dialog, openConsent) {
           throw error
         }
       }
+    },
+    // Chromium carries the device login state inside one task partition. The
+    // same grant issues it; a failed exchange or identity check is recorded
+    // like an expired read and never opens a website login.
+    async browser(site, grant, signal, current, attempt = {}) {
+      if (grant.write !== false || !site || !signal || typeof driver.browserSession !== 'function') return
+      const session = driver.browserSession(site, grant)
+      if (!session) return
+      const { credential, guard } = await issue((signal, attempt) => session.open(signal, attempt),
+        grant, signal, current, attempt)
+      const step = run => async (...args) => {
+        guard()
+        try {
+          const value = await run(...args)
+          guard()
+          return value
+        } catch (error) {
+          if (expired(error.code)) attempt.failure = error.code
+          throw error
+        }
+      }
+      return { ...credential, ...(credential.establish && { establish: step(credential.establish) }), verify: step(credential.verify) }
     },
   }
 }

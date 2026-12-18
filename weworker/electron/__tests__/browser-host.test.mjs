@@ -469,3 +469,81 @@ test('device recovery requires a real failed read and pins the original grant ac
   await issue({ release: next.id })
   assert.equal(host.tasks().length, 0)
 })
+
+test('an opt-in device browser session seeds one partition, verifies through Chromium and hides the login state', async t => {
+  const site = { name: 'example.com', profile: 'public', digest: 'b'.repeat(64), commands: [{ id: 'read' }],
+    match: ['example.com'], auth: { login_url: 'https://example.com/login' } }
+  const sets = [], fetches = [], partitions = []
+  const electron = { session: { fromPartition: partition => {
+    partitions.push(partition)
+    return { partition, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+      webRequest: { onBeforeRequest() {} },
+      cookies: {
+        set: async cookie => { sets.push(cookie) },
+        get: async () => [{ name: 'login', value: 'fixture-ticket', domain: 'example.com', path: '/' },
+          { name: 'site', value: 'fixture-site', domain: 'example.com', path: '/' }],
+      },
+      fetch: async (url, options) => {
+        fetches.push([url, options.credentials, options.headers.get('cookie')])
+        return new Response('{"user":"fixture"}')
+      } }
+  } } }
+  let subject = 'fixture', failure = '', prompts = 0
+  const cookie = { url: 'https://example.com/', name: 'login', value: 'fixture-ticket', path: '/', secure: true, httpOnly: true }
+  const identity = {
+    status: async () => 'active', fingerprint: async () => '0123456789abcdef',
+    authorize: async () => { prompts++ },
+    browserSession: (_site, grant) => grant.runner === 'background' ? {
+      async open() {
+        return { cookies: [cookie], names: ['login'], async verify(request) {
+          const response = await request('https://example.com/who', { headers: { Accept: 'application/json' } })
+          if (failure) throw Object.assign(Error(), { code: failure })
+          return JSON.parse(response.body).user === 'fixture' ? subject : undefined
+        } }
+      },
+    } : undefined,
+    independent: () => false,
+  }
+  const host = await createDesktopBrowserService({ sdk, electron, identity, mode: () => 'embedded', deviceBrowser: true,
+    profile: 'public', sites: new Map([[site.name, site]]) })
+  t.after(() => host.close())
+  host.select('one')
+  const issue = body => fetch(host.backendEnv.WEBCLI_DESKTOP_ENDPOINT, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + host.backendEnv.WEBCLI_DESKTOP_TOKEN },
+    body: JSON.stringify(body),
+  }).then(response => response.json())
+  const grant = { ...invocation(), origins: ['https://example.com'], toolId: 'example.com.read', digest: site.digest, runner: 'background', write: false }
+  const read = () => issue(grant)
+  const open = async lease => {
+    assert.equal(lease.deviceRead, true)
+    const config = readHostConfiguration(lease.env)
+    await requestHost({ ...prepare(grant), digest: site.digest, profile: 'public' }, { config })
+    return requestHost({ operation: 'adapter.fetch', url: 'https://example.com/who' }, { config })
+  }
+  const first = await read()
+  assert.deepEqual(sets, [cookie])
+  assert.equal((await open(first)).body, '{"user":"fixture"}')
+  assert.deepEqual(fetches[0], ['https://example.com/who', 'include', null])
+  assert.equal(fetches.length, 2)
+  // The adapter's own cookie lookup never receives the device login state.
+  const config = readHostConfiguration(first.env)
+  const { cookies } = await requestHost({ operation: 'adapter.helper', action: 'cookies_get', payload: { url: 'https://example.com/' } }, { config })
+  assert.deepEqual(cookies, [{ name: 'site', value: 'fixture-site', domain: 'example.com', path: '/' }])
+  assert.equal((await issue({ login: first.id })).error.code, 'HOST_DEVICE_EXPIRED')
+  await issue({ release: first.id })
+  assert.equal(host.tasks().length, 0)
+  // Every task issues its own login state into the same site partition.
+  const second = await read()
+  assert.deepEqual(sets, [cookie, cookie])
+  assert.equal(partitions.at(-1), partitions.at(-2))
+  assert.deepEqual(await issue({ finishDevice: second.id }), { ok: true })
+  await issue({ release: second.id })
+  subject = undefined
+  assert.equal((await read()).error.code, 'HOST_DEVICE_UNVERIFIED')
+  failure = 'HOST_IDENTITY_MISMATCH'
+  assert.equal((await read()).error.code, 'HOST_IDENTITY_MISMATCH')
+  failure = 'HOST_DEVICE_EXPIRED'
+  assert.equal((await read()).error.code, 'HOST_DEVICE_EXPIRED')
+  assert.equal(prompts, 0)
+  assert.equal(host.tasks().length, 0)
+})

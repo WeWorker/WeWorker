@@ -327,7 +327,61 @@ async function desktop(electron) {
     assert.equal(JSON.stringify(events).includes('private-fixture'), false)
     assert.equal(service.busy(), false)
     assert.equal(webContents.getAllWebContents().length, 0)
-    console.log(JSON.stringify({ success: true, electron: process.versions.electron, entry, opens, saves, downloads, pages, reads, writes, logins }))
+
+    // The host installs a device login state into a fresh site partition.
+    // Chromium carries it, no page or login opens, and the adapter's own
+    // cookie lookup never receives it.
+    let deviceReject = false
+    const deviceService = await createDesktopBrowserService({
+      electron: { BaseWindow: HiddenWindow, WebContentsView: electron.WebContentsView, session, dialog },
+      sdk, sites: sdk.builtinBrowserSites(process.env), mode: () => 'embedded', stateDir: path.join(home, 'device-state'),
+      userFilesDir: process.env.WEWORKER_USER_ADAPTERS_DIR, deviceBrowser: true,
+      identity: {
+        status: async () => 'active', fingerprint: async () => '0123456789abcdef', independent: () => false,
+        browserSession: (_site, grant) => grant.runner === 'background' ? {
+          async open() {
+            return { cookies: [{ url: 'https://example.com/', name: 'fixture', value: 'device', path: '/', secure: true, httpOnly: true }],
+              names: ['fixture'],
+              async verify(request) {
+                const response = await request('https://example.com/read', { headers: { Accept: 'application/json' } })
+                return !deviceReject && JSON.parse(response.body).ok ? 'device-user' : undefined
+              } }
+          },
+        } : undefined,
+      },
+    })
+    const deviceChild = fork(__filename, ['backend'], {
+      cwd: path.join(root, 'weworker/backend-ts'), execPath: env.DESKTOP_FIXTURE_NODE, execArgv: ['--import', 'tsx'],
+      env: { ...process.env, ...deviceService.backendEnv }, silent: true, windowsHide: true,
+    })
+    const deviceCall = (name, args = {}) => {
+      selection = 'allow'
+      const result = new Promise((resolve, reject) => {
+        const exited = () => reject(Error('Backend exited unexpectedly'))
+        deviceChild.once('exit', exited)
+        deviceChild.once('message', body => { deviceChild.off('exit', exited); resolve(body) })
+      })
+      deviceChild.send({ name, args, options: {}, workId: 'chat' })
+      return result
+    }
+    try {
+      deviceService.select('chat')
+      await new Promise(resolve => deviceChild.once('message', resolve))
+      const deviceBefore = [reads, logins, webContents.getAllWebContents().length]
+      assert.deepEqual((await deviceCall('read')).result, { value: '0042' })
+      assert.deepEqual([reads, logins, webContents.getAllWebContents().length], [deviceBefore[0] + 2, deviceBefore[1], deviceBefore[2]])
+      assert.deepEqual((await deviceCall('identity')).result, { logged_in: false })
+      assert.equal(reads, deviceBefore[0] + 3)
+      deviceReject = true
+      denied(await deviceCall('read'), 'HOST_DEVICE_UNVERIFIED')
+      assert.equal(logins, deviceBefore[1])
+      assert.equal(deviceService.tasks().length, 0)
+      console.log(JSON.stringify({ success: true, electron: process.versions.electron, entry, opens, saves, downloads, pages, reads, writes, logins,
+        deviceSessionReads: reads - deviceBefore[0] - 1 }))
+    } finally {
+      deviceService.close()
+      if (deviceChild.connected) { deviceChild.disconnect(); await once(deviceChild, 'exit') }
+    }
   } finally {
     service.close()
     if (child.connected) { child.disconnect(); await once(child, 'exit') }

@@ -9,7 +9,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { screenshotDestination } from './browser-screenshot.js'
 import { EmbeddedTask } from './embedded-browser.js'
-import { bindSession, cookieStatus, fail } from './browser-session.js'
+import { bindSession, cookieStatus, fail, sessionFetch } from './browser-session.js'
 import { buildAdapterEnvironment } from './adapter-environment.js'
 import { websiteAccounts } from './browser-accounts.js'
 import { createBrowserTargets } from './browser-targets.js'
@@ -63,6 +63,7 @@ const stateKey = (site, accountId) => JSON.stringify([site.profile || 'public', 
  * separate per-invocation channels and only handles ever enter the renderer. */
 export async function createDesktopBrowserService({
   electron, sdk, mode, identity, openConsent, sites, drawerSites, profile, checkCommand, authorizeTarget, notify = () => {}, stateDir, userFilesDir, timeoutMs = 300000,
+  deviceBrowser = false,
 }) {
   const device = deviceLogin(identity, electron?.dialog, openConsent)
   let selected = ''
@@ -210,6 +211,12 @@ export async function createDesktopBrowserService({
     const check = manifest.auth?.check
     let result = null
     let identity
+    if (task.deviceSession) {
+      // Chromium carries the device login state in this task's partition.
+      // Identity is checked again for every task; nothing is enrolled.
+      const subject = await task.deviceSession.verify((url, options) => sessionFetch(task.session, { url, options }, sdk.scopedBrowserUrl, task.grant, task.signal))
+      return !!subject && !task.released
+    }
     if (task.official) {
       const subject = await task.official.verify(task.session, task.signal)
       if (!subject) return false
@@ -315,15 +322,23 @@ export async function createDesktopBrowserService({
       // a device identity for it, or mix browser cookies with a managed read.
       if (!accounts.active(manifest.name) && !drawers.has(manifest.name)) {
         const attempt = recovery ?? {}
-        task.deviceRead = await device.bind(manifest, grant, requestSignal, current, attempt)
-        if (task.deviceRead) {
+        // Only an opt-in host lets Chromium carry the device login state.
+        if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, current, attempt)
+        if (task.deviceSession) {
           task.deviceAttempt = attempt
           task.deviceCurrent = current
+        } else {
+          task.deviceRead = await device.bind(manifest, grant, requestSignal, current, attempt)
+          if (task.deviceRead) {
+            task.deviceAttempt = attempt
+            task.deviceCurrent = current
+          }
         }
-        task.needsLogin = !task.deviceRead && task.isCurrent() && device.independent(manifest) && !!manifest.auth.check?.command
+        task.needsLogin = !task.deviceRead && !task.deviceSession && task.isCurrent()
+          && device.independent(manifest) && !!manifest.auth.check?.command
       }
     }
-    if (recovery && !task.deviceRead) fail('HOST_BINDING_CHANGED', '查询身份已变化。')
+    if (recovery && !task.deviceRead && !task.deviceSession) fail('HOST_BINDING_CHANGED', '查询身份已变化。')
     if (!internal && grant.manageAccount) task.beginManual = () => {
       const restore = suspendAccount(task)
       if (enrolling.get(grant.siteName) === grant.accountId) enrolling.delete(grant.siteName)
@@ -354,20 +369,38 @@ export async function createDesktopBrowserService({
     if (grant.runner === 'toolkit' && targets) {
       try { control = await targets.channel(grant) } catch (error) { task.close(); throw error }
     }
+    if (task.deviceSession && !grant.resumed) {
+      const request = (url, options) => sessionFetch(task.session, { url, options }, sdk.scopedBrowserUrl, task.grant, task.signal)
+      try {
+        await task.installDeviceSession(task.deviceSession.cookies, task.deviceSession.names)
+        if (task.deviceSession.establish) {
+          // The exchange page is host-driven and closed at once. A declined
+          // redirect sends nothing to its target; the identity check decides.
+          await task.deviceSession.establish({ request, navigate: async url => {
+            try { await task.navigate(url) } catch (error) {
+              if (!['HOST_SCOPE_DENIED', 'AUTH_REQUIRED', 'HOST_NAVIGATION_FAILED', 'HOST_PAGE_NOT_READY'].includes(error?.code)) throw error
+            } finally { task.closePage(); task.violation = undefined }
+            return { redirects: task.redirects || 0 }
+          } })
+        }
+        if (!(await verify(task))) fail(task.deviceAttempt.failure || 'HOST_DEVICE_UNVERIFIED', '统一登录未通过。')
+        if (task.released || requestSignal?.aborted || !task.isCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
+      } catch (error) { task.close(); throw error }
+    }
     if (official && !grant.resumed) {
       try {
         task.needsLogin = !(await verify(task))
         if (task.released || requestSignal?.aborted || !task.isCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
       } catch (error) { task.close(); throw error }
     }
-    return { id: task.id, ...(task.deviceRead && { deviceRead: true }), env: { ...channel.env, ...(official && { WEBCLI_HOST_USER_READ: '1' }), WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
+    return { id: task.id, ...((task.deviceRead || task.deviceSession) && { deviceRead: true }), env: { ...channel.env, ...(official && { WEBCLI_HOST_USER_READ: '1' }), WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
       ...(stateDir ? { WEBCLI_HOST_STATE_DIR: stateDir } : {}) } }
   }
   const login = async task => {
     const site = siteFor(task.grant)?.name
     if (!site) fail('HOST_LOGIN_UNAVAILABLE', '此网站尚未声明登录检查。')
     const { accountId, manageAccount, write, resumed } = task.grant
-    if (task.deviceRead) fail('HOST_DEVICE_EXPIRED', '统一登录未通过，请检查连接状态。')
+    if (task.deviceRead || task.deviceSession) fail('HOST_DEVICE_EXPIRED', '统一登录未通过，请检查连接状态。')
     if (write || resumed || task.phase !== 'running' || task.pending || task.released) {
       fail('HOST_LOGIN_UNAVAILABLE', '此任务不能再请求登录。')
     }
@@ -466,7 +499,7 @@ export async function createDesktopBrowserService({
         targets?.hide()
         selectionRevision++
         for (const task of tasks.values()) {
-          if (task.grant.sessionId !== 'settings' && (task.deviceRead || task.official || task.phase === 'login')) task.close()
+          if (task.grant.sessionId !== 'settings' && (task.deviceRead || task.deviceSession || task.official || task.phase === 'login')) task.close()
         }
       }
       selected = typeof sessionId === 'string' ? sessionId : ''
@@ -479,7 +512,7 @@ export async function createDesktopBrowserService({
     },
     async siteAuth(action, { site, browserProfile, refresh }) {
       if (device && action === 'logout_device') return device.logout(() => {
-        for (const task of tasks.values()) if (task.deviceRead) task.close()
+        for (const task of tasks.values()) if (task.deviceRead || task.deviceSession) task.close()
       })
       if (device && action === 'connect_device') {
         try { await device.connect(); return { ok: true } } catch (error) {
@@ -561,7 +594,7 @@ export async function createDesktopBrowserService({
   }
 }
 
-export async function startDesktopBrowser({ electron, repoRoot, mode, notify, userFilesDir, openConsent }) {
+export async function startDesktopBrowser({ electron, repoRoot, mode, notify, userFilesDir, openConsent, deviceBrowser }) {
   const { app } = electron
   const resourcesPath = process.resourcesPath
   const directory = app.isPackaged ? path.join(resourcesPath, 'webcli') : path.join(repoRoot, 'webcli')
@@ -572,6 +605,7 @@ export async function startDesktopBrowser({ electron, repoRoot, mode, notify, us
   let sites
   return createDesktopBrowserService({
     electron, sdk, mode, notify, stateDir, userFilesDir, openConsent,
+    deviceBrowser,
     identity: fs.existsSync(new URL('./device-provider.cjs', import.meta.url))
       ? createRequire(import.meta.url)('./device-provider.cjs') : null,
     profile: env.WEWORKER_BUILD_PROFILE,
