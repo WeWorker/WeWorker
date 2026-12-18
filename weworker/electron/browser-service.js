@@ -176,6 +176,33 @@ export async function createDesktopBrowserService({
     devicePending.clear()
   }
   const device = deviceLogin(identity, electron?.dialog, openConsent, invalidateManaged)
+  // Whether the site may share the device identity with the drawer and with a
+  // query over a temporary page. The deployment answers for the site alone,
+  // without any command; nothing is asked of the issuer, and no ticket.
+  const shares = site => {
+    if (!device || !deviceBrowser) return false
+    try { return device.shares(site, loginScope(site)) } catch { return false }
+  }
+  // Commands still being allocated hold no channel yet. The first open of
+  // their site waits for them instead of proving an account beside them.
+  const allocating = new Map()
+  // The sites whose first open is proving an account right now. A query, a
+  // settings action or another open of such a site is told to wait, so two
+  // proofs never make two bindings. A kept binding being proved again is no
+  // reason to wait: its account exists already.
+  const opening = new Map()
+  // The address that may start a first silent login: the site's own business
+  // page, opened explicitly. HTTPS on its matched host without a port, or the
+  // page a loopback development site declares, as the login scope admits
+  // loopback pages. The site belongs to this build profile and may share.
+  const firstOpen = (site, url) => {
+    if (!(site.match || []).includes(url.hostname)) return false
+    let home
+    try { home = new URL(site.homepage_url) } catch {}
+    const own = (url.protocol === 'https:' && !url.port)
+      || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname) && home?.origin === url.origin)
+    return own && (site.profile || 'public') === (profile || 'public') && shares(site)
+  }
   // Only an opt-in host may hand a device session to the drawer or a query.
   // Without it no managed binding is ever reused.
   if (!deviceBrowser) invalidateManaged()
@@ -195,22 +222,26 @@ export async function createDesktopBrowserService({
   // the current authorization and the identity behind it. The candidate waits in
   // a partition of its own; nothing is written to the managed one before it is
   // verified, and the published session is read once more before a page may show it.
-  const restore = async (site, signal) => {
+  // A site without any account starts its managed one the same way: the binding
+  // is published only after the partition the drawer will show was read too.
+  const restore = async (site, signal, fresh = false) => {
     const name = site.name
-    const id = accounts.describe(name, () => 'unknown').browserProfile
+    const id = fresh ? pendingDevice(name) : accounts.describe(name, () => 'unknown').browserProfile
     const known = loginScope(site)
     const revision = managedRevision
     // The account has to be the selected one at every step. An entry that merely
     // exists says nothing about what the user chose while the proof was running.
-    const selected = () => accounts.describe(name, () => 'unknown').browserProfile === id
-    const current = () => !signal.aborted && revision === managedRevision && selected() && managed(name, id) && mode() === 'embedded'
+    // A new one belongs to the proof from the moment it publishes the account.
+    const selected = () => fresh ? accounts.unconnected(name) || accounts.describe(name, () => 'unknown').browserProfile === id
+      : accounts.describe(name, () => 'unknown').browserProfile === id
+    const current = () => !signal.aborted && revision === managedRevision && selected() && (fresh || managed(name, id)) && mode() === 'embedded'
     // A revoked or changed binding is never handed over, whatever the reader said.
     const refused = error => {
       if (revision !== managedRevision) fail('HOST_ACCOUNT_UNAVAILABLE', '统一登录已失效。')
       // A choice that moved on, or a drawer that stopped waiting, ends the
       // proof: nothing is suspended or published for it.
       if (!current()) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
-      if (error.code === 'HOST_IDENTITY_MISMATCH') accounts.suspend(name, id)
+      if (error.code === 'HOST_IDENTITY_MISMATCH' && !fresh) accounts.suspend(name, id)
       throw error
     }
     if (!device || !deviceBrowser) fail('HOST_ACCOUNT_UNAVAILABLE', '请先在网站连接中核实或选择账号。')
@@ -232,7 +263,7 @@ export async function createDesktopBrowserService({
       const subject = await credential.verify((url, options) => sessionFetch(candidate.session, { url, options }, sdk.scopedBrowserUrl, grant, signal))
       if (!subject || !current()) fail('HOST_DEVICE_UNVERIFIED', '统一登录未通过。')
       // Only the identity this account is bound to may be published.
-      if (!accounts.verify(name, id, subject, { device: true })) fail('HOST_IDENTITY_MISMATCH', '当前账号已变化。')
+      if (!fresh && !accounts.verify(name, id, subject, { device: true })) fail('HOST_IDENTITY_MISMATCH', '当前账号已变化。')
     } catch (error) { refused(error) } finally { candidate.release() }
     const live = new EmbeddedTask({ electron, scope: sdk.scopedBrowserUrl, isCurrent: () => false, grant: { ...grant, accountId: id } })
     live.signal = signal
@@ -240,8 +271,11 @@ export async function createDesktopBrowserService({
       await live.installDeviceSession(credential.cookies, credential.names)
       await establish(credential, live, signal)
       const confirmed = await credential.verify((url, options) => sessionFetch(live.session, { url, options }, sdk.scopedBrowserUrl, live.grant, signal))
-      // Only the identity this account is bound to may be published.
-      if (!confirmed || !current() || !accounts.verify(name, id, confirmed, { device: true })) fail('HOST_IDENTITY_MISMATCH', '当前账号已变化。')
+      // Only the identity this account is bound to may be published. A new one
+      // is bound to the identity its own partition was just read to have.
+      if (!confirmed || !current() || !accounts.verify(name, id, confirmed, { device: true })) {
+        fail(fresh ? 'HOST_DEVICE_UNVERIFIED' : 'HOST_IDENTITY_MISMATCH', fresh ? '统一登录未通过。' : '当前账号已变化。')
+      }
     } catch (error) { refused(error) } finally { live.release() }
     if (!current()) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
     states.set(stateKey(site, id), 'logged_in')
@@ -310,6 +344,13 @@ export async function createDesktopBrowserService({
       return binding
     }
     const selected = accounts.describe(name, () => 'unknown').browserProfile
+    const ordinary = () => {
+      const id = accounts.browse(name, selected || provisional(name))
+      enrolling.delete(name)
+      targets?.forget(name)
+      states.delete(stateKey(site, id))
+      return bind(id)
+    }
     if (managed(name, selected)) {
       // A device-managed partition is handed over only once restore() has proved it.
       const controller = new AbortController()
@@ -323,11 +364,33 @@ export async function createDesktopBrowserService({
       pending.cancel = () => endProof(name)
       return pending
     }
-    const id = accounts.browse(name, selected || provisional(name))
-    enrolling.delete(name)
-    targets?.forget(name)
-    states.delete(stateKey(site, id))
-    return bind(id)
+    // The first open of a site no account was ever connected to. With a valid
+    // authorization the device identity signs it in before any page loads. It
+    // gets the proof a kept binding gets, and the account is published only
+    // after the partition the drawer shows was read too.
+    if (selected === undefined && accounts.unconnected(name) && firstOpen(site, url)) {
+      if (allocating.has(name)) fail('HOST_BUSY', '该网站仍有任务在运行。')
+      const controller = new AbortController()
+      preparing.set(name, controller)
+      opening.set(name, controller)
+      const pending = (async () => {
+        // Browsing never opens a consent page. The authorization is read first:
+        // without a valid one the site opens as an ordinary page, as before.
+        const { state } = await device.status()
+        // A drawer that stopped waiting, closed or in another conversation, ends the proof.
+        if (preparing.get(name) !== controller || mode() !== 'embedded') fail('HOST_BINDING_CHANGED', '网站账号已变化。')
+        if (state !== 'active') return ordinary()
+        const id = await restore(site, controller.signal, true)
+        if (accounts.describe(name, () => 'unknown').browserProfile !== id) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
+        return bind(id)
+      })().finally(() => {
+        if (preparing.get(name) === controller) preparing.delete(name)
+        if (opening.get(name) === controller) opening.delete(name)
+      })
+      pending.cancel = () => endProof(name)
+      return pending
+    }
+    return ordinary()
   }
   const suspendAccount = task => {
     const { siteName, accountId, manageAccount } = task.grant
@@ -433,7 +496,23 @@ export async function createDesktopBrowserService({
     // Unknown is not a logout. Login and takeover still require explicit success.
     return result
   }
+  // A command may be allocated once no first open of its site is proving an
+  // account, and it counts as a use of the site until it holds a channel or fails.
+  // The site is read from the catalog, never from what the caller named.
   const allocate = async (input, internal = false, requestSignal, recovery) => {
+    const name = sourceFor({ ...input, ...(profile ? { profile } : {}) })?.name
+    if (!name) return assign(input, internal, requestSignal, recovery)
+    // The first open of the site is proving its account: nothing else is
+    // given a channel meanwhile.
+    if (!internal && opening.has(name)) fail('HOST_BUSY', '该网站正在核实账号。')
+    allocating.set(name, (allocating.get(name) || 0) + 1)
+    try { return await assign(input, internal, requestSignal, recovery) } finally {
+      const left = allocating.get(name) - 1
+      if (left) allocating.set(name, left)
+      else allocating.delete(name)
+    }
+  }
+  const assign = async (input, internal = false, requestSignal, recovery) => {
     if (tasks.size >= 32 || [...tasks.values()].some(task => task.grant.taskId === input.taskId)) {
       fail('HOST_BUSY', 'Task is already active.')
     }
@@ -523,9 +602,10 @@ export async function createDesktopBrowserService({
       // A page opened before any account existed gives way to the device
       // identity only while the provider's own reader says nobody has signed in
       // there. It is asked first and without a ticket, so a page with a login
-      // never costs a device authorization to stay an independent account.
-      const temporary = deviceBrowser && accounts.isTemporary(manifest.name, grant.accountId) && device.offers(manifest, grant)
-        ? grant.accountId : undefined
+      // never costs a device authorization to stay an independent account. Every
+      // command is asked, one served by an audited background read as well: a
+      // site's reader decides, not the command's own browser session.
+      const temporary = deviceBrowser && accounts.isTemporary(manifest.name, grant.accountId) ? grant.accountId : undefined
       const yielded = temporary ? await anonymous(manifest, grant, requestSignal) : true
       if (temporary && !yielded) {
         // One with a login is an independent account: no device state is mixed into it.

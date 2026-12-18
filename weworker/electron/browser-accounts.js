@@ -101,6 +101,9 @@ export function websiteAccounts(directory, profile) {
       if ((record.sequence && !record.selected) || current(site)?.requiresCheck) invalid()
       return record.selected || undefined
     },
+    // A site no account was ever connected to. One whose last account was
+    // disconnected keeps its sequence and never falls back to another choice.
+    unconnected(site) { return !read(site).sequence },
     suspend,
     // Opening a built-in site reserves a browser profile, not proof of login.
     // A disconnected or suspended account must never fall back to another ID.

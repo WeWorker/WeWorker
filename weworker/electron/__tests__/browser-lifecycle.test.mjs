@@ -26,13 +26,16 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
   stateDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'session-lifecycle-'))
   // Every partition keeps its own cookies, in a store a restarted service shares.
   const partitions = [], sets = [], asks = []
-  const f = { sites, stateDir, jars: jars ?? new Map(), partitions, sets, asks, subject: 'fixture', state: 'active', tickets: 0, entered: 0, probed: 0,
+  const f = { sites, stateDir, jars: jars ?? new Map(), partitions, sets, asks, subject: 'fixture', state: 'active', tickets: 0, entered: 0, probed: 0, audited: 0,
     consents: 0, response: 0, exchanges: 0, unverified: false, sticky: false, hold: undefined, verifyHold: undefined,
     // What the provider's reader answers about a partition when it does not read
     // it, a site whose identity endpoint cannot be read, and a provider without
     // that reader. Commands with no browser session, and ones an audited
     // background read serves without any partition.
-    answer: undefined, unreadable: false, noProbe: false, plain: [], direct: [] }
+    answer: undefined, unreadable: false, noProbe: false, plain: [], direct: [],
+    // The browser mode the host reads, sites whose policy approves no sharing,
+    // a site exchange that follows nobody, and a hold inside the page probe.
+    mode: undefined, solo: [], noExchange: false, probeHold: undefined }
   f.electron = { session: { fromPartition(partition) {
     partitions.push(partition)
     const jar = f.jars.get(partition) || (f.jars.set(partition, new Map()), f.jars.get(partition))
@@ -47,25 +50,28 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
         if (pathname === '/exchange') {
           f.exchanges++
           const user = (!f.sticky || !jar.has('site')) && jar.has('login') ? jar.get('login') : jar.get('site')
-          if (user) jar.set('site', user)
+          if (user && !f.noExchange) jar.set('site', user)
           return new Response('{}')
         }
         return new Response(JSON.stringify({ user: jar.get('site') || null }))
       } }
   } }, dialog: { showMessageBox: async () => ({ response: f.response }) } }
   // One browser session: a ticket to install, the exchange that follows it, and
-  // the reader that names the user of the partition that asks.
+  // the reader that names the user of the partition that asks. A site answers
+  // at the origin it declares, as the login scope of a loopback page requires.
+  const base = site => { try { return new URL(site.homepage_url).origin } catch { return origin(site.name) } }
   const browserSession = site => {
+    const at = path => base(site) + path
     const session = {
       async open() {
         f.entered++
         await f.hold?.promise
         f.tickets++
-        return { cookies: [{ url: origin(site.name) + '/', name: 'login', value: f.subject, path: '/', secure: true, httpOnly: true }],
-          names: ['login'], share: true,
-          async establish({ request }) { await request(origin(site.name) + '/exchange', {}) },
+        return { cookies: [{ url: at('/'), name: 'login', value: f.subject, path: '/', secure: true, httpOnly: true }],
+          names: ['login'], ...(f.solo.includes(site.name) ? {} : { share: true }),
+          async establish({ request }) { await request(at('/exchange'), {}) },
           async verify(request) {
-            const response = await request(origin(site.name) + '/who', {})
+            const response = await request(at('/who'), {})
             // Like the pinned issuer's reader: an answer that is no success or no
             // JSON names nobody, as unverified. A page without a signed-in user
             // reads as expired; other readers say unverified or give no result.
@@ -89,11 +95,12 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
       // user, or nothing that proves either.
       async probe(request) {
         f.probed++
+        await f.probeHold?.promise
         if (f.answer === 'throws') throw Object.assign(Error('reader'), { code: 'HOST_DEVICE_NETWORK' })
         if (f.answer) return f.answer
         let user
         try {
-          const response = await request(origin(site.name) + '/who', {})
+          const response = await request(at('/who'), {})
           if (response.status !== 200) return 'unknown'
           user = JSON.parse(response.body).user
         } catch { return 'unknown' }
@@ -107,10 +114,13 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
     status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => false,
     // An audited background read: one ticket per request, never a partition.
     rule: (site, grant) => grant.write === false && f.direct.includes(grant.toolId) ? {} : undefined,
-    open: async () => async () => ({ ok: true, status: 200, redirected: false, headers: {}, url: 'https://example.com/api', body: '{}' }),
+    open: async () => { f.audited++; return async () => ({ ok: true, status: 200, redirected: false, headers: {}, url: 'https://example.com/api', body: '{}' }) },
     authorize: async () => { f.consents++; f.state = 'active' },
     logout: async () => { f.state = 'revoked' },
-    browserSession: (site, grant) => grant.write === false && !f.plain.includes(grant.toolId) ? browserSession(site) : undefined,
+    // Without a command the site alone is asked: only a site whose policy
+    // approves sharing answers then.
+    browserSession: (site, grant) => grant.write === false && !(grant.toolId === undefined && f.solo.includes(site.name))
+      && !f.plain.includes(grant.toolId) ? browserSession(site) : undefined,
   }
   return f
 }
@@ -122,7 +132,7 @@ const shown = page => page.code ?? page.user
 
 async function lifecycleHost(f, { deviceBrowser = true, identity = f.identity, checkCommand, authorizeTarget } = {}) {
   const observed = []
-  const host = await createDesktopBrowserService({ electron: f.electron, identity, mode: () => 'embedded', deviceBrowser,
+  const host = await createDesktopBrowserService({ electron: f.electron, identity, mode: () => f.mode || 'embedded', deviceBrowser,
     profile: 'public', sites: f.sites, stateDir: f.stateDir, userFilesDir: f.stateDir, checkCommand, authorizeTarget,
     sdk: { ...sdk, async createBrowserHost(options) {
       observed.push([options.invocation.tool, options.driver.session.partition])
@@ -134,18 +144,19 @@ async function lifecycleHost(f, { deviceBrowser = true, identity = f.identity, c
     body: JSON.stringify(body),
   }).then(response => response.json())
   const grant = grantFor(f)
-  return { host, issue, observed, grant,
+  // Opens the manual drawer on an address and reads which user its session carries.
+  const openAt = async (value, changed = () => {}) => {
+    try {
+      const drawer = await host.bindDrawer(new URL(value), changed)
+      const rows = await drawer.session.cookies.get()
+      return { drawer, user: rows.find(row => row.name === 'site')?.value ?? null }
+    } catch (error) { return { code: error.code || error.message } }
+  }
+  const open = (name = 'example.com', changed = () => {}) => openAt('https://' + name + '/', changed)
+  return { host, issue, observed, grant, openAt, open,
     read: (name = 'example.com', extra = {}) => issue({ ...grant(name), ...extra }),
     release: lease => issue({ release: lease.id }),
-    site: async (name = 'example.com') => (await host.siteAuth('status', {})).sites.find(row => row.name === name),
-    // Opens the manual drawer on a site and reads which user its session carries.
-    open: async (name = 'example.com', changed = () => {}) => {
-      try {
-        const drawer = await host.bindDrawer(new URL('https://' + name + '/'), changed)
-        const rows = await drawer.session.cookies.get()
-        return { drawer, user: rows.find(row => row.name === 'site')?.value ?? null }
-      } catch (error) { return { code: error.code || error.message } }
-    } }
+    site: async (name = 'example.com') => (await host.siteAuth('status', {})).sites.find(row => row.name === name) }
 }
 
 test('R3 refresh refused: nothing unverified reaches the shared session, and a later verified refresh recovers silently', async t => {
@@ -288,11 +299,15 @@ test('R3 browse first: a temporary anonymous page never keeps a later query from
     const { host, issue, read, release, site, open } = await lifecycleHost(f, { checkCommand: async () => null })
     t.after(() => host.close())
     const events = []
+    // The page is opened while no valid authorization exists (S02: with one, a
+    // first open signs the site in); the authorization is valid again before the query.
+    f.state = 'none'
     const anonymous = await open('example.com', changed => events.push(changed))
     assert.equal(shown(anonymous), null)
     const temporary = anonymous.drawer.accountId
     const { partition } = anonymous.drawer.session
     if (state === 'closed') anonymous.drawer.close()
+    f.state = 'active'
     const query = await read()
     assert.equal(query.deviceRead, true, JSON.stringify({ state, answer, ...query, env: undefined }))
     // The anonymous page is not a failed read: the backend's routine check must not renew the query.
@@ -315,6 +330,8 @@ test('R3 browse first: a temporary anonymous page never keeps a later query from
 test('R3 browse first: a page where somebody signed in, or an account the user chose, stays independent', async t => {
   for (const choice of ['signed in', 'selected']) {
     const f = lifecycleFixture()
+    // Opened without a valid authorization; it is valid again before the query.
+    f.state = 'none'
     const { host, read, release, site, open } = await lifecycleHost(f, { checkCommand: async () => false })
     t.after(() => host.close())
     const page = await open()
@@ -323,6 +340,7 @@ test('R3 browse first: a page where somebody signed in, or an account the user c
     if (choice === 'signed in') f.jars.get(partition).set('site', 'manual')
     else assert.equal((await host.siteAuth('select_account', { site: 'example.com', browserProfile: temporary })).status, 'selected')
     page.drawer.close()
+    f.state = 'active'
     const query = await read()
     assert.equal(query.deviceRead, undefined, JSON.stringify({ choice, query }))
     await release(query)
@@ -411,6 +429,7 @@ test('R4 a page whose sign-in state cannot be read is not anonymous: the query s
     const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
     t.after(() => host.close())
     // A page opened before any account existed, then a manual sign-in in it.
+    f.state = 'none'
     const page = await open()
     assert.equal(shown(page), null)
     const temporary = page.drawer.accountId
@@ -419,6 +438,7 @@ test('R4 a page whose sign-in state cannot be read is not anonymous: the query s
     if (unreadable === '503 and no JSON') f.unreadable = partition
     page.drawer.close()
     assert.equal(shown(await open()), 'manual')
+    f.state = 'active'
     const before = [f.entered, f.tickets, f.sets.length, observed.length]
     const query = await settled(read())
     if (!query.error) await release(query)
@@ -442,7 +462,8 @@ test('R4 the site’s own signed-out answer alone lets the device identity take 
   for (const state of ['active', 'expired']) {
     for (const [signedIn, outcome] of [[false, 'device'], [true, 'independent']]) {
       const f = lifecycleFixture()
-      f.state = state
+      // The page is opened without a valid authorization; the query finds the state under test.
+      f.state = 'none'
       const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
       t.after(() => host.close())
       const page = await open()
@@ -450,6 +471,7 @@ test('R4 the site’s own signed-out answer alone lets the device identity take 
       const { partition } = page.drawer.session
       if (signedIn) f.jars.get(partition).set('site', 'manual')
       page.drawer.close()
+      f.state = state
       const before = [f.entered, f.sets.length, observed.length]
       const query = await settled(read())
       if (!query.error) await release(query)
@@ -609,5 +631,334 @@ test('R4 a command without a device session never runs in the managed partition,
     // Exploration is asked about the site with the account it would use. A
     // device-managed one is never offered; an independent one still is.
     assert.deepEqual([asked, typeof response.error?.code], [[['https://example.com', own ? '账号 1' : undefined]], 'string'], JSON.stringify(response))
+  }
+})
+
+// S02: site-level identity selection. Whether a site may share the device
+// identity, which account it uses now and whether a command may run are three
+// answers of their own. The first open from the drawer, a kept binding and a
+// query all read the same selection.
+
+// Where a request of the provider's session went: the partition the drawer is
+// bound to, another persistent one, or a candidate in a partition of its own.
+const place = shared => ([partition, url]) => [partition === shared ? 'managed' : partition.startsWith('persist:') ? 'persistent' : 'candidate',
+  url.replace('https://example.com', '')]
+
+test('S02 first open: a site never connected is signed in by the device identity before any page loads, with one ticket and no prompt', async t => {
+  const f = lifecycleFixture()
+  const { host, read, release, site, open } = await lifecycleHost(f, { checkCommand: async () => false })
+  t.after(() => host.close())
+  const first = await open()
+  assert.equal(shown(first), 'fixture')
+  const bound = first.drawer.accountId
+  const shared = partitionOf(f, bound)
+  assert.equal(websiteAccounts(f.stateDir, 'public').isManaged('example.com', bound), true)
+  // Before the page: a candidate proves the identity in a partition of its own,
+  // then the partition the drawer shows is read once more.
+  assert.deepEqual(f.asks.map(place(shared)), [['candidate', '/exchange'], ['candidate', '/who'], ['managed', '/exchange'], ['managed', '/who']])
+  assert.deepEqual([f.tickets, f.entered, f.consents, f.sets.length], [1, 1, 0, 2])
+  assert.deepEqual([(await site()).accounts.length, host.tasks().length], [1, 0])
+  first.drawer.close()
+  // A query proves a candidate of its own; the drawer is handed the same account again.
+  const query = await read()
+  assert.equal(query.deviceRead, true, JSON.stringify({ ...query, env: undefined }))
+  await release(query)
+  assert.equal((await site()).browserProfile, bound)
+  const again = await open()
+  assert.deepEqual([shown(again), again.drawer.accountId === bound], ['fixture', true])
+  again.drawer.close()
+  assert.deepEqual([(await site()).accounts.length, f.tickets, f.consents, host.tasks().length], [1, 3, 0, 0])
+})
+
+test('S02 first open starts only with a valid authorization, the switch on, a sharing site and provider, and the site’s own business address', async t => {
+  const seen = []
+  // Each case opens the site as an ordinary anonymous page: no ticket, no prompt.
+  const ordinary = async (label, setup = () => {}, options = {}, value = 'https://example.com/') => {
+    const f = lifecycleFixture()
+    setup(f)
+    const { host, site, openAt } = await lifecycleHost(f, options)
+    t.after(() => host.close())
+    const page = await openAt(value)
+    seen.push([label, shown(page), f.tickets, f.entered, f.consents, (await site()).accounts.length, host.tasks().length])
+    page.drawer?.close()
+  }
+  for (const state of ['none', 'expired', 'revoked', 'disabled', 'missing', 'update', 'unavailable', 'waiting']) {
+    await ordinary('authorization ' + state, f => { f.state = state })
+  }
+  await ordinary('switch off', () => {}, { deviceBrowser: false })
+  await ordinary('no provider', () => {}, { identity: null })
+  await ordinary('a site that shares nothing', f => { f.solo = ['example.com'] })
+  await ordinary('a site of another build profile', f => { f.sites.get('example.com').profile = 'test' })
+  await ordinary('HTTPS on a port of its own', f => { f.sites.get('example.com').homepage_url = 'https://example.com:8443/' }, {}, 'https://example.com:8443/')
+  assert.deepEqual(seen, [
+    ...['none', 'expired', 'revoked', 'disabled', 'missing', 'update', 'unavailable', 'waiting'].map(state => ['authorization ' + state, null, 0, 0, 0, 1, 0]),
+    ['switch off', null, 0, 0, 0, 1, 0], ['no provider', null, 0, 0, 0, 1, 0], ['a site that shares nothing', null, 0, 0, 0, 1, 0],
+    ['a site of another build profile', null, 0, 0, 0, 1, 0], ['HTTPS on a port of its own', null, 0, 0, 0, 1, 0],
+  ])
+  // An HTTP address of an HTTPS site, a port it did not declare, another address of
+  // a loopback site, a helper host, an identity provider and an unrelated host bind
+  // nothing at all, so they start nothing either.
+  const f = lifecycleFixture()
+  f.sites.get('example.com').runtime_allowed_hosts = ['https://api.example.com']
+  const { host } = await lifecycleHost(f)
+  t.after(() => host.close())
+  for (const value of ['http://example.com/', 'https://example.com:8443/', 'https://api.example.com/', 'https://login.example.org/', 'https://other.example.com/']) {
+    assert.equal(await host.bindDrawer(new URL(value), () => {}), null, value)
+  }
+  assert.deepEqual([f.tickets, f.entered, f.consents], [0, 0, 0])
+  const local = lifecycleFixture()
+  Object.assign(local.sites.get('example.com'), { match: ['127.0.0.1'], homepage_url: 'http://127.0.0.1:8080/',
+    auth: { ...local.sites.get('example.com').auth, login_url: 'http://127.0.0.1:8080/login' } })
+  const { host: near } = await lifecycleHost(local)
+  t.after(() => near.close())
+  for (const value of ['http://127.0.0.1/', 'http://127.0.0.1:9090/', 'http://localhost:8080/']) {
+    assert.equal(await near.bindDrawer(new URL(value), () => {}), null, value)
+  }
+  assert.deepEqual([local.tickets, local.entered], [0, 0])
+})
+
+test('S02 the page a loopback development site declares is opened signed in as well, as the login scope admits such a page', async t => {
+  const f = lifecycleFixture()
+  Object.assign(f.sites.get('example.com'), { match: ['127.0.0.1'], homepage_url: 'http://127.0.0.1:8080/',
+    auth: { ...f.sites.get('example.com').auth, login_url: 'http://127.0.0.1:8080/login' } })
+  const { host, openAt } = await lifecycleHost(f)
+  t.after(() => host.close())
+  const signed = await openAt('http://127.0.0.1:8080/work')
+  assert.equal(shown(signed), 'fixture')
+  assert.deepEqual([f.tickets, f.entered, f.consents], [1, 1, 0])
+  signed.drawer.close()
+})
+
+test('S02 a first open that proves nothing hands over no page and no account, and is not opened as an anonymous page instead; the next open proves again', async t => {
+  for (const [fault, setup, code] of [
+    ['the site exchange follows nobody', f => { f.noExchange = true }, 'HOST_DEVICE_EXPIRED'],
+    ['the reader names nobody', f => { f.unverified = true }, 'HOST_DEVICE_UNVERIFIED'],
+  ]) {
+    const f = lifecycleFixture()
+    setup(f)
+    const { host, site, open } = await lifecycleHost(f)
+    t.after(() => host.close())
+    const refused = await open()
+    assert.equal(refused.code, code, fault)
+    // One ticket, for the candidate alone: nothing reached a persistent partition and no account exists.
+    assert.deepEqual([f.tickets, f.sets.filter(([partition]) => partition.startsWith('persist:')).length, (await site()).accounts.length, host.tasks().length, f.consents],
+      [1, 0, 0, 0, 0], fault)
+    f.noExchange = false
+    f.unverified = false
+    const signed = await open()
+    assert.equal(shown(signed), 'fixture', fault)
+    signed.drawer.close()
+    assert.deepEqual([(await site()).accounts.length, f.tickets], [1, 2], fault)
+  }
+})
+
+test('S02 a first open interrupted while it waits binds nothing: a closed drawer, a mode change, a logout or a revocation each ends it', async t => {
+  for (const [choice, code, next] of [
+    ['drawer closes', 'HOST_BINDING_CHANGED', 'fixture'], ['mode changes', 'HOST_BINDING_CHANGED', 'fixture'],
+    ['logout', 'HOST_ACCOUNT_UNAVAILABLE', null], ['revocation seen by the status', 'HOST_ACCOUNT_UNAVAILABLE', null],
+  ]) {
+    // Interrupted while the ticket is issued, and after the candidate was read already.
+    for (const stage of ['ticket', 'identity read']) {
+      const f = lifecycleFixture()
+      const { host, site } = await lifecycleHost(f)
+      t.after(() => { f.hold?.resolve(); f.verifyHold?.resolve(); host.close() })
+      if (stage === 'identity read') f.verifyHold = Promise.withResolvers()
+      else f.hold = Promise.withResolvers()
+      let pending
+      const asked = host.bindDrawer(new URL('https://example.com/'), () => {})
+      // A first open proves an account first: the host answers once it has.
+      assert.equal(typeof asked?.then, 'function', 'the drawer was handed over at once: ' + JSON.stringify({ choice, stage }))
+      const opening = settled((pending = asked))
+      if (stage === 'identity read') await until(() => f.asks.some(([, url]) => url.endsWith('/who')), 'the candidate was read')
+      else await until(() => f.entered === 1, 'the proof began')
+      if (choice === 'drawer closes') pending.cancel()
+      else if (choice === 'mode changes') f.mode = 'dedicated'
+      else if (choice === 'logout') { f.response = 1; assert.deepEqual(await host.siteAuth('logout_device', {}), { ok: true }) }
+      else { f.state = 'revoked'; await host.siteAuth('status', {}) }
+      f.hold?.resolve()
+      f.verifyHold?.resolve()
+      const late = await opening
+      assert.equal(late.accountId ? 'handed over an account' : late.code, code, JSON.stringify({ choice, stage }))
+      // The late answer wrote nothing that lasts and published no account.
+      assert.deepEqual([f.sets.filter(([partition]) => partition.startsWith('persist:')).length, (await site()).accounts.length, host.tasks().length], [0, 0, 0],
+        JSON.stringify({ choice, stage }))
+      f.mode = undefined
+      // The site opens at once afterwards: as the device identity again, or, once
+      // the authorization ended, as an ordinary page.
+      const again = await host.bindDrawer(new URL('https://example.com/'), () => {})
+      const kept = (await again.session.cookies.get()).find(row => row.name === 'site')?.value ?? null
+      assert.deepEqual([kept, (await site()).accounts.length], [next, 1], JSON.stringify({ choice, stage }))
+      again.close()
+    }
+  }
+})
+
+test('S02 a first open in flight and a query, a settings action or another open on the same site never make two bindings', async t => {
+  const f = lifecycleFixture()
+  const { host, read, release, site, open } = await lifecycleHost(f, { checkCommand: async () => false })
+  t.after(() => { f.hold?.resolve(); host.close() })
+  f.hold = Promise.withResolvers()
+  const asked = host.bindDrawer(new URL('https://example.com/'), () => {})
+  // A first open proves an account first: the host answers once it has.
+  assert.equal(typeof asked?.then, 'function', 'the drawer was handed over at once')
+  const opening = settled(asked)
+  await until(() => f.entered === 1, 'the proof began')
+  // Every other use of the site is told to wait: none gets a device session, an account or a channel.
+  const before = [f.tickets, f.sets.length, host.tasks().length, (await site()).accounts.length]
+  assert.deepEqual([(await settled(read())).error?.code, (await open()).code], ['HOST_BUSY', 'HOST_BUSY'])
+  await assert.rejects(host.siteAuth('check', { site: 'example.com' }), { code: 'HOST_BUSY' })
+  await assert.rejects(host.siteAuth('add_account', { site: 'example.com' }), { code: 'HOST_BUSY' })
+  assert.deepEqual([f.tickets, f.sets.length, host.tasks().length, (await site()).accounts.length], before)
+  f.hold.resolve()
+  const signed = await opening
+  const row = await site()
+  assert.deepEqual([row.accounts.length, row.browserProfile === signed.accountId, f.tickets, host.tasks().length], [1, true, 1, 0])
+  // The other way round: a query still being allocated keeps a first open waiting too.
+  f.hold = Promise.withResolvers()
+  const query = settled(read())
+  await until(() => f.entered === 2, 'the query asked for its ticket')
+  assert.equal((await open()).code, 'HOST_BUSY')
+  f.hold.resolve()
+  await release(await query)
+  signed.close()
+  // One account serves both afterwards.
+  const last = await open()
+  assert.deepEqual([shown(last), last.drawer.accountId === signed.accountId, (await site()).accounts.length, host.tasks().length], ['fixture', true, 1, 0])
+  last.drawer.close()
+})
+
+test('S02 one authorization signs two sites in, each in a managed partition of its own that asks only its own site', async t => {
+  const names = ['example.com', 'example.org']
+  const f = lifecycleFixture({ names })
+  const { host, site, open } = await lifecycleHost(f)
+  t.after(() => host.close())
+  const accounts = new Map()
+  for (const name of names) {
+    const signed = await open(name)
+    assert.equal(shown(signed), 'fixture', name)
+    accounts.set(name, signed.drawer.accountId)
+    signed.drawer.close()
+  }
+  assert.notEqual(accounts.get(names[0]), accounts.get(names[1]))
+  // One ticket for each site, and one account on each.
+  assert.deepEqual([f.tickets, f.entered, f.consents, ...(await Promise.all(names.map(name => site(name)))).map(row => row.accounts.length)], [2, 2, 0, 1, 1])
+  f.asks.length = 0
+  for (const name of names) {
+    const again = await open(name)
+    assert.equal(again.drawer.accountId, accounts.get(name), name)
+    again.drawer.close()
+  }
+  // Each managed partition asked only its own site, and no other persistent partition asked that site.
+  for (const name of names) {
+    const own = partitionOf(f, accounts.get(name))
+    assert.deepEqual(f.asks.filter(([partition]) => partition === own).map(([, url]) => url), ['https://' + name + '/exchange', 'https://' + name + '/who'], name)
+    assert.equal(f.asks.some(([partition, url]) => partition !== own && partition.startsWith('persist:') && url.startsWith('https://' + name)), false, name)
+  }
+  assert.deepEqual([f.tickets, f.consents, host.tasks().length], [4, 0, 0])
+})
+
+test('S02 a command with only an audited background read asks a temporary page first: a page somebody signed in to keeps that identity, one that cannot be read stops the query', async t => {
+  // Neither of the provider's rules covers example.com.probe as a browser session;
+  // the audited background read alone serves it, with one ticket per request.
+  const seen = []
+  // What the provider's reader says about the page somebody signed in to: its user, or nothing, because the site's identity endpoint fails for that partition alone.
+  for (const readable of [true, false]) {
+    const f = lifecycleFixture()
+    f.plain = f.direct = ['example.com.probe']
+    const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+    t.after(() => host.close())
+    // A page opened before any account existed, at a time without a valid
+    // authorization, then a manual sign-in in it.
+    f.state = 'none'
+    const page = await open()
+    assert.equal(shown(page), null)
+    const temporary = page.drawer.accountId
+    const { partition } = page.drawer.session
+    f.jars.get(partition).set('site', 'manual')
+    if (!readable) f.unreadable = partition
+    page.drawer.close()
+    assert.equal(shown(await open()), 'manual')
+    f.state = 'active'
+    const before = [f.sets.length, observed.length]
+    const query = await settled(read('example.com', { tool: 'example.com.probe', toolId: 'example.com.probe' }))
+    if (!query.error) await release(query)
+    const row = await site()
+    seen.push({ readable, error: query.error?.code, deviceRead: query.deviceRead, probed: f.probed, ticketsAsked: f.audited,
+      written: f.sets.length - before[0], channels: observed.length - before[1],
+      partition: observed.length === before[1] ? 'none' : observed.at(-1)?.[1] === partition ? 'the page' : 'its own', tasks: host.tasks().length,
+      selected: row.browserProfile === temporary ? 'manual account' : row.browserProfile ? 'another account' : 'none', accounts: row.accounts.length,
+      session: [...f.jars.get(partition)].map(([name]) => name).join() })
+  }
+  assert.deepEqual(seen, [
+    // The signed-in page is an independent account: the command runs there, with no ticket and no device state.
+    { readable: true, error: undefined, deviceRead: undefined, probed: 1, ticketsAsked: 0, written: 0, channels: 1, partition: 'the page',
+      tasks: 0, selected: 'manual account', accounts: 1, session: 'site' },
+    // A page that cannot be read proves nothing: the query stops before any ticket, channel or request.
+    { readable: false, error: 'HOST_ACCOUNT_UNAVAILABLE', deviceRead: undefined, probed: 1, ticketsAsked: 0, written: 0, channels: 0, partition: 'none',
+      tasks: 0, selected: 'manual account', accounts: 1, session: 'site' },
+  ])
+})
+
+test('S02 a temporary page that is explicitly anonymous gives way to the device identity for a command with only an audited background read, which keeps its own path', async t => {
+  // The same command with a browser session of its own, for comparison.
+  for (const plain of [true, false]) {
+    const f = lifecycleFixture()
+    const tool = plain ? 'example.com.probe' : 'example.com.read'
+    if (plain) f.plain = f.direct = [tool]
+    const { host, read, release, site, open } = await lifecycleHost(f, { checkCommand: async () => false })
+    t.after(() => host.close())
+    // No valid authorization when the page is opened; it becomes valid before the query.
+    f.state = 'none'
+    const page = await open()
+    assert.equal(shown(page), null)
+    page.drawer.close()
+    f.state = 'active'
+    const before = [f.entered + f.audited, f.sets.length]
+    const query = await settled(read('example.com', { tool, toolId: tool }))
+    assert.equal(query.error, undefined, JSON.stringify({ plain, ...query, env: undefined }))
+    await release(query)
+    const row = await site()
+    // The page was asked first, without a ticket. The audited read then keeps its
+    // path: one ticket, no login state installed anywhere; the anonymous page stays
+    // what it was. A command with a browser session installs its own candidate and
+    // the verified identity takes the site over.
+    assert.deepEqual([f.probed, f.entered + f.audited - before[0], f.sets.length - before[1], query.deviceRead, row.accounts.length,
+      row.browserProfile === page.drawer.accountId, host.tasks().length, f.consents],
+    plain ? [1, 1, 0, true, 1, true, 0, 0] : [1, 1, 1, true, 1, false, 0, 0], JSON.stringify({ plain }))
+  }
+})
+
+test('S02 a page probe that is interrupted while it waits is followed by nothing: no ticket, no write, and the page keeps its place', async t => {
+  // What ends a query while the provider's reader is still asked about the page.
+  for (const [choice, act] of [
+    ['browser mode changes', f => { f.mode = 'dedicated' }],
+    ['device authorization is logged out', async (f, host) => { f.response = 1; await host.siteAuth('logout_device', {}) }],
+    ['another conversation is chosen', (_f, host) => host.select('two')],
+  ]) {
+    const f = lifecycleFixture()
+    f.plain = f.direct = ['example.com.probe']
+    const { host, read, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+    t.after(() => { f.probeHold?.resolve(); host.close() })
+    f.state = 'none'
+    const page = await open()
+    const { partition } = page.drawer.session
+    page.drawer.close()
+    f.state = 'active'
+    f.probeHold = Promise.withResolvers()
+    const before = [f.entered + f.audited, f.sets.length, observed.length]
+    const query = settled(read('example.com', { tool: 'example.com.probe', toolId: 'example.com.probe' }))
+    await until(() => f.probed === 1, 'the page was asked')
+    await act(f, host)
+    f.probeHold.resolve()
+    const late = await query
+    f.mode = undefined
+    host.select('one')
+    // The reader said anonymous, but nothing may follow for a query that was ended meanwhile.
+    assert.deepEqual({ error: late.error?.code, deviceRead: late.deviceRead, ticketsAsked: f.entered + f.audited - before[0], written: f.sets.length - before[1],
+      channels: observed.length - before[2], tasks: host.tasks().length, session: [...f.jars.get(partition)].map(([name]) => name).join() },
+    { error: 'HOST_BINDING_CHANGED', deviceRead: undefined, ticketsAsked: 0, written: 0, channels: 0, tasks: 0, session: '' }, choice)
+    // The anonymous page is still what it was: a temporary browse, selected, with no account added.
+    const row = await site()
+    assert.deepEqual([row.accounts.length, row.browserProfile === page.drawer.accountId], [1, true], choice)
   }
 })

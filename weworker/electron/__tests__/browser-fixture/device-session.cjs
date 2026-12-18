@@ -33,6 +33,11 @@ let sticky = false
 let failWhoForManual = false
 // Every device login state a task installed: the account of its partition, and whether that partition was the task's own.
 const seeded = []
+// Every request of the site in order, with the name its session carried, and
+// where the host installed a device login state before it. It shows what was
+// proved before the first business request of a page, and which identity that
+// request and the page itself carried.
+const order = []
 const counts = { who: 0, api: 0, exchange: 0, bridge: 0, login: 0, page: 0 }
 // API requests per signed-in name: which identity a query really carried.
 // Page loads are not counted; the host's own exchange page loads one too.
@@ -42,6 +47,9 @@ const server = createServer((req, res) => {
   const value = name => cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'))?.[1]
   const site = value('site'), login = value('login'), manual = value('manual') ? 'manual' : ''
   const userOf = () => site || manual || 'anonymous'
+  const kind = req.url === '/exchange' ? 'exchange' : req.url === '/bridge' ? 'bridge' : req.url === '/who' ? 'identity'
+    : req.url === '/api' ? 'business' : req.url === '/login' ? 'login page' : ['/work', '/'].includes(req.url) ? 'page ' + req.url : ''
+  if (kind) order.push([kind, userOf()])
   if (req.url === '/exchange') {
     counts.exchange++
     // The site's own session exchange: only its login state enters, never a redirect target.
@@ -62,12 +70,18 @@ const server = createServer((req, res) => {
     counts.api++
     res.setHeader('Content-Type', 'application/json')
     seen.set(userOf(), (seen.get(userOf()) || 0) + 1)
-    res.end(JSON.stringify({ logged_in: userOf() !== 'anonymous', value: '0042' }))
+    res.end(JSON.stringify({ logged_in: userOf() !== 'anonymous', value: '0042', via: userOf() }))
   } else if (req.url === '/login') {
     counts.login++
     res.setHeader('Content-Type', 'text/html')
     // A manual sign-in, as a user would do it on the real page.
     res.end('<button id="ok" onclick="document.cookie=\'manual=yes; Path=/; SameSite=Lax\'">Sign in</button>')
+  } else if (req.url === '/work') {
+    counts.page++
+    res.setHeader('Content-Type', 'text/html')
+    // A business page from the conversation, as a real one: its first business
+    // request tells it who is signed in, and it shows that name.
+    res.end('<title>Fixture</title><h1>loading</h1><script>fetch("/api").then(r=>r.json()).then(j=>{document.querySelector("h1").textContent=j.via})</script>')
   } else {
     counts.page++
     res.setHeader('Content-Type', 'text/html')
@@ -88,7 +102,9 @@ async function main() {
   // Where a task installed a device login state, to compare it with what a drawer shows.
   const install = EmbeddedTask.prototype.installDeviceSession
   EmbeddedTask.prototype.installDeviceSession = function (cookies, names) {
-    seeded.push([this.bindings[1], this.isolated || this.bindings[1] === this.id])
+    const own = this.isolated || this.bindings[1] === this.id
+    seeded.push([this.bindings[1], own])
+    order.push([own ? 'seed candidate' : 'seed managed', ''])
     return install.call(this, cookies, names)
   }
   const commands = {
@@ -128,7 +144,7 @@ async function main() {
         dialog: { showMessageBox: async () => ({ response: f.response }) } },
       // The session a task really ran on, to compare it with the one a drawer shows.
       sdk: { ...sdk, createBrowserHost(options) { used = options.driver.session; return sdk.createBrowserHost(options) } },
-      userFilesDir: user, mode: () => 'embedded', stateDir: path.join(data, 'state-' + name), sites, deviceBrowser: f.switch !== false,
+      userFilesDir: user, mode: () => f.mode || 'embedded', stateDir: path.join(data, 'state-' + name), sites, deviceBrowser: f.switch !== false,
       identity: f.provider === false ? null : {
         status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => false,
         authorize: async () => { f.consents++; f.state = 'active' },
@@ -238,11 +254,91 @@ async function main() {
     return { id, page, session: page.session, shown: await page.executeJavaScript('document.querySelector("h1").textContent'),
       cookies: (await page.session.cookies.get({ url: origin + '/' })).map(c => c.name).sort() }
   }
+  // Opens a business page and waits until its own first business request has named the user.
+  const business = async () => {
+    const visited = await visit(origin + '/work')
+    if (visited.refused || !visited.page) return visited
+    for (let n = 0; n < 150 && (await visited.page.executeJavaScript('document.querySelector("h1").textContent')) === 'loading'; n++) await sleep(40)
+    return { ...visited, shown: await visited.page.executeJavaScript('document.querySelector("h1").textContent') }
+  }
+  const pagesOfSite = () => webContents.getAllWebContents().filter(c => c !== win.webContents && c.getURL().startsWith(origin)).length
   const report = {}
   try {
     assert.equal(webContents.getAllWebContents().length, 0)
+    // S02 first open: a site never connected, a valid authorization, and the drawer
+    // opened straight on a business page from the conversation. The identity is
+    // proved first; the page then loads signed in and its first business request
+    // already carries it. No anonymous business request, no login page, no prompt.
+    let f = await start('s02-first')
+    order.length = 0
+    const loginPages = counts.login
+    const snapshot = () => JSON.stringify({ order, tickets: f.tickets, entered: f.entered, consents: f.consents })
+    const firstPage = await business()
+    assert.equal(firstPage.refused, undefined, snapshot())
+    assert.equal(firstPage.shown, 'device-user', snapshot())
+    assert.deepEqual(firstPage.cookies, ['login', 'site'], snapshot())
+    // Proved before any page of the business link: a candidate in a partition of
+    // its own, then the partition the drawer shows. The exchange follows the
+    // ticket, so even the page it redirects to already belongs to the identity.
+    assert.deepEqual(order, [
+      ['seed candidate', ''], ['exchange', 'anonymous'], ['page /', 'device-user'], ['identity', 'device-user'],
+      ['seed managed', ''], ['exchange', 'anonymous'], ['page /', 'device-user'], ['identity', 'device-user'],
+      ['page /work', 'device-user'], ['business', 'device-user'],
+    ], snapshot())
+    assert.deepEqual([f.tickets, f.entered, f.consents, f.probed, counts.login - loginPages, (await profile()).accounts.length], [1, 1, 0, 0, 0, 1], snapshot())
+    close(firstPage.id)
+    // Close, a desktop background query, the same link again, close, a query again:
+    // one identity throughout, and one ticket for each of the four steps.
+    const issued = [f.tickets]
+    assert.equal((await read()).body.result.logged_in, true)
+    issued.push(f.tickets)
+    const reopened = await business()
+    assert.equal(reopened.shown, 'device-user', snapshot())
+    close(reopened.id)
+    issued.push(f.tickets)
+    assert.equal((await read()).body.result.logged_in, true)
+    issued.push(f.tickets)
+    assert.deepEqual([...seen], [['device-user', 4]])
+    assert.equal(JSON.stringify(messages).includes('device-user'), false)
+    assert.deepEqual([counts.login, service.tasks().length, pagesOfSite(), f.consents], [loginPages, 0, 0, 0], snapshot())
+    report.firstOpen = { provedBeforePage: true, firstBusinessRequest: 'device-user', ticketsPerStep: issued.map((n, i) => n - (issued[i - 1] || 0)),
+      businessRequestsAs: 'device-user', consents: 0, loginPages: 0 }
+    // S02 a first open interrupted while it waits for its ticket: the drawer is
+    // closed, another conversation is chosen, or the browser mode changes. Nothing
+    // is installed, no page loads and no account exists; the site opens at once.
+    report.firstOpenInterrupted = []
+    for (const choice of ['drawer closed', 'conversation switched', 'mode changed']) {
+      f = await start('s02-first-wait-' + report.firstOpenInterrupted.length)
+      f.hold = Promise.withResolvers()
+      f.released = Promise.withResolvers()
+      const entered = f.entered
+      seeded.length = 0
+      const id = randomUUID()
+      drawer.command({ action: 'open', sessionId: '', id })
+      assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: origin + '/work' }), true)
+      for (let n = 0; n < 300 && f.entered === entered; n++) await sleep(40)
+      assert.equal(f.entered, entered + 1, 'the proof began')
+      if (choice === 'drawer closed') close(id)
+      else if (choice === 'conversation switched') drawer.select('another-conversation')
+      else f.mode = 'dedicated'
+      f.hold.resolve()
+      // The held ticket is released; everything the host still had to do with it has settled now.
+      await f.released.promise
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual({ seeded: seeded.length, pages: pagesOfSite(), accounts: (await profile()).accounts.length, tasks: service.tasks().length,
+        told: messages.includes('device-user') }, { seeded: 0, pages: 0, accounts: 0, tasks: 0, told: false }, choice)
+      f.mode = undefined
+      // A drawer that was not closed still shows the refusal; it is closed now.
+      if (choice === 'mode changed') close(id)
+      drawer.select('')
+      const later = await business()
+      assert.equal(later.shown, 'device-user', choice)
+      close(later.id)
+      assert.equal(f.consents, 0)
+      report.firstOpenInterrupted.push({ choice, lateAnswerDiscarded: true })
+    }
     // R1: one seeded session per task through the site exchange, never a login page.
-    let f = await start('r1')
+    f = await start('r1')
     const first = await acquire('example.com.read')
     assert.equal(first.deviceRead, true, JSON.stringify(first))
     assert.equal(webContents.getAllWebContents().length, 1)
@@ -305,15 +401,18 @@ async function main() {
 
     // R3 browse first: an anonymous page opened before any account is temporary,
     // whether it is closed, collapsed or still open when a query needs a login.
+    // The page is opened while no valid authorization exists (S02: with one, a
+    // first open signs the site in); the authorization is valid again before the query.
     report.browseFirst = []
     for (const state of ['closed', 'collapsed', 'open']) {
-      f = await start('browse-' + state)
+      f = await start('browse-' + state, { state: 'none' })
       const anonymous = await visit(origin + '/')
       assert.equal(anonymous.shown, 'anonymous')
       assert.deepEqual(anonymous.cookies, [])
       if (state === 'closed') close(anonymous.id)
       // Collapsing only hides the view, as the renderer does; the page stays bound.
       if (state === 'collapsed') drawer.command({ action: 'layout', sessionId: '', id: anonymous.id, value: null })
+      f.state = 'active'
       const first = messages.length
       seen.clear()
       const query = await read()
@@ -344,11 +443,12 @@ async function main() {
     }
 
     // R3 browse first: a page where somebody signed in stays an independent account.
-    f = await start('browse-signed-in')
+    f = await start('browse-signed-in', { state: 'none' })
     const manual = await visit(origin + '/', page => page.executeJavaScript('document.cookie="manual=yes; Path=/"'))
     assert.equal(manual.shown, 'anonymous')
     assert.ok(manual.cookies.includes('manual'))
     close(manual.id)
+    f.state = 'active'
     seen.clear()
     const independent = await read()
     assert.equal(independent.lease.deviceRead, undefined, JSON.stringify({ ...independent.lease, env: undefined }))
@@ -360,9 +460,10 @@ async function main() {
     assert.equal((await profile()).accounts.length, 1)
 
     // R3 browse first: an account the user chose in settings is independent as well.
-    f = await start('browse-selected')
+    f = await start('browse-selected', { state: 'none' })
     const chosen = await visit(origin + '/')
     close(chosen.id)
+    f.state = 'active'
     assert.equal((await service.siteAuth('select_account', { site: site.name, browserProfile: (await profile()).browserProfile })).status, 'selected')
     const selected = await read()
     assert.equal(selected.lease.deviceRead, undefined, JSON.stringify({ ...selected.lease, env: undefined }))
@@ -465,8 +566,9 @@ async function main() {
 
     // R4: a page whose sign-in state cannot be read is not anonymous. The query
     // stops, the manual account keeps its place and no request goes out for it.
-    f = await start('r4-unreadable')
+    f = await start('r4-unreadable', { state: 'none' })
     await visit(origin + '/', page => page.executeJavaScript('document.cookie="manual=yes; Path=/"')).then(page => close(page.id))
+    f.state = 'active'
     const signedIn = await visit(origin + '/')
     assert.equal(signedIn.shown, 'manual')
     close(signedIn.id)

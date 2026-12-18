@@ -160,11 +160,21 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked) {
     }
     return { ...credential, ...(credential.establish && { establish: step(credential.establish) }), verify: step(credential.verify) }
   }
+  // The provider's session for the site alone, without any command. Asking
+  // for it issues no ticket: it tells whether the deployment lets the device
+  // identity be handed to this site, and how a page of it is read without one.
+  const siteSession = (site, grant) => {
+    if (!site || grant.write === true || typeof driver.browserSession !== 'function') return
+    return driver.browserSession(site, { ...grant, toolId: undefined, runner: 'background', write: false })
+  }
   return {
     status, cancel, connect, logout,
     waiting: () => Boolean(pending),
     independent: site => driver.independent(site),
     offers: (site, grant) => typeof driver.browserSession === 'function' && !!driver.browserSession(site, grant),
+    // Whether the site may share the device identity at all. The site's own
+    // policy answers, never the command that happens to ask.
+    shares: (site, grant) => Boolean(siteSession(site, grant)),
     async bind(site, grant, signal, current, attempt = {}) {
       if (grant.write !== false || grant.runner !== 'background' || !site || !signal) return
       const rule = driver.rule(site, grant)
@@ -204,17 +214,18 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked) {
     // The provider's own reader of the partition that asks: whether the site
     // itself sees a signed-out page there. No ticket is involved, so asking
     // never opens a consent page, and only the provider knows which answer of
-    // the site is a confirmed one.
+    // the site is a confirmed one. The site's reader is asked first, so a
+    // command without a browser session of its own is asked as well; a site
+    // without that reader is read through the command's own session, as before.
     probe: (site, grant) => {
       if (grant.write !== false || !site || typeof driver.browserSession !== 'function') return
-      return driver.browserSession(site, grant)?.probe
+      return siteSession(site, grant)?.probe ?? driver.browserSession(site, grant)?.probe
     },
     // Recheck an already shared session before any further use. The site
     // identity is read through the caller's own partition with a fresh grant.
     async identity(site, grant, signal, current, attempt = {}) {
-      if (grant.write === true || !site || !signal || typeof driver.browserSession !== 'function') return
-      return issued(driver.browserSession(site, { ...grant, toolId: undefined, runner: 'background', write: false }),
-        { ...grant, write: false }, signal, current, attempt)
+      if (grant.write === true || !site || !signal) return
+      return issued(siteSession(site, grant), { ...grant, write: false }, signal, current, attempt)
     },
   }
 }

@@ -650,13 +650,17 @@ test('a declined candidate leaves nothing to share; an anonymous page opened aft
   assert.equal(f.sets.length, 1)
   assert.equal(await profile(), undefined)
   const declined = f.partitions.at(-1)
-  const own = host.bindDrawer(new URL('https://example.com/'), () => {})
+  // Opened while no valid authorization exists (S02: with one, a first open
+  // proves the identity before any page), the page is an ordinary anonymous one.
+  f.state = 'none'
+  const own = await host.bindDrawer(new URL('https://example.com/'), () => {})
   assert.notEqual(own.session.partition, declined)
   assert.equal((await host.siteAuth('status', {})).sites[0].accounts.length, 1)
   assert.equal(await profile(), own.accountId)
   own.close()
   // The anonymous page was only a temporary browse. A verified device identity
   // takes the site over silently; the declined candidate is never reused.
+  f.state = 'active'
   f.declined = false
   const later = await read()
   assert.equal(later.deviceRead, true, JSON.stringify(later))
