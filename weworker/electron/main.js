@@ -4,7 +4,7 @@ import { createHubPublishConfirmation } from './hub-publish-confirmation.js'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import { fileURLToPath } from 'url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { randomBytes, randomUUID } from 'crypto'
 import { stopManagedServices } from './managed-shutdown.js'
 import { startModelAccountService } from './model-account.js'
@@ -19,6 +19,7 @@ import {
 } from './managers.js'
 import { registerIpcHandlers } from './ipc-handlers.js'
 import { UpdateManager } from './update-manager.js'
+import { confirmHealthyUpdate, getUpdateBootConfirmation } from './update-boot-confirmation.js'
 import {
   createBackgroundController,
   createPreferenceStore,
@@ -536,7 +537,12 @@ browserClient.onAuthEvent((event) => {
   }
 })
 
-async function createWindow({ show = true } = {}) {
+// Keep the account service usable if the updater cannot start the installer.
+app.on('will-quit', () => {
+  if (isInstallingUpdate) modelAccountService?.close()
+})
+
+async function createWindow({ show = true, waitForRenderer = false } = {}) {
   // Keep native editing accelerators even when the frameless window hides its menu.
   // macOS keeps the default system menu.
   if (process.platform !== 'darwin') {
@@ -609,15 +615,12 @@ async function createWindow({ show = true } = {}) {
       mainWindow.webContents.openDevTools()
     }
   } else {
-    mainWindow.loadFile(path.join(__dirname, '../renderer/dist/index.html'))
+    const load = mainWindow.loadFile(path.join(__dirname, '../renderer/dist/index.html'))
+    if (waitForRenderer) await load
   }
 }
 
 let modelAccountService
-// Keep the account service usable if the updater cannot start the installer.
-app.on('will-quit', () => {
-  if (isInstallingUpdate) modelAccountService?.close()
-})
 const startup = app.whenReady().then(async () => {
   try {
     if (!await instanceLock) {
@@ -680,9 +683,10 @@ const startup = app.whenReady().then(async () => {
     loginItemSettings: app.getLoginItemSettings?.(),
   })
   applyLaunchAtLogin()
-  await createWindow({ show: !startHidden })
+  const confirmUpdate = getUpdateBootConfirmation({ packaged: app.isPackaged })
+  await createWindow({ show: !startHidden || Boolean(confirmUpdate), waitForRenderer: Boolean(confirmUpdate) })
   if (takeoverRequested) return
-  if (startHidden) log('[main] started hidden (launched at login)')
+  if (startHidden && !confirmUpdate) log('[main] started hidden (launched at login)')
   if (browserClient.getStatus().status !== 'running') keepFocusWhileBrowserStarts()
   trayManager.create()
   updateManager.start()
@@ -695,6 +699,35 @@ const startup = app.whenReady().then(async () => {
     if (takeoverRequested || background.showWindow()) return
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+
+  if (confirmUpdate) {
+    const window = mainWindow
+    const abort = new AbortController()
+    const invalidate = () => abort.abort()
+    const contents = window.webContents
+    const rendererUrl = pathToFileURL(path.join(__dirname, '../renderer/dist/index.html')).href
+    window.once('closed', invalidate)
+    contents.once('render-process-gone', invalidate)
+    try {
+      const healthy = await confirmHealthyUpdate({
+        confirm: confirmUpdate, signal: abort.signal,
+        isReady: async () => {
+          const servicesReady = () => !takeoverRequested && !isCleaningUp && !window.isDestroyed()
+            && !contents.isDestroyed() && contents.getURL() === rendererUrl
+            && pythonManager.getStatus() === 'running'
+            && bridgeManager.getStatus() === 'running' && browserClient.connected
+          if (!servicesReady()) return false
+          // loadFile() can complete before React's asynchronous startup has mounted the shell.
+          const mounted = await contents.executeJavaScript('Boolean(document.querySelector("#root > *"))').catch(() => false)
+          return mounted && servicesReady()
+        },
+      })
+      log(healthy ? '[update] new version startup confirmed' : '[update] new version startup not confirmed')
+    } finally {
+      window.removeListener('closed', invalidate)
+      contents.removeListener('render-process-gone', invalidate)
+    }
+  }
 })
 
 app.on('window-all-closed', () => {

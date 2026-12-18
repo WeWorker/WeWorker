@@ -703,10 +703,10 @@ function AboutTab({ appVersion, commitHash }) {
   const updateMessage = (() => {
     if (status === 'checking') return '正在检查最新版本...'
     if (status === 'available') return latestVersion ? `发现新版本 v${latestVersion}` : '发现新版本'
-    if (status === 'downloading') return '正在下载更新'
-    if (status === 'installing') return '正在安装更新并重启…'
+    if (status === 'downloading') return updateState.phase === 'preparing' ? '正在后台预装更新…' : '正在下载更新'
+    if (status === 'installing') return '正在重启以应用更新…'
     if (updateState.errorStage === 'install') return updateState.error
-    if (status === 'downloaded') return latestVersion ? `v${latestVersion} 已下载，重启后安装` : '更新已下载，重启后安装'
+    if (status === 'downloaded') return updateState.platform === 'win32' ? '更新已预装，重启即可切换' : '更新已下载，重启后安装'
     if (status === 'not-available') return '当前已是最新版本'
     if (status === 'unsupported') return '当前环境不支持在线更新，打包后的 Windows/macOS 客户端可用'
     if (status === 'error') return updateState?.error || '更新检查失败'

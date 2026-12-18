@@ -5,6 +5,7 @@ import updater from 'electron-updater'
 import deploymentRaw from '../deployment.json' with { type: 'json' }
 import deploymentConfigModule from '../deployment-config.cjs'
 import { normalizeUpdateSettings } from './update-settings.js'
+import { armWindowsActivation, prepareWindowsUpdate } from './windows-preinstall.js'
 
 const DEPLOYMENT = deploymentConfigModule.normalizeDeploymentConfig(deploymentRaw)
 
@@ -58,11 +59,15 @@ function getPublicUpdateSources(platform = process.platform) {
 }
 
 export class UpdateManager {
-  constructor({ log, getWindow, beforeInstall, onInstallFailure } = {}) {
+  constructor({ log, getWindow, beforeInstall, onInstallFailure, prepare = prepareWindowsUpdate, armActivation = armWindowsActivation } = {}) {
     this.log = typeof log === 'function' ? log : () => {}
     this.getWindow = typeof getWindow === 'function' ? getWindow : () => null
     this.beforeInstall = typeof beforeInstall === 'function' ? beforeInstall : async () => {}
     this.onInstallFailure = onInstallFailure
+    this.prepare = prepare
+    this.armActivation = armActivation
+    this.prepared = null
+    this.downloadInfo = null
     this.installRecovery = null
     this.supported = app.isPackaged && SUPPORTED_PLATFORMS.has(process.platform)
     this.settingsPath = path.join(app.getPath('userData'), 'update-settings.json')
@@ -136,16 +141,22 @@ export class UpdateManager {
     })
 
     this.autoUpdater.on('download-progress', (progress) => {
-      if (this.state.status !== 'downloading') return
+      if (this.state.status !== 'downloading' || this.state.phase === 'preparing') return
       this.setState({
         status: 'downloading',
-        progress: normalizeProgress(progress),
+        progress: this.windowsPreparation ? {
+          ...normalizeProgress(progress), percent: Math.max(0, Math.min(85, normalizeProgress(progress).percent * 0.85)),
+        } : normalizeProgress(progress),
         error: '',
       })
     })
 
     this.autoUpdater.on('update-downloaded', (info) => {
       if (this.state.status !== 'downloading') return
+      if (this.windowsPreparation) {
+        this.downloadInfo = info
+        return
+      }
       this.setState({
         status: 'downloaded',
         latestVersion: info?.version || this.state.latestVersion,
@@ -179,6 +190,8 @@ export class UpdateManager {
       sourceErrors: Array.isArray(this.state.sourceErrors) ? [...this.state.sourceErrors] : [],
     }
   }
+
+  get windowsPreparation() { return process.platform === 'win32' }
 
   getSettings() {
     return { ...this.settings }
@@ -300,6 +313,7 @@ export class UpdateManager {
           if (needsCheck) this.applyUpdateSource(source)
           this.setState({
             status: 'downloading',
+            phase: 'downloading',
             progress: normalizeProgress(),
             error: '',
             errorStage: null,
@@ -317,7 +331,27 @@ export class UpdateManager {
               releaseNotes: result.updateInfo.releaseNotes || '',
             })
           }
-          await this.autoUpdater.downloadUpdate()
+          this.downloadInfo = null
+          const files = await this.autoUpdater.downloadUpdate()
+          if (this.windowsPreparation) {
+            const info = this.downloadInfo
+            this.setState({ phase: 'preparing', progress: normalizeProgress({ percent: 85 }) })
+            try {
+              this.prepared = await this.prepare({
+                installer: info?.downloadedFile || files?.[0],
+                version: info?.version || this.state.latestVersion,
+                onProgress: percent => this.setState({ progress: normalizeProgress({ percent: Math.max(85, Math.min(99, percent)) }) }),
+              })
+            } catch (error) {
+              this.log(`[update] background preparation failed: ${normalizeError(error)}`)
+              this.setState({
+                status: 'error', phase: null, errorStage: 'download',
+                error: '未能预装更新。请确认当前客户端安装在默认的用户目录，且目标版本支持后台预装。',
+              })
+              return this.getState()
+            }
+            this.setState({ status: 'downloaded', phase: null, latestVersion: this.prepared.version, progress: normalizeProgress({ percent: 100 }) })
+          }
           return this.getState()
         } catch (error) {
           sourceErrors.push(summarizeSourceError(source, error))
@@ -326,6 +360,7 @@ export class UpdateManager {
       }
       this.setState({
         status: 'error',
+        phase: null,
         errorStage: 'download',
         error: `所有更新源下载失败：${sourceErrors.join('；')}`,
         sourceErrors,
@@ -341,14 +376,29 @@ export class UpdateManager {
     if (this.state.status !== 'downloaded') return this.getState()
     this.log('[update] installing downloaded update')
     this.setState({ status: 'installing', errorStage: null, error: '' })
+    let activation
+    let servicesStopping = false
     try {
+      if (this.windowsPreparation) {
+        if (!this.prepared) throw new Error('Update has not been prepared')
+        activation = await this.armActivation(this.prepared)
+      }
+      servicesStopping = true
       await this.beforeInstall()
-      if (this.installRecovery || this.state.status !== 'installing') return this.getState()
-      if (process.platform === 'win32') this.autoUpdater.quitAndInstall(true, true)
+      if (this.installRecovery || this.state.status !== 'installing') {
+        await activation?.cancel()
+        return this.getState()
+      }
+      if (activation) {
+        await activation.commit()
+        app.quit()
+      }
       else this.autoUpdater.quitAndInstall()
     } catch (error) {
+      await activation?.cancel()
       this.log(`[update] install failed: ${normalizeError(error)}`)
-      await this.installFailed()
+      if (servicesStopping) await this.installFailed()
+      else this.setState({ status: 'downloaded', errorStage: 'install', error: '无法启动版本切换，请点击「重启」重试。' })
     }
     return this.getState()
   }
