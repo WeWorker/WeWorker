@@ -201,6 +201,14 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked) {
       if (grant.write !== false || !site || !signal || typeof driver.browserSession !== 'function') return
       return issued(driver.browserSession(site, grant), grant, signal, current, attempt)
     },
+    // The provider's own reader of the partition that asks: whether the site
+    // itself sees a signed-out page there. No ticket is involved, so asking
+    // never opens a consent page, and only the provider knows which answer of
+    // the site is a confirmed one.
+    probe: (site, grant) => {
+      if (grant.write !== false || !site || typeof driver.browserSession !== 'function') return
+      return driver.browserSession(site, grant)?.probe
+    },
     // Recheck an already shared session before any further use. The site
     // identity is read through the caller's own partition with a fresh grant.
     async identity(site, grant, signal, current, attempt = {}) {

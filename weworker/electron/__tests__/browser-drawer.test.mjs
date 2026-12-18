@@ -204,3 +204,61 @@ test('the host may prove an account first: nothing loads until it answers, and a
   // A drawer closed that way stays closed.
   assert.throws(() => send('navigate', 'example.org'))
 })
+
+test('a drawer that closes or changes conversation while the host proves an account asks the host to end that proof', async () => {
+  const states = [], views = [], cancelled = [], answers = []
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send: (_, state) => states.push(state), getZoomFactor: () => 1 }),
+    isDestroyed: () => false, getContentSize: () => [800, 600],
+    contentView: { addChildView: view => views.push(view), removeChildView() {} },
+  })
+  const electron = {
+    session: { fromPartition: () => ({ setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      webRequest: { onBeforeRequest() {} } }) },
+    WebContentsView: class {
+      constructor({ webPreferences }) { this.session = webPreferences.session }
+      webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, close() {},
+        async loadURL(url) { this.emit('did-navigate', {}, url) }, setWindowOpenHandler() {},
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false } })
+      setBounds() {}
+      setVisible() {}
+    },
+  }
+  const bind = url => {
+    const answer = new Promise((resolve, reject) => answers.push({ hostname: url.hostname, resolve, reject }))
+    // The host ends a proof nobody waits for any more.
+    answer.cancel = () => cancelled.push(url.hostname)
+    return answer
+  }
+  const drawer = createBrowserDrawer(electron, win, () => new Map(), bind)
+  const send = (sessionId, id, action, value) => drawer.command({ id, sessionId, action, value })
+  const settled = () => new Promise(resolve => setImmediate(resolve))
+  const bound = hostname => view => view.session.hostname === hostname
+  const first = randomUUID()
+  send('', first, 'open')
+  assert.equal(send('', first, 'navigate', 'example.com'), true)
+  // Closing while the proof runs ends it, and the late answer binds nothing.
+  send('', first, 'close')
+  assert.deepEqual(cancelled, ['example.com'])
+  answers[0].resolve({ close() {}, matches: () => true, allowsNavigation: () => true })
+  await settled()
+  assert.equal(views.some(bound('example.com')), false)
+  // Leaving the conversation does the same to a proof that runs in it.
+  const second = randomUUID()
+  send('', second, 'open')
+  assert.equal(send('', second, 'navigate', 'example.org'), true)
+  drawer.select('conversation-2')
+  assert.deepEqual(cancelled, ['example.com', 'example.org'])
+  answers[1].resolve({ close() {}, matches: () => true, allowsNavigation: () => true })
+  await settled()
+  assert.equal(views.some(bound('example.org')), false)
+  // A proof the host ended because the account was chosen anew says so.
+  const third = randomUUID()
+  send('conversation-2', third, 'open')
+  assert.equal(send('conversation-2', third, 'navigate', 'example.org'), true)
+  answers[2].reject(Object.assign(Error('changed'), { code: 'HOST_BINDING_CHANGED' }))
+  await settled()
+  assert.match(states.at(-1).message, /账号已更改/)
+  assert.equal(states.at(-1).loading, false)
+  drawer.close()
+})

@@ -584,6 +584,12 @@ function sharedFixture({ origin = 'https://example.com', match = ['example.com']
           return user
         } }
       },
+      // The site's own answer about the partition that asks, with no ticket.
+      // A page without a login is the confirmed answer for a signed-out page.
+      async probe(request) {
+        const { user } = JSON.parse((await request(origin + '/who', {})).body)
+        return user ? 'signed_in' : 'anonymous'
+      },
     } : undefined,
   }
   return f

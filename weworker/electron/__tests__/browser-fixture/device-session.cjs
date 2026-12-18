@@ -29,6 +29,10 @@ Object.assign(process.env, {
 })
 // The session names the user whose login state the site exchanged, as a real site does.
 let sticky = false
+// The identity endpoint fails, with no JSON, for the partition of a manual sign-in alone.
+let failWhoForManual = false
+// Every device login state a task installed: the account of its partition, and whether that partition was the task's own.
+const seeded = []
 const counts = { who: 0, api: 0, exchange: 0, bridge: 0, login: 0, page: 0 }
 // API requests per signed-in name: which identity a query really carried.
 // Page loads are not counted; the host's own exchange page loads one too.
@@ -51,6 +55,7 @@ const server = createServer((req, res) => {
     res.writeHead(302, { Location: 'http://example.invalid/', 'Set-Cookie': 'site=' + login + '; Path=/; HttpOnly' }).end()
   } else if (req.url === '/who') {
     counts.who++
+    if (failWhoForManual && manual) { res.writeHead(503, { 'Content-Type': 'text/html' }); return res.end('<html>unavailable</html>') }
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ user: userOf() === 'anonymous' ? null : userOf(), via: userOf() }))
   } else if (req.url === '/api') {
@@ -79,6 +84,13 @@ async function main() {
   const { installAdapter } = await load('webcli/adapter-install-store.js')
   const { createDesktopBrowserService } = await load('weworker/electron/browser-service.js')
   const { createBrowserDrawer } = await load('weworker/electron/browser-drawer.js')
+  const { EmbeddedTask } = await load('weworker/electron/embedded-browser.js')
+  // Where a task installed a device login state, to compare it with what a drawer shows.
+  const install = EmbeddedTask.prototype.installDeviceSession
+  EmbeddedTask.prototype.installDeviceSession = function (cookies, names) {
+    seeded.push([this.bindings[1], this.isolated || this.bindings[1] === this.id])
+    return install.call(this, cookies, names)
+  }
   const commands = {
     read: 'async()=>window.__webmcpWecliRuntime.fetchJson(' + JSON.stringify(origin + '/api') + ')',
     lookup: 'async()=>{const r=await window.__webmcpWecliRuntime.requestPrivileged("cookies_get",{url:' + JSON.stringify(origin + '/') + ',names:["login","site"]});return {hidden:r.cookies.length===0}}',
@@ -102,13 +114,14 @@ async function main() {
     drawer?.close()
     win?.destroy()
     sticky = false
+    failWhoForManual = false
     // One drawer host per service, as in the application.
     win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
     const send = win.webContents.send.bind(win.webContents)
     win.webContents.send = (...args) => { messages.push(JSON.stringify(args)); return send(...args) }
     await win.loadURL('data:text/html,<body></body>')
-    const f = { state: 'active', reject: false, subject: 'device-user', bridge: false, consents: 0, logouts: 0, response: 0, tickets: 0,
-      partitions: [], ...options }
+    const f = { state: 'active', reject: false, subject: 'device-user', bridge: false, consents: 0, logouts: 0, response: 0, tickets: 0, entered: 0, probed: 0,
+      hold: undefined, released: undefined, partitions: [], ...options }
     service = await createDesktopBrowserService({
       electron: { BaseWindow: electron.BaseWindow, WebContentsView: electron.WebContentsView,
         session: { fromPartition: partition => { f.partitions.push(partition); return electron.session.fromPartition(partition) } },
@@ -122,18 +135,40 @@ async function main() {
         logout: async () => { f.logouts++; f.state = 'revoked' },
         browserSession: () => ({
           async open() {
-            f.tickets++
-            // Like the pinned issuer's reader: the site must name the user of this ticket.
-            return { cookies: [{ url: origin + '/', name: 'login', value: f.subject, path: '/' }], names: ['login'], share: true,
-              async establish({ navigate }) { await navigate(origin + (f.bridge ? '/bridge' : '/exchange')) },
-              async verify(request) {
-                const { user } = JSON.parse((await request(origin + '/who', {})).body)
-                // Like the pinned issuer: a page without a signed-in user reads as expired.
-                if (!user) throw Object.assign(Error('anonymous'), { code: 'HOST_DEVICE_EXPIRED' })
-                if (f.reject) return undefined
-                if (user !== f.subject) throw Object.assign(Error('identity'), { code: 'HOST_IDENTITY_MISMATCH' })
-                return user
-              } }
+            f.entered++
+            // A test may hold the ticket here, and act while the host is proving an account.
+            await f.hold?.promise
+            try {
+              f.tickets++
+              return { cookies: [{ url: origin + '/', name: 'login', value: f.subject, path: '/' }], names: ['login'], share: true,
+                async establish({ navigate }) { await navigate(origin + (f.bridge ? '/bridge' : '/exchange')) },
+                async verify(request) {
+                  const response = await request(origin + '/who', {})
+                  let body
+                  // Like the pinned issuer's reader: an answer that is no success or no JSON names nobody, as unverified.
+                  if (response.status !== 200) throw Object.assign(Error('unverified'), { code: 'HOST_DEVICE_UNVERIFIED' })
+                  try { body = JSON.parse(response.body) } catch { throw Object.assign(Error('unverified'), { code: 'HOST_DEVICE_UNVERIFIED' }) }
+                  // Like the pinned issuer: a page without a signed-in user reads as expired.
+                  if (!body.user) throw Object.assign(Error('anonymous'), { code: 'HOST_DEVICE_EXPIRED' })
+                  if (f.reject) return undefined
+                  if (body.user !== f.subject) throw Object.assign(Error('identity'), { code: 'HOST_IDENTITY_MISMATCH' })
+                  return body.user
+                } }
+            } finally { f.released?.resolve() }
+          },
+          // Like the pinned provider: whether the site itself sees a signed-in
+          // user in the partition that asks, with no ticket. Only the answer the
+          // site gives for a page without a login is anonymous.
+          async probe(request) {
+            f.probed++
+            let body
+            try {
+              const response = await request(origin + '/who', {})
+              if (response.status !== 200) return 'unknown'
+              body = JSON.parse(response.body)
+            } catch { return 'unknown' }
+            if (body?.user) return 'signed_in'
+            return body?.via === 'anonymous' ? 'anonymous' : 'unknown'
           },
         }),
       },
@@ -164,15 +199,32 @@ async function main() {
     assert.equal(lease.error, undefined, JSON.stringify({ ...lease, env: undefined }))
     try { return { lease, body: await cliCall(lease, tool) } } finally { await post({ release: lease.id }) }
   }
+  const sitePages = () => webContents.getAllWebContents().filter(c => c !== win.webContents && c.getURL().startsWith(origin)).length
+  // An independent account the user signs in through settings; it becomes the selected one.
+  const addAccount = async () => {
+    assert.equal((await service.siteAuth('add_account', { site: site.name })).status, 'waiting_user')
+    let loginPage
+    for (let n = 0; n < 150 && !loginPage; n++) {
+      await sleep(40)
+      loginPage = webContents.getAllWebContents().find(c => c !== win.webContents && c.getURL() === origin + '/login')
+    }
+    assert.ok(loginPage, 'login page')
+    await loginPage.executeJavaScript('document.getElementById("ok").click()')
+    await sleep(120)
+    assert.equal(await service.action(service.tasks().find(task => task.phase === 'login').id, 'verify'), true)
+    for (let n = 0; n < 100 && service.tasks().length; n++) await sleep(40)
+    return (await profile()).browserProfile
+  }
   const profile = async () => (await service.siteAuth('status', {})).sites[0]
   const close = id => drawer.command({ action: 'close', sessionId: '', id })
   // Opens the drawer on a page of the site and reports what it shows, or why the
-  // host refused to hand over an account.
-  const visit = async (url, hold) => {
+  // host refused to hand over an account. navigating runs once the drawer waits.
+  const visit = async (url, hold, navigating) => {
     const id = randomUUID()
     const first = messages.length
     drawer.command({ action: 'open', sessionId: '', id })
     assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: url }), true)
+    navigating?.(id)
     let page
     for (let n = 0; n < 300 && !page; n++) {
       await sleep(40)
@@ -410,7 +462,88 @@ async function main() {
     close(again.id)
     assert.equal((await profile()).browserProfile, verified)
     report.conflict = { refusedPaused: true, recoveredSilently: true }
-    assert.equal(counts.login, 2)
+
+    // R4: a page whose sign-in state cannot be read is not anonymous. The query
+    // stops, the manual account keeps its place and no request goes out for it.
+    f = await start('r4-unreadable')
+    await visit(origin + '/', page => page.executeJavaScript('document.cookie="manual=yes; Path=/"')).then(page => close(page.id))
+    const signedIn = await visit(origin + '/')
+    assert.equal(signedIn.shown, 'manual')
+    close(signedIn.id)
+    const account = (await profile()).browserProfile
+    // Only the identity read of this partition fails now; the site still answers everyone else.
+    failWhoForManual = true
+    const tickets = f.tickets
+    seen.clear()
+    const query = await acquire('example.com.read')
+    // A lease that was issued is used, as the CLI uses it.
+    if (!query.error) await cliCall(query, 'example.com.read').catch(() => undefined)
+    await post({ release: query.id })
+    const row = await profile()
+    assert.deepEqual({
+      error: query.error?.code, businessRequests: [...seen.values()].reduce((sum, count) => sum + count, 0), ticketsAsked: f.tickets - tickets,
+      accounts: row.accounts.length, selected: row.browserProfile === account ? 'manual account' : row.browserProfile ? 'another account' : 'none',
+    }, { error: 'HOST_ACCOUNT_UNAVAILABLE', businessRequests: 0, ticketsAsked: 0, accounts: 1, selected: 'manual account' })
+    assert.equal(service.tasks().length, 0)
+    report.unreadable = { queryStopped: true, manualKept: true }
+
+    // R4: a choice made while the host proves an account ends that proof. Its late
+    // answer hands over nothing: no page loads and nothing is written for the old account.
+    report.choice = []
+    for (const [choice, shown] of [['another account', 'manual'], ['back to the same account', 'device-user'], ['settings check', 'manual'],
+      ['drawer closed', 'device-user'], ['conversation switched', 'device-user']]) {
+      f = await start('r4-choice-' + report.choice.length)
+      assert.equal((await read()).body.result.logged_in, true)
+      const managed = (await profile()).browserProfile
+      const own = await addAccount()
+      assert.notEqual(own, managed)
+      assert.equal((await service.siteAuth('select_account', { site: site.name, browserProfile: managed })).status, 'selected')
+      f.hold = Promise.withResolvers()
+      f.released = Promise.withResolvers()
+      const entered = f.entered
+      seeded.length = 0
+      // The drawer, or the settings page, asks for the managed account while its ticket is held.
+      const drawerAsks = ['another account', 'back to the same account'].includes(choice)
+      const checking = choice === 'settings check' ? service.siteAuth('check', { site: site.name }).then(value => value, error => error) : undefined
+      const opening = drawerAsks ? visit(origin + '/') : undefined
+      const id = randomUUID()
+      if (!drawerAsks && choice !== 'settings check') {
+        drawer.command({ action: 'open', sessionId: '', id })
+        assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: origin + '/' }), true)
+      }
+      for (let n = 0; n < 300 && f.entered === entered; n++) await sleep(40)
+      assert.equal(f.entered, entered + 1, 'the proof began')
+      if (choice === 'drawer closed') close(id)
+      else if (choice === 'conversation switched') drawer.select('another-conversation')
+      else {
+        assert.equal((await service.siteAuth('select_account', { site: site.name, browserProfile: own })).status, 'selected')
+        if (choice === 'back to the same account') {
+          assert.equal((await service.siteAuth('select_account', { site: site.name, browserProfile: managed })).status, 'selected')
+        }
+      }
+      f.hold.resolve()
+      // The held ticket is released; everything the host still had to do with it has settled now.
+      await f.released.promise
+      await new Promise(resolve => setImmediate(resolve))
+      if (opening) {
+        const late = await opening
+        assert.ok(late.refused, 'the drawer was handed over and showed ' + late.shown)
+        assert.match(late.refused, /账号已更改/)
+        close(late.id)
+      }
+      if (checking) assert.equal((await checking).code, 'HOST_BINDING_CHANGED', choice)
+      assert.deepEqual(seeded.filter(([target]) => target === managed), [], choice)
+      assert.equal(sitePages(), 0, choice)
+      assert.equal((await profile()).browserProfile, shown === 'manual' ? own : managed, choice)
+      // The site opens at once, and shows the account that is selected now.
+      drawer.select('')
+      const again = await visit(origin + '/')
+      assert.equal(again.shown, shown, choice)
+      close(again.id)
+      assert.equal(service.tasks().length, 0)
+      report.choice.push({ choice, lateAnswerDiscarded: true, nothingWritten: true })
+    }
+    assert.equal(counts.login, 2 + report.choice.length)
     assert.equal(service.tasks().length, 0)
     console.log(JSON.stringify({ success: true, electron: process.versions.electron, ...report, counts }))
   } finally {

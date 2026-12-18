@@ -101,7 +101,11 @@ export async function createDesktopBrowserService({
     electron, sdk, mode,
     async authorize(origin) {
       const site = findSite(origin)
-      const selected = site && accounts.describe(site.name, () => 'unknown')
+      const described = site && accounts.describe(site.name, () => 'unknown')
+      // A device-managed account is a session exploration has no authorization
+      // for: its page would run inside the partition the drawer shows. Such a
+      // site is explored from a blank session, as one without any account.
+      const selected = described && accounts.isManaged(site.name, described.browserProfile) ? undefined : described
       if (!await authorizeTarget(origin, selected?.accountLabel)) return null
       if (selected?.browserProfile && accounts.active(site.name) !== selected.browserProfile) {
         fail('HOST_BINDING_CHANGED', '网站账号已变化。')
@@ -118,6 +122,11 @@ export async function createDesktopBrowserService({
   const drawers = new Map()
   // A drawer whose managed account the host is still proving.
   const preparing = new Map()
+  // Nothing more is written, restored or published for a proof nobody waits for.
+  const endProof = site => {
+    preparing.get(site)?.abort()
+    preparing.delete(site)
+  }
   const retireDrawer = site => {
     const binding = drawers.get(site)
     if (binding) {
@@ -191,11 +200,17 @@ export async function createDesktopBrowserService({
     const id = accounts.describe(name, () => 'unknown').browserProfile
     const known = loginScope(site)
     const revision = managedRevision
-    const current = () => !signal.aborted && revision === managedRevision && managed(name, id) && mode() === 'embedded'
+    // The account has to be the selected one at every step. An entry that merely
+    // exists says nothing about what the user chose while the proof was running.
+    const selected = () => accounts.describe(name, () => 'unknown').browserProfile === id
+    const current = () => !signal.aborted && revision === managedRevision && selected() && managed(name, id) && mode() === 'embedded'
     // A revoked or changed binding is never handed over, whatever the reader said.
     const refused = error => {
-      if (error.code === 'HOST_IDENTITY_MISMATCH') accounts.suspend(name, id)
       if (revision !== managedRevision) fail('HOST_ACCOUNT_UNAVAILABLE', '统一登录已失效。')
+      // A choice that moved on, or a drawer that stopped waiting, ends the
+      // proof: nothing is suspended or published for it.
+      if (!current()) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
+      if (error.code === 'HOST_IDENTITY_MISMATCH') accounts.suspend(name, id)
       throw error
     }
     if (!device || !deviceBrowser) fail('HOST_ACCOUNT_UNAVAILABLE', '请先在网站连接中核实或选择账号。')
@@ -225,31 +240,30 @@ export async function createDesktopBrowserService({
       await live.installDeviceSession(credential.cookies, credential.names)
       await establish(credential, live, signal)
       const confirmed = await credential.verify((url, options) => sessionFetch(live.session, { url, options }, sdk.scopedBrowserUrl, live.grant, signal))
+      // Only the identity this account is bound to may be published.
       if (!confirmed || !current() || !accounts.verify(name, id, confirmed, { device: true })) fail('HOST_IDENTITY_MISMATCH', '当前账号已变化。')
     } catch (error) { refused(error) } finally { live.release() }
+    if (!current()) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
     states.set(stateKey(site, id), 'logged_in')
     return id
   }
   // Whether a temporary page still names nobody. Only the provider's own reader
-  // decides, through that partition and without writing anything to it.
-  const anonymous = async (manifest, grant, credential, signal, attempt) => {
+  // decides, through that partition, without a ticket and without writing
+  // anything to it. Only the answer a deployment confirmed for a signed-out
+  // page is anonymous. A page that cannot be read proves nothing: the query
+  // stops there and the selection stays as it is.
+  const anonymous = async (manifest, grant, signal) => {
     const known = loginScope(manifest)
     const probe = new EmbeddedTask({ electron, scope: sdk.scopedBrowserUrl, isCurrent: () => false, grant: { ...grant, ...known, origins: known.loginHosts } })
+    const reader = device?.probe(manifest, grant)
+    let state
     try {
-      return !(await credential.verify((url, options) => sessionFetch(probe.session, { url, options }, sdk.scopedBrowserUrl, probe.grant, signal)))
-    } catch (error) {
-      // The pinned issuer reports a page without a signed-in user as unverified
-      // or expired. The ticket was issued for this very read, so an expiry can
-      // only be the site's answer about that page, not the ticket's age.
-      if (['HOST_DEVICE_UNVERIFIED', 'HOST_DEVICE_EXPIRED'].includes(error.code)) {
-        // The reader blamed the page, not the read of this task: nothing failed yet.
-        delete attempt.failure
-        return true
-      }
-      // Somebody signed in there as another user: an independent account.
-      if (error.code === 'HOST_IDENTITY_MISMATCH') return false
-      throw error
-    }
+      state = await reader?.((url, options) => sessionFetch(probe.session, { url, options }, sdk.scopedBrowserUrl, probe.grant, signal))
+    } catch { state = undefined }
+    if (state === 'anonymous') return true
+    // Somebody signed in there: an independent account.
+    if (state === 'signed_in') return false
+    fail('HOST_ACCOUNT_UNAVAILABLE', '无法确认此页面的登录状态，请在网站连接中核实或选择账号。')
   }
   function bindDrawer(url, changed) {
     if (mode() !== 'embedded') fail('HOST_BINDING_CHANGED', '浏览器模式已变化。')
@@ -300,8 +314,14 @@ export async function createDesktopBrowserService({
       // A device-managed partition is handed over only once restore() has proved it.
       const controller = new AbortController()
       preparing.set(name, controller)
-      return restore(site, controller.signal).then(bind)
-        .finally(() => { if (preparing.get(name) === controller) preparing.delete(name) })
+      const pending = restore(site, controller.signal).then(id => {
+        // The proof belongs to the account that was selected when it began.
+        if (accounts.describe(name, () => 'unknown').browserProfile !== id) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
+        return bind(id)
+      }).finally(() => { if (preparing.get(name) === controller) preparing.delete(name) })
+      // A drawer that stops waiting, closed or in another conversation, ends the proof.
+      pending.cancel = () => endProof(name)
+      return pending
     }
     const id = accounts.browse(name, selected || provisional(name))
     enrolling.delete(name)
@@ -402,7 +422,12 @@ export async function createDesktopBrowserService({
       if (!result && task.official) fail('HOST_CLI_IDENTITY_UNVERIFIED', '当前账号已变化。')
       if (!result && deviceSession) fail('HOST_IDENTITY_MISMATCH', '当前账号已变化。')
       if (result) enrolling.delete(manifest.name)
-      if (result && previous !== task.grant.accountId) targets?.forget(manifest.name)
+      if (result && previous !== task.grant.accountId) {
+        targets?.forget(manifest.name)
+        // A drawer shows the account that is selected now, never the one before.
+        const drawer = drawers.get(manifest.name)
+        if (drawer && drawer.accountId !== task.grant.accountId) retireDrawer(manifest.name)
+      }
     }
     states.set(stateKey(manifest, task.grant.accountId), result === true ? 'logged_in' : result === false ? 'logged_out' : 'unknown')
     // Unknown is not a logout. Login and takeover still require explicit success.
@@ -495,15 +520,15 @@ export async function createDesktopBrowserService({
         try { return free(manifest.name) } catch { return false }
       }
       const attempt = recovery ?? {}
-      // Only an opt-in host lets Chromium carry the device login state.
-      if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, current, attempt)
       // A page opened before any account existed gives way to the device
-      // identity only while nobody has signed in there. One with a login is an
-      // independent account: no device state is mixed into it.
-      const temporary = task.deviceSession && accounts.isTemporary(manifest.name, grant.accountId) ? grant.accountId : undefined
-      const yielded = temporary ? await anonymous(manifest, grant, task.deviceSession, requestSignal, attempt) : true
+      // identity only while the provider's own reader says nobody has signed in
+      // there. It is asked first and without a ticket, so a page with a login
+      // never costs a device authorization to stay an independent account.
+      const temporary = deviceBrowser && accounts.isTemporary(manifest.name, grant.accountId) && device.offers(manifest, grant)
+        ? grant.accountId : undefined
+      const yielded = temporary ? await anonymous(manifest, grant, requestSignal) : true
       if (temporary && !yielded) {
-        delete task.deviceSession
+        // One with a login is an independent account: no device state is mixed into it.
         accounts.keep(manifest.name, temporary)
       } else {
         if (temporary) {
@@ -511,6 +536,8 @@ export async function createDesktopBrowserService({
           grant.accountId = pendingDevice(manifest.name)
           delete grant.accountLabel
         }
+        // Only an opt-in host lets Chromium carry the device login state.
+        if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, current, attempt)
         if (task.deviceSession) {
           // The candidate is verified in a partition of this task's own.
           task.isolate()
@@ -528,6 +555,13 @@ export async function createDesktopBrowserService({
       }
     }
     if (recovery && !task.deviceRead && !task.deviceSession) fail('HOST_BINDING_CHANGED', '查询身份已变化。')
+    // A managed account is only ever a device session: in a partition of the
+    // task's own, or on a read that uses no partition at all. A task with
+    // neither would run inside the partition the drawer shows, so it is not
+    // dispatched. The command needs an independent account.
+    if (managed(grant.siteName, grant.accountId) && !task.deviceSession && !task.deviceRead) {
+      fail('HOST_LOGIN_UNAVAILABLE', '此命令需要为该网站连接独立账号。')
+    }
     if (!internal && grant.manageAccount) task.beginManual = () => {
       const restore = suspendAccount(task)
       if (enrolling.get(grant.siteName) === grant.accountId) enrolling.delete(grant.siteName)
@@ -746,6 +780,10 @@ export async function createDesktopBrowserService({
       if (['add_account', 'select_account', 'disconnect'].includes(action)) {
         if (busy(site)) fail('HOST_BUSY', '请等待该网站的任务结束再修改账号。')
         retireDrawer(site)
+        // A choice that moves the selection ends whatever the host is still
+        // proving for the account it moves away from.
+        const before = accounts.describe(site, () => 'unknown').browserProfile
+        const moved = () => { if (accounts.describe(site, () => 'unknown').browserProfile !== before) endProof(site) }
         if (action === 'disconnect') {
           if (managed(site, browserProfile)) accounts.forget(site, browserProfile)
           else accounts.disconnect(site, browserProfile)
@@ -753,11 +791,13 @@ export async function createDesktopBrowserService({
           enrolling.delete(site)
           devicePending.delete(site)
           states.delete(stateKey(manifest, browserProfile))
+          moved()
           return { site, status: 'disconnected' }
         }
         if (action === 'select_account') {
           accounts.select(site, browserProfile)
           targets?.forget(site)
+          moved()
           return { site, status: 'selected' }
         }
       }

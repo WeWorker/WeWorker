@@ -145,6 +145,8 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     const entry = current
     if (!entry) return
     current = null
+    // Nobody waits for a proof of the host any more.
+    entry.pending?.cancel?.()
     entry.binding?.close()
     if (!win.isDestroyed()) win.contentView.removeChildView(entry.view)
     if (!entry.page.isDestroyed()) entry.page.close({ waitForBeforeUnload: false })
@@ -270,12 +272,17 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
         if (bindDrawer && !entry.binding?.matches(url)) {
           const { bounds, sites } = entry
           let binding
-          const refused = error => error.code === 'HOST_BUSY' ? '请等待网站任务结束后重试。' : '请先在网站连接中核实或选择账号。'
+          const refused = error => error.code === 'HOST_BUSY' ? '请等待网站任务结束后重试。'
+            : error.code === 'HOST_BINDING_CHANGED' ? '网站账号已更改，请重新打开网址。' : '请先在网站连接中核实或选择账号。'
           try {
             binding = bindDrawer(url, state => entry.changed(state))
             if (binding?.then) {
               // The host may have to prove an account first. No page of this
-              // site loads until it has; closing meanwhile discards the result.
+              // site loads until it has. A drawer that stops waiting, closed or
+              // in another conversation, asks the host to end the proof; a late
+              // answer binds nothing.
+              const waiting = entry
+              waiting.pending = binding
               entry.verifying = true
               entry.loading = true
               entry.message = ''
@@ -283,6 +290,7 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
               entry.refresh()
               const settled = () => {
                 entry.verifying = false
+                waiting.pending = undefined
                 return current === entry && entry.pendingUrl === url.href
               }
               binding.then(value => {
