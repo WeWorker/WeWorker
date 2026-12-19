@@ -163,7 +163,10 @@ async function main() {
     win.webContents.send = (...args) => { messages.push(JSON.stringify(args)); return send(...args) }
     await win.loadURL('data:text/html,<body></body>')
     const f = { state: 'active', reject: false, subject: 'device-user', bridge: false, consents: 0, logouts: 0, response: 0, tickets: 0, entered: 0, probed: 0,
-      hold: undefined, released: undefined, partitions: [], probeHold: undefined, independent: false, ...options }
+      hold: undefined, released: undefined, partitions: [], probeHold: undefined, independent: false,
+      // How often the authorization was asked for (S02-R4), a hold inside a read
+      // of the identity, and, read one per call, the holds of one proof.
+      reads: 0, readHold: undefined, readQueue: undefined, ...options }
     service = await createDesktopBrowserService({
       electron: { BaseWindow: electron.BaseWindow, WebContentsView: electron.WebContentsView,
         session: { fromPartition: partition => { f.partitions.push(partition); return electron.session.fromPartition(partition) } },
@@ -172,7 +175,9 @@ async function main() {
       sdk: { ...sdk, createBrowserHost(options) { used = options.driver.session; return sdk.createBrowserHost(options) } },
       userFilesDir: user, mode: () => f.mode || 'embedded', stateDir: path.join(data, 'state-' + name), sites, deviceBrowser: f.switch !== false,
       identity: f.provider === false ? null : {
-        status: async () => f.state, fingerprint: async () => '0123456789abcdef',
+        // A provider that verifies the grant when it opens one asks for the status itself nowhere.
+        ...(f.direct ? { verifiesGrantOnOpen: true } : {}),
+        status: async () => { f.reads++; return f.state }, fingerprint: async () => '0123456789abcdef',
         // Whether the deployment lists a site as one that signs in on its own.
         independent: target => target?.name === solo.name && f.independent === true,
         authorize: async () => { f.consents++; f.state = 'active' },
@@ -200,6 +205,8 @@ async function main() {
                   if (!body.user) throw Object.assign(Error('anonymous'), { code: 'HOST_DEVICE_EXPIRED' })
                   if (f.reject) return undefined
                   if (body.user !== f.subject) throw Object.assign(Error('identity'), { code: 'HOST_IDENTITY_MISMATCH' })
+                  // A test may hold one read of the identity, or each read of a proof in turn.
+                  await (f.readQueue?.length ? f.readQueue.shift() : f.readHold)?.promise
                   return body.user
                 } }
             } finally { f.released?.resolve() }
@@ -986,9 +993,259 @@ async function main() {
     assert.deepEqual([(await profile()).browserProfile, f.state, f.consents, service.tasks().length], [reconnected, 'active', 0, 0])
     report.reconnect.standalone = { refusedByHost: 'HOST_LOGIN_UNAVAILABLE', asked: 0, accountAddedAgain: true, otherSiteKept: true }
 
-    // Two login pages more than before: the accounts the user adds at the end, one on each site.
-    // The other manual sign-ins are made in the pages themselves.
-    assert.equal(counts.login, earlierLogins + 2)
+    // S02-R4: an old request obeys the disconnects made after it. The user
+    // disconnects the managed account that a reconnect from the settings page is
+    // proving, while the host waits for the ticket, for the candidate's read or
+    // for the read of the managed partition. The late answer writes nothing more
+    // to that partition, asks nothing more with it, selects nothing and makes no
+    // account; a request confirmed afterwards connects a new one.
+    const until = async (condition, what, seen = () => '') => {
+      for (let n = 0; n < 300 && !condition(); n++) await sleep(40)
+      assert.ok(condition(), what + ' — ' + JSON.stringify(seen()))
+    }
+    const partitionOf = id => electron.session.fromPartition('persist:website-' + digest(['public', id]))
+    const cookiesOf = async partition => (await partition.cookies.get({ url: origin + '/' })).map(c => c.name).sort()
+    // Ends every wait a block holds a proof in, a read gate consumed or not.
+    const unhold = () => { f.hold?.resolve(); f.probeHold?.resolve(); f.readHold?.resolve(); for (const gate of [...(f.readGates || []), ...(f.readQueue || [])]) gate?.resolve() }
+    // A gate the fixture hands out to one read of a proof, which unhold ends as well.
+    const readGate = () => { const gate = Promise.withResolvers(); (f.readGates ??= []).push(gate); return gate }
+    // What a block ended with: an assertion says what it found, anything else its code.
+    const why = (error, seen) => (seen.step ? 'at ' + seen.step + ': ' : '') + (error.code && error.code !== 'ERR_ASSERTION' ? error.code : String(error.message).slice(0, 700))
+    // A managed account beside an independent one that the user then disconnects: the site keeps the managed account, unselected.
+    const keptUnselected = async name => {
+      f = await start(name)
+      assert.equal((await read()).body.result.logged_in, true)
+      const managed = (await profile()).browserProfile
+      const own = await addAccount()
+      assert.notEqual(own, managed)
+      assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: own })).status, 'disconnected')
+      assert.deepEqual([(await profile()).accounts.map(row => row.browserProfile), (await profile()).disconnected], [[managed], true])
+      return managed
+    }
+    // Every block below is reported as a whole, so that a run shows every case.
+    report.keptDisconnect = []
+    for (const stage of ['the ticket', 'the candidate’s read', 'the managed partition’s read']) {
+      const seen = { stage }
+      try {
+        seen.step = 'the site with its two accounts'
+        const managed = await keptUnselected('r4-kept-' + report.keptDisconnect.length)
+        // Only the first case holds the ticket; the others let the proof go on to the read each waits for.
+        if (stage === 'the ticket') { f.hold = Promise.withResolvers(); f.released = Promise.withResolvers() }
+        if (stage === 'the candidate’s read') f.readHold = Promise.withResolvers()
+        // The candidate is read at once; the read of the managed partition waits.
+        if (stage === 'the managed partition’s read') f.readQueue = [undefined, readGate()]
+        const [entered, who] = [f.entered, counts.who]
+        seeded.length = 0
+        const pending = service.siteAuth('reconnect_site', { site: site.name }).then(value => value, error => error)
+        seen.step = 'the proof waiting'
+        const soFar = () => ({ entered: f.entered - entered, asked: counts.who - who, seeded: seeded.length, last: order.slice(-5), state: f.state })
+        if (stage === 'the ticket') await until(() => f.entered === entered + 1, 'the proof began', soFar)
+        else if (stage === 'the candidate’s read') await until(() => counts.who === who + 1, 'the candidate was read', soFar)
+        else await until(() => counts.who === who + 2 && seeded.some(([id]) => id === managed), 'the managed partition was read', soFar)
+        // The user disconnects the account the proof is about, which is not the selected one.
+        seen.step = 'the disconnect'
+        assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: managed })).status, 'disconnected')
+        assert.deepEqual((await profile()).accounts, [])
+        const since = { seeded: seeded.length, order: order.length, old: await cookiesOf(partitionOf(managed)) }
+        unhold()
+        seen.step = 'the late answer'
+        await f.released?.promise
+        const late = await pending
+        await sleep(200)
+        const row = await profile()
+        // Nothing more was installed or asked for after the disconnect, and the old partition is as it was.
+        Object.assign(seen, { answer: late.code ?? late.status, accountsAfter: row.accounts.length, selectedAfter: row.browserProfile ? 'an account' : 'none',
+          disconnected: row.disconnected, seededAfter: seeded.length - since.seeded, askedAfter: order.length - since.order, oldPartition: await cookiesOf(partitionOf(managed)) })
+        // A request confirmed afterwards connects a new account, in a partition of its own.
+        seen.step = 'the request made afterwards'
+        assert.deepEqual(await service.siteAuth('reconnect_site', { site: site.name }), { site: site.name, status: 'connected' })
+        const fresh = (await profile()).browserProfile
+        const page = await visit(origin + '/')
+        Object.assign(seen, { retried: 'connected', label: (await profile()).accountLabel, samePartition: partitionOf(fresh) === partitionOf(managed), shown: page.shown })
+        close(page.id)
+        delete seen.step
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      report.keptDisconnect.push(seen)
+    }
+    assert.deepEqual(report.keptDisconnect, ['the ticket', 'the candidate’s read', 'the managed partition’s read'].map((stage, n) => ({ stage, answer: 'HOST_BINDING_CHANGED',
+      accountsAfter: 0, selectedAfter: 'none', disconnected: true, seededAfter: 0, askedAfter: 0, oldPartition: n === 2 ? ['login', 'site'] : [], retried: 'connected', label: '账号 3',
+      samePartition: false, shown: 'device-user' })), JSON.stringify(report.keptDisconnect))
+    // The partition of the kept account was written before the disconnect in the last case only: the read of it is what waited.
+
+    // S02-R4: the host's own cleanup keeps a disconnect the user made. The site
+    // keeps an unselected managed account after the user disconnected the other
+    // one; a logout, a revocation the status reads and a host rebuilt on the same
+    // data each forget that managed account, and the site stays one the user
+    // disconnected. With the authorization back, the drawer and a query do not
+    // connect it, until the user reconnects it from the settings page.
+    report.keptAfterCleanup = []
+    for (const trigger of ['logout', 'revocation', 'rebuilt host']) {
+      const seen = { trigger }
+      try {
+        const managed = await keptUnselected('r4-cleanup-' + report.keptAfterCleanup.length)
+        if (trigger === 'logout') { f.response = 1; assert.deepEqual(await service.siteAuth('logout_device', {}), { ok: true }) }
+        if (trigger === 'revocation') { f.state = 'revoked'; await service.siteAuth('status', {}) }
+        // Rebuilt on the same data: first without the switch, which clears the managed bindings; then with it, reading a revocation.
+        if (trigger === 'rebuilt host') {
+          const name = 'r4-cleanup-' + report.keptAfterCleanup.length
+          f = await start(name, { switch: false })
+          f = await start(name, { state: 'revoked' })
+          await service.siteAuth('status', {})
+        }
+        let row = await profile()
+        Object.assign(seen, { accountsAfterCleanup: row.accounts.length, disconnected: row.disconnected })
+        // The authorization is back. The site is entered from the settings page still, and neither the drawer nor a query connects it.
+        f.state = 'active'
+        const before = [f.tickets, f.entered]
+        const opened = await refusal(origin + '/')
+        close(opened.id)
+        const queried = await acquire('example.com.read')
+        if (!queried.error) await post({ release: queried.id })
+        row = await profile()
+        Object.assign(seen, { drawer: opened.refused ? 'refused' : 'opened ' + opened.shown, query: queried.error?.code ?? 'issued', ticketsBeforeReconnect: f.tickets - before[0],
+          accounts: row.accounts.length, disconnectedLater: row.disconnected, deviceReconnect: row.deviceReconnect })
+        // Until the user reconnects it: a new account, which the drawer and a desktop query then use.
+        const reconnected = await service.siteAuth('reconnect_site', { site: site.name }).then(value => value.status, error => error.code)
+        const fresh = (await profile()).browserProfile
+        const page = await visit(origin + '/')
+        Object.assign(seen, { reconnected, samePartition: fresh === managed || partitionOf(fresh) === partitionOf(managed), shown: page.shown })
+        close(page.id)
+        if (reconnected === 'connected') {
+          seen.queried = (await read()).body.result.via
+        }
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      report.keptAfterCleanup.push(seen)
+    }
+    assert.deepEqual(report.keptAfterCleanup, ['logout', 'revocation', 'rebuilt host'].map(trigger => ({ trigger, accountsAfterCleanup: 0, disconnected: true, drawer: 'refused',
+      query: 'HOST_ACCOUNT_UNAVAILABLE', ticketsBeforeReconnect: 0, accounts: 0, disconnectedLater: true, deviceReconnect: true, reconnected: 'connected', samePartition: false,
+      shown: 'device-user', queried: 'device-user' })), JSON.stringify(report.keptAfterCleanup))
+
+    // S02-R4: an authorization the host reads as expired or as none ends the
+    // proofs that wait on it. A reconnect answered after that read publishes
+    // nothing, and the page of an anonymous browse is not taken over; an account
+    // of another site is kept. With a valid authorization again a new request
+    // succeeds, and the one that ended does not come back.
+    report.lapsed = []
+    // The reopen cases run with a provider that verifies the grant when it opens one, as a pinned issuer does and asks for no status itself: what ends the proof is the host's own read.
+    for (const [flow, stage, state, pinned] of [['reconnect', 'the ticket', 'expired'], ['reconnect', 'the candidate’s read', 'none'], ['reopen', 'the page is asked', 'expired', true], ['reopen', 'the ticket', 'none', true]]) {
+      const seen = { flow, stage, state }
+      try {
+        if (flow === 'reconnect') {
+          seen.step = 'the site disconnected'
+          f = await start('r4-lapsed-' + report.lapsed.length)
+          const first = await visit(origin + '/')
+          close(first.id)
+          assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: (await profile()).browserProfile })).status, 'disconnected')
+          // An account of another site, signed in by hand, which must be left alone.
+          await addAccount(solo.name, separate)
+          if (stage === 'the ticket') f.hold = Promise.withResolvers()
+          else f.readHold = Promise.withResolvers()
+          const [entered, who] = [f.entered, counts.who]
+          const pending = service.siteAuth('reconnect_site', { site: site.name }).then(value => value, error => error)
+          seen.step = 'the proof waiting'
+          if (stage === 'the ticket') await until(() => f.entered === entered + 1, 'the proof began')
+          else await until(() => counts.who === who + 1, 'the candidate was read')
+          // The issuer's state changed, and the settings page reads it.
+          seen.step = 'the late answer'
+          f.state = state
+          await service.siteAuth('status', {})
+          unhold()
+          const late = await pending
+          await sleep(150)
+          const row = await profile()
+          Object.assign(seen, { answer: late.code ?? late.status, accountsAfter: row.accounts.length, disconnected: row.disconnected, otherSite: (await profileOf(solo.name)).accounts.length })
+          seen.step = 'the request made afterwards'
+          f.state = 'active'
+          seen.retried = (await service.siteAuth('reconnect_site', { site: site.name }).then(value => value.status, error => error.code))
+          seen.otherSiteAfter = (await profileOf(solo.name)).accounts.length
+        } else {
+          seen.step = 'the page browsed anonymously'
+          f = await start('r4-lapsed-' + report.lapsed.length, { state: 'none', direct: pinned })
+          const anonymous = await visit(origin + '/')
+          const temporary = (await profile()).browserProfile
+          close(anonymous.id)
+          f.state = 'active'
+          if (stage === 'the page is asked') f.probeHold = Promise.withResolvers()
+          else { f.hold = Promise.withResolvers(); f.released = Promise.withResolvers() }
+          seeded.length = 0
+          const opening = business()
+          seen.step = 'the proof waiting'
+          if (stage === 'the page is asked') await until(() => f.probed === 1, 'the page was asked')
+          else await until(() => f.entered === 1, 'the proof began')
+          seen.step = 'the late answer'
+          f.state = state
+          await service.siteAuth('status', {})
+          unhold()
+          const opened = await opening
+          const row = await profile()
+          Object.assign(seen, { answer: opened.refused ? 'refused' : 'opened ' + opened.shown, accountsAfter: row.accounts.length,
+            pageKept: row.browserProfile === temporary && row.accounts.length === 1, seeded: seeded.length })
+          // With a valid authorization again, the link opened once more signs the page in.
+          seen.step = 'the request made afterwards'
+          close(opened.id)
+          f.state = 'active'
+          const next = await business()
+          Object.assign(seen, { retried: next.shown ?? next.refused, tickets: f.tickets })
+          close(next.id)
+        }
+        delete seen.step
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      report.lapsed.push(seen)
+    }
+    assert.deepEqual(report.lapsed, [
+      { flow: 'reconnect', stage: 'the ticket', state: 'expired', answer: 'unverified', accountsAfter: 0, disconnected: true, otherSite: 1, retried: 'connected', otherSiteAfter: 1 },
+      { flow: 'reconnect', stage: 'the candidate’s read', state: 'none', answer: 'unverified', accountsAfter: 0, disconnected: true, otherSite: 1, retried: 'connected', otherSiteAfter: 1 },
+      { flow: 'reopen', stage: 'the page is asked', state: 'expired', answer: 'refused', accountsAfter: 1, pageKept: true, seeded: 0, retried: 'device-user', tickets: 1 },
+      { flow: 'reopen', stage: 'the ticket', state: 'none', answer: 'refused', accountsAfter: 1, pageKept: true, seeded: 0, retried: 'device-user', tickets: 2 },
+    ], JSON.stringify(report.lapsed))
+
+    // S02-R4: the authorization becomes valid outside the application. Nothing
+    // of the host runs in between: no connect, no status read, no query. The
+    // business link entered at once in the same drawer, open or only collapsed,
+    // asks the page first, without a ticket, and is then signed in. The
+    // authorization itself cost no confirmation inside the app, and the reopen
+    // none either.
+    report.external = []
+    for (const state of ['collapsed', 'open', 'collapsed, still not connected']) {
+      const seen = { state }
+      try {
+        f = await start('r4-external-' + report.external.length, { state: 'none' })
+        const anonymous = await visit(origin + '/')
+        assert.equal(anonymous.shown, 'anonymous')
+        // Collapsing only hides the view, as the renderer does; the page stays bound.
+        if (state.startsWith('collapsed')) drawer.command({ action: 'layout', sessionId: '', id: anonymous.id, value: null })
+        const browsed = f.reads
+        if (!state.includes('still')) f.state = 'active'
+        const before = { reads: f.reads, consents: f.consents, tickets: f.tickets, probed: f.probed, order: order.length }
+        const opened = await business(anonymous.id)
+        // Counted before the status this block asks for itself.
+        const reads = f.reads - before.reads
+        await sleep(150)
+        const row = await profile()
+        Object.assign(seen, { shown: opened.shown ?? opened.refused, probed: f.probed - before.probed, tickets: f.tickets - before.tickets,
+          authorizationConsents: 0, reopenConsents: f.consents - before.consents, statusReadsInBetween: before.reads - browsed, statusReadsForReopen: reads,
+          samePage: opened.session === anonymous.session, accounts: row.accounts.length,
+          order: order.slice(before.order).map(([kind, who]) => kind + (who && who !== 'anonymous' ? ' ' + who : '')) })
+        if (opened.page) close(opened.id)
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      report.external.push(seen)
+    }
+    const signedOrder = ['identity', 'seed candidate', 'exchange', 'page / device-user', 'identity device-user', 'seed managed', 'exchange', 'page / device-user', 'identity device-user',
+      'page /work device-user', 'business device-user']
+    // Two status reads for a link that is signed in: the drawer's question, and the proof's own before its ticket. One for a link opened as it was.
+    assert.deepEqual(report.external, [
+      { state: 'collapsed', shown: 'device-user', probed: 1, tickets: 1, authorizationConsents: 0, reopenConsents: 0, statusReadsInBetween: 0, statusReadsForReopen: 2,
+        samePage: false, accounts: 1, order: signedOrder },
+      { state: 'open', shown: 'device-user', probed: 1, tickets: 1, authorizationConsents: 0, reopenConsents: 0, statusReadsInBetween: 0, statusReadsForReopen: 2,
+        samePage: false, accounts: 1, order: signedOrder },
+      // Still not connected: the link opens the page as it was, and its first business request is anonymous.
+      { state: 'collapsed, still not connected', shown: 'anonymous', probed: 0, tickets: 0, authorizationConsents: 0, reopenConsents: 0, statusReadsInBetween: 0, statusReadsForReopen: 1,
+        samePage: true, accounts: 1, order: ['page /work', 'business'] },
+    ], JSON.stringify(report.external))
+
+    // Two login pages more than before: the accounts the user adds at the end, one on each site. Eight more for the
+    // accounts the S02-R4 blocks add. The other manual sign-ins are made in the pages themselves.
+    assert.equal(counts.login, earlierLogins + 10)
     assert.equal(service.tasks().length, 0)
     console.log(JSON.stringify({ success: true, electron: process.versions.electron, ...report, counts }))
   } finally {

@@ -503,6 +503,73 @@ test('a reconnect that cannot proceed says why and the website stays disconnecte
   assert.ok(button('添加账号'))
 })
 
+test('a reconnect the unified login cannot serve names the state the page shows and never a button that is not there; one refused because the website changed speaks of the account selected now', async t => {
+  installApi(t, () => Response.json(snapshot))
+  const Settings = (await vite.ssrLoadModule('/src/components/site-login/SiteLoginSettings.jsx')).default
+  // The real request check of the desktop, in front of a synthetic host: what the page sends is what the Bridge would receive.
+  const { sanitizeSiteAuthRequest } = await import('../../../electron/site-auth-ipc.js')
+  const site = 'example.org'
+  const selected = (id, label) => ({ browserProfile: id, accountLabel: label, accounts: [{ browserProfile: id, accountLabel: label, selected: true, state: 'logged_in' }] })
+  const disconnected = () => ({ browserProfile: undefined, accountLabel: undefined, accounts: [], disconnected: true, deviceReconnect: true })
+  const host = { state: 'active', row: disconnected(), reply: () => ({ site, status: 'authorization' }) }
+  const sent = []
+  window.electronAPI.hasDeviceLogin = true
+  window.electronAPI.siteAuthControl = async (action, payload) => {
+    const request = sanitizeSiteAuthRequest(action, payload)
+    if (request.action === 'status') return { mode: 'embedded', device: { state: host.state }, sites: [{ site, name: '示例站点', canManageAccounts: true, flow: null, ...host.row }] }
+    assert.equal(request.action, 'reconnect_site')
+    sent.push(request.extra)
+    return host.reply()
+  }
+  const panel = () => document.querySelector('.website-connections')
+  const notice = () => panel().querySelector('[role="alert"]')?.textContent ?? panel().querySelector('[role="status"]')?.textContent ?? ''
+  await mount(t, Settings, { browserMode: 'embedded' })
+  // The unified login is not connected in any of these states, so the host answers every reconnect the same way. Only where the page offers the button does the notice tell of clicking it.
+  const seen = []
+  for (const state of ['none', 'expired', 'revoked', 'missing', 'update', 'disabled', 'unavailable']) {
+    host.state = state
+    host.row = disconnected()
+    host.reply = () => ({ site, status: 'authorization' })
+    await click(button('刷新状态'))
+    const offered = Boolean(button('连接 OA'))
+    await click(button('使用统一登录'))
+    await act(async () => dialog.getState().resolve(true))
+    seen.push([state, offered, /点击上方「连接 OA」/.test(notice()), /仍保持断开/.test(notice()), /已断开/.test(panel().textContent), button('使用统一登录').disabled, notice()])
+  }
+  // Where the button is not offered, the notice says what the unified login row says and what to do about it.
+  const says = { missing: /缺少登录工具.*管理员安装/, update: /版本不匹配.*管理员/, disabled: /设备不可用.*设备登记/, unavailable: /暂时无法连接.*检查网络/ }
+  assert.deepEqual(seen.map(([state, offered, told, kept, listed, disabled, text]) => [state, offered, told, kept, listed, disabled, says[state] ? says[state].test(text) : null]),
+    [
+      ['none', true, true, true, true, false, null], ['expired', true, true, true, true, false, null], ['revoked', true, true, true, true, false, null],
+      ['missing', false, false, true, true, false, true], ['update', false, false, true, true, false, true],
+      ['disabled', false, false, true, true, false, true], ['unavailable', false, false, true, true, false, true],
+    ], JSON.stringify(seen.map(row => [row[0], row[6]])))
+  assert.deepEqual(sent, Array.from({ length: 7 }, () => ({ site })))
+  // The host refuses a request because the website changed meanwhile. What the page says comes from what it reads afterwards: an account selected now is named, not reported as still disconnected.
+  host.state = 'active'
+  const refused = []
+  for (const [label, now, reply] of [
+    ['an account is selected now, the request is refused', selected('opaque-two', '账号 2'), () => { throw Object.assign(new Error('网站账号已变化。'), { code: 'HOST_BINDING_CHANGED' }) }],
+    ['still disconnected, the request is refused', disconnected(), () => { throw Object.assign(new Error('网站账号已变化。'), { code: 'HOST_BINDING_CHANGED' }) }],
+    ['an account is selected now, the proof failed', selected('opaque-two', '账号 2'), () => ({ site, status: 'unverified' })],
+    ['still disconnected, the proof failed', disconnected(), () => ({ site, status: 'unverified' })],
+  ]) {
+    host.row = disconnected()
+    host.reply = () => { host.row = now; return reply() }
+    await click(button('刷新状态'))
+    await click(button('使用统一登录'))
+    await act(async () => dialog.getState().resolve(true))
+    refused.push([label, /当前为账号 2/.test(notice()), /仍保持断开/.test(notice()), /已断开/.test(panel().textContent), Boolean(button('使用统一登录')), /网站账号已变化。/.test(notice())])
+  }
+  assert.deepEqual(refused, [
+    ['an account is selected now, the request is refused', true, false, false, false, false],
+    ['still disconnected, the request is refused', false, true, true, true, false],
+    ['an account is selected now, the proof failed', true, false, false, false, false],
+    ['still disconnected, the proof failed', false, true, true, true, false],
+  ])
+  assert.equal(sent.length, 11)
+})
+
 test('stale account confirmation and a busy site do not switch or retry', async t => {
   installApi(t, () => Response.json(snapshot))
   let refreshed

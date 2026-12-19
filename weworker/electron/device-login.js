@@ -2,7 +2,10 @@ import { fail } from './browser-session.js'
 
 // The deployment owns the credential. Only a scoped read function can cross
 // into a task, never CLI output, request headers or an authenticated profile.
-export function deviceLogin(driver, dialog, openConsent, onRevoked) {
+// What a read of the authorization said is reported as it was read, valid or
+// not; a confirmed revocation or a disabled device additionally ends managed
+// accounts, and what the host concludes from any other read is its own.
+export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
   if (!driver) return null
   const renewable = state => ['none', 'expired', 'revoked'].includes(state)
   const expired = code => code === 'HOST_DEVICE_EXPIRED' || code === 'HOST_DEVICE_REVOKED'
@@ -26,6 +29,7 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked) {
       const state = await checking
       const known = ['active', 'expired', 'none', 'revoked', 'disabled', 'missing', 'update'].includes(state) ? state : 'unavailable'
       observe(known)
+      onStatus?.(known)
       return { state: known }
     } catch { return { state: 'unavailable' } }
   }
@@ -62,6 +66,8 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked) {
         const drawer = openConsent?.(current)
         try {
           const state = knownState ?? await driver.status()
+          // A state read here and not through status() is reported all the same.
+          if (knownState === undefined) onStatus?.(state)
           signal.throwIfAborted()
           if (state === 'active') return
           if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')

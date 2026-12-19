@@ -36,7 +36,8 @@ export function websiteAccounts(directory, profile) {
       if (data.version !== 1 || data.profile !== profile || !Array.isArray(data.records)) invalid()
       for (const [site, record] of data.records) {
         if (typeof site !== 'string' || !site || records.has(site) || !Number.isSafeInteger(record.sequence)
-          || record.sequence < 0 || !Array.isArray(record.entries) || record.entries.length > 32) invalid()
+          || record.sequence < 0 || !Array.isArray(record.entries) || record.entries.length > 32
+          || (record.declined !== undefined && record.declined !== true)) invalid()
         const seen = new Set()
         for (const item of record.entries) {
           if (!validId(item.id) || seen.has(item.id) || !Number.isSafeInteger(item.number) || item.number < 1
@@ -92,7 +93,12 @@ export function websiteAccounts(directory, profile) {
     const entries = disconnect ? record.entries.filter(entry => entry.id !== id)
       : record.entries.map(entry => entry.id === id && entry.temporary ? { id, number: entry.number } : entry)
     const selected = disconnect ? record.selected === id ? '' : record.selected : id
-    save(site, { ...record, entries, selected })
+    const next = { ...record, entries, selected }
+    // A site the user left with no account selected keeps that, whatever the
+    // host forgets of it later. One an account is chosen for is not left.
+    if (selected) delete next.declined
+    else if (disconnect) next.declined = true
+    save(site, next)
   }
   return {
     // A disconnected site must not silently choose another stored account.
@@ -180,11 +186,16 @@ export function websiteAccounts(directory, profile) {
     disconnect(site, id) { select(site, id, true) },
     // Only the host revokes a device-managed entry or a temporary browse. A
     // site without any entry starts over; unrelated accounts and their partitions stay.
+    // One the user left with no account selected does not start over when its
+    // last entry is forgotten: it stays a site the user disconnected, and only
+    // the user connects it again.
     forget(site, id) {
       const record = read(site)
       if (!record.entries.some(entry => entry.id === id && (entry.device === true || entry.temporary === true))) return
       const entries = record.entries.filter(entry => entry.id !== id)
-      save(site, entries.length ? { ...record, entries, selected: record.selected === id ? '' : record.selected } : empty())
+      save(site, entries.length ? { ...record, entries, selected: record.selected === id ? '' : record.selected }
+        : record.selected === id ? empty()
+          : record.declined === true ? { sequence: record.sequence, selected: '', entries: [], declined: true } : empty())
     },
     describe(site, state) {
       const record = read(site)
