@@ -8,16 +8,25 @@
 const SITE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 const CONTEXT_ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const ACCOUNT_ACTIONS = new Set(['select_account', 'disconnect'])
-const ACTIONS = new Set(['status', 'check', 'login', 'show_login', 'cancel', 'refresh_qr', 'set_autologin', 'save_credential', 'forget_credential', 'add_account', ...ACCOUNT_ACTIONS])
+// A disconnected website may be reconnected with the device identity. The
+// Renderer names the website alone: the host decides what that may do.
+const RECONNECT = 'reconnect_site'
+const ACTIONS = new Set(['status', 'check', 'login', 'show_login', 'cancel', 'refresh_qr', 'set_autologin', 'save_credential', 'forget_credential', 'add_account', RECONNECT, ...ACCOUNT_ACTIONS])
+// Actions only the built-in browser's host answers. Another browser mode
+// refuses them before any request reaches the Bridge.
+const HOST_ONLY = new Set(['logout_device', 'connect_device', 'cancel_device', 'add_account', 'select_account', 'disconnect', RECONNECT])
+
+export const embeddedOnly = action => HOST_ONLY.has(action)
 
 export function sanitizeSiteAuthRequest(action, payload = {}) {
-  if (action === 'logout_device' || action === 'connect_device' || action === 'cancel_device') return { action, extra: {} }
+  if (['logout_device', 'connect_device', 'cancel_device'].includes(action)) return { action, extra: {} }
   if (!ACTIONS.has(action)) throw new Error('Unsupported login action.')
   const input = payload && typeof payload === 'object' ? payload : {}
   if (action === 'status') return { action, extra: { refresh: input.refresh === true } }
   if (typeof input.site !== 'string' || !SITE_RE.test(input.site)) throw new Error('Invalid site.')
   const extra = { site: input.site }
   const handle = input.browserProfile ?? input.contextId
+  if (action === RECONNECT && (input.browserProfile !== undefined || input.contextId !== undefined)) throw new Error('Invalid website account.')
   if (ACCOUNT_ACTIONS.has(action) || input.browserProfile !== undefined) {
     if (typeof handle !== 'string' || !CONTEXT_ID_RE.test(handle) || action === 'add_account'
       || (input.contextId !== undefined && input.contextId !== handle)) throw new Error('Invalid website account.')

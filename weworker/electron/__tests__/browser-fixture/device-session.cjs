@@ -224,7 +224,7 @@ async function main() {
       },
     })
     service.select('first')
-    drawer = createBrowserDrawer(electron, win, () => sites, (url, changed) => service.bindDrawer(url, changed))
+    drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
     return f
   }
   const post = async payload => {
@@ -252,35 +252,39 @@ async function main() {
   }
   const sitePages = () => webContents.getAllWebContents().filter(c => c !== win.webContents && c.getURL().startsWith(origin)).length
   // An independent account the user signs in through settings; it becomes the selected one.
-  const addAccount = async () => {
-    assert.equal((await service.siteAuth('add_account', { site: site.name })).status, 'waiting_user')
+  const addAccount = async (name = site.name, at = origin) => {
+    assert.equal((await service.siteAuth('add_account', { site: name })).status, 'waiting_user')
     let loginPage
     for (let n = 0; n < 150 && !loginPage; n++) {
       await sleep(40)
-      loginPage = webContents.getAllWebContents().find(c => c !== win.webContents && c.getURL() === origin + '/login')
+      loginPage = webContents.getAllWebContents().find(c => c !== win.webContents && c.getURL() === at + '/login')
     }
     assert.ok(loginPage, 'login page')
     await loginPage.executeJavaScript('document.getElementById("ok").click()')
     await sleep(120)
     assert.equal(await service.action(service.tasks().find(task => task.phase === 'login').id, 'verify'), true)
     for (let n = 0; n < 100 && service.tasks().length; n++) await sleep(40)
-    return (await profile()).browserProfile
+    return (await profileOf(name)).browserProfile
   }
   const profile = async () => (await service.siteAuth('status', {})).sites[0]
   const profileOf = async name => (await service.siteAuth('status', {})).sites.find(row => row.name === name)
   const close = id => drawer.command({ action: 'close', sessionId: '', id })
+  // What the drawer says about a page whose sign-in state could not be read.
+  const unreadable = '无法确认此页面的登录状态'
   // Opens the drawer on a page of a site and reports what it shows, or why the
   // host refused to hand over an account. navigating runs once the drawer waits.
-  const visit = async (url, hold, navigating, at = origin) => {
-    const id = randomUUID()
+  // A page the drawer still shows, collapsed or not, is navigated under its own id.
+  const visit = async (url, hold, navigating, at = origin, existing) => {
+    const id = existing ?? randomUUID()
     const first = messages.length
-    drawer.command({ action: 'open', sessionId: '', id })
-    assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: url }), true)
+    if (!existing) drawer.command({ action: 'open', sessionId: '', id })
+    assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: url }), true, JSON.stringify({ url, told: messages.slice(first) }))
     navigating?.(id)
     let page
     for (let n = 0; n < 300 && !page; n++) {
       await sleep(40)
-      const refused = messages.slice(first).find(m => /"message":"[^"]/.test(m))
+      // A page whose sign-in state could not be read opens as it was and says so: that message is no refusal.
+      const refused = messages.slice(first).find(m => /"message":"[^"]/.test(m) && !m.includes(unreadable))
       if (refused) return { id, refused: JSON.parse(refused)[1].message }
       const contents = win.contentView.children.at(-1)?.webContents
       if (contents && contents !== win.webContents && contents.getURL().startsWith(url) && !contents.isLoadingMainFrame()) page = contents
@@ -291,8 +295,8 @@ async function main() {
       cookies: (await page.session.cookies.get({ url: at + '/' })).map(c => c.name).sort() }
   }
   // Opens a business page and waits until its own first business request has named the user.
-  const business = async () => {
-    const visited = await visit(origin + '/work')
+  const business = async existing => {
+    const visited = await visit(origin + '/work', undefined, undefined, origin, existing)
     if (visited.refused || !visited.page) return visited
     for (let n = 0; n < 150 && (await visited.page.executeJavaScript('document.querySelector("h1").textContent')) === 'loading'; n++) await sleep(40)
     return { ...visited, shown: await visited.page.executeJavaScript('document.querySelector("h1").textContent') }
@@ -625,12 +629,15 @@ async function main() {
     f = await start('r4-unreadable', { state: 'none' })
     await visit(origin + '/', page => page.executeJavaScript('document.cookie="manual=yes; Path=/"')).then(page => close(page.id))
     f.state = 'active'
+    // Only the identity read of this partition fails; the site still answers
+    // everyone else. It fails by the time the page is opened again (S02-R3),
+    // so the host cannot confirm the sign-in in it then either: the page stays
+    // a temporary browse.
+    failWhoForManual = true
     const signedIn = await visit(origin + '/')
     assert.equal(signedIn.shown, 'manual')
     close(signedIn.id)
     const account = (await profile()).browserProfile
-    // Only the identity read of this partition fails now; the site still answers everyone else.
-    failWhoForManual = true
     const tickets = f.tickets
     seen.clear()
     const query = await acquire('example.com.read')
@@ -832,9 +839,156 @@ async function main() {
         oldPartitionKept: true, addedAccountServes: true }
     }
 
-    // One login page more than before: the account the user adds at the end.
-    // The manual sign-ins of the other site are made in its own page.
-    assert.equal(counts.login, earlierLogins + 1)
+    // S02-R3: a page browsed anonymously while no valid authorization existed.
+    // The authorization is valid again and the business link is opened straight
+    // from the conversation: no query before it, and no account to disconnect.
+    // The page is asked first, without a ticket. Only its own signed-out answer
+    // lets the device identity take it over, and the first business request of
+    // the link already carries that identity.
+    report.reopen = []
+    for (const state of ['closed', 'collapsed']) {
+      f = await start('r3-reopen-' + state, { state: 'none' })
+      const anonymous = await visit(origin + '/')
+      assert.equal(anonymous.shown, 'anonymous')
+      assert.deepEqual(anonymous.cookies, [])
+      const before = (await profile()).accounts.length
+      // Collapsing only hides the view, as the renderer does. The link is then entered again in the same drawer, after the user connected OA in the app.
+      if (state === 'closed') close(anonymous.id)
+      else drawer.command({ action: 'layout', sessionId: '', id: anonymous.id, value: null })
+      const consents = state === 'collapsed' ? 1 : 0
+      if (state === 'collapsed') assert.deepEqual(await service.siteAuth('connect_device', {}), { ok: true })
+      else f.state = 'active'
+      const loginPages = counts.login
+      order.length = 0
+      seen.clear()
+      const opened = await business(state === 'collapsed' ? anonymous.id : undefined)
+      // What the link opened with: the identity its page and its first business request carried, and what was asked for it.
+      const openedWith = () => ({ state, shown: opened.shown ?? opened.refused, probed: f.probed, tickets: f.tickets, consents: f.consents, order })
+      assert.equal(opened.shown, 'device-user', JSON.stringify(openedWith()))
+      // Asked through the page's own session first, with no ticket. One ticket then proves a candidate and a new managed partition; only then does the link load.
+      assert.deepEqual(order, [
+        ['identity', 'anonymous'], ['seed candidate', ''], ['exchange', 'anonymous'], ['page /', 'device-user'], ['identity', 'device-user'],
+        ['seed managed', ''], ['exchange', 'anonymous'], ['page /', 'device-user'], ['identity', 'device-user'],
+        ['page /work', 'device-user'], ['business', 'device-user'],
+      ], state)
+      const row = await profile()
+      assert.deepEqual([before, row.accounts.length, row.browserProfile === anonymous.id, opened.session === anonymous.session], [1, 1, false, false], state)
+      // The page's own session received no ticket and keeps none.
+      assert.deepEqual(await anonymous.session.cookies.get({ url: origin + '/' }), [])
+      assert.deepEqual([f.probed, f.tickets, f.entered, f.consents, counts.login - loginPages, service.tasks().length], [1, 1, 1, consents, 0, 0], state)
+      close(opened.id)
+      // A desktop query afterwards uses the same identity.
+      seen.clear()
+      const query = await read()
+      assert.deepEqual([query.body.result.logged_in, query.body.result.via], [true, 'device-user'], state)
+      report.reopen.push({ state, accountsBefore: before, accountsAfter: row.accounts.length, newPartition: true, probed: 1, tickets: 1,
+        firstBusinessRequest: 'device-user', queryIdentity: 'device-user', consents, loginPages: 0 })
+    }
+    // A page whose sign-in state cannot be read proves nothing: the link opens as it was, says so, and no ticket is asked for.
+    {
+      f = await start('r3-reopen-unreadable', { state: 'none' })
+      const anonymous = await visit(origin + '/', page => page.executeJavaScript('document.cookie="manual=yes; Path=/"'))
+      close(anonymous.id)
+      f.state = 'active'
+      // Only the identity read of a session with that sign-in fails now.
+      failWhoForManual = true
+      const id = randomUUID()
+      const first = messages.length
+      drawer.command({ action: 'open', sessionId: '', id })
+      assert.equal(drawer.command({ action: 'navigate', sessionId: '', id, value: origin + '/' }), true)
+      let page
+      for (let n = 0; n < 300 && !page; n++) {
+        await sleep(40)
+        const contents = win.contentView.children.at(-1)?.webContents
+        if (contents && contents !== win.webContents && contents.getURL() === origin + '/' && !contents.isLoadingMainFrame()) page = contents
+      }
+      assert.ok(page, 'drawer page')
+      assert.equal(await page.executeJavaScript('document.querySelector("h1").textContent'), 'manual')
+      const told = messages.slice(first)
+      assert.ok(told.some(m => m.includes('无法确认此页面的登录状态')), JSON.stringify(told))
+      assert.equal(told.some(m => m.includes('请先在网站连接中核实')), false)
+      assert.deepEqual([f.probed, f.tickets, f.entered, (await profile()).accounts.length], [1, 0, 0, 1])
+      close(id)
+      report.reopen.push({ state: 'page that cannot be read', openedAsBefore: true, notice: true, probed: 1, tickets: 0 })
+    }
+
+    // S02-R3: the user disconnected the managed account. The site stays
+    // disconnected, here and in a host rebuilt on the same data, until the user
+    // asks from the settings page to connect it again by the unified login. A
+    // new managed partition is proved before the account is published; the
+    // drawer and a desktop query then use that identity.
+    f = await start('r3-reconnect')
+    const connected = await visit(origin + '/')
+    assert.equal(connected.shown, 'device-user')
+    close(connected.id)
+    const original = (await profile()).browserProfile
+    assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: original })).status, 'disconnected')
+    // Rebuilt on the same data: still disconnected, which the status says, and the drawer is refused.
+    f = await start('r3-reconnect')
+    let current = await profile()
+    assert.deepEqual([current.accounts.length, current.disconnected, current.deviceReconnect], [0, true, true])
+    const denied = await refusal(origin + '/')
+    assert.match(denied.refused, /核实或选择账号/)
+    close(denied.id)
+    assert.deepEqual([f.tickets, f.entered, f.probed], [0, 0, 0])
+    // Without a valid authorization the request says so, asks for nothing and opens no consent page.
+    f.state = 'none'
+    assert.deepEqual(await service.siteAuth('reconnect_site', { site: site.name }), { site: site.name, status: 'authorization' })
+    assert.deepEqual([f.tickets, f.entered, f.probed, f.consents, (await profile()).accounts.length], [0, 0, 0, 0, 0])
+    f.state = 'active'
+    // A proof that fails leaves the site disconnected; a later request proves again.
+    f.reject = true
+    assert.deepEqual(await service.siteAuth('reconnect_site', { site: site.name }), { site: site.name, status: 'unverified' })
+    current = await profile()
+    assert.deepEqual([current.accounts.length, current.disconnected, f.tickets, f.entered, service.tasks().length], [0, true, 1, 1, 0])
+    f.reject = false
+    const loginsBefore = counts.login
+    order.length = 0
+    assert.deepEqual(await service.siteAuth('reconnect_site', { site: site.name }), { site: site.name, status: 'connected' })
+    current = await profile()
+    const reconnected = current.browserProfile
+    assert.deepEqual([current.accounts.length, current.disconnected, current.deviceReconnect, reconnected === original, current.accountLabel], [1, false, undefined, false, '账号 2'])
+    // Proved before anything was published: a candidate, then the new managed partition. No page of the site was loaded for it.
+    assert.deepEqual(order, [
+      ['seed candidate', ''], ['exchange', 'anonymous'], ['page /', 'device-user'], ['identity', 'device-user'],
+      ['seed managed', ''], ['exchange', 'anonymous'], ['page /', 'device-user'], ['identity', 'device-user'],
+    ], JSON.stringify(order))
+    const oldPartition = electron.session.fromPartition('persist:website-' + digest(['public', original]))
+    const newPartition = electron.session.fromPartition('persist:website-' + digest(['public', reconnected]))
+    assert.notEqual(newPartition, oldPartition)
+    assert.ok((await oldPartition.cookies.get({ url: origin + '/' })).some(cookie => cookie.name === 'site'))
+    assert.deepEqual([f.tickets, f.entered, f.probed, f.consents, counts.login - loginsBefore, service.tasks().length], [2, 2, 0, 0, 0, 0])
+    // The drawer, closed, then a desktop query through the CLI: one identity.
+    const shown = await visit(origin + '/')
+    assert.deepEqual([shown.shown, shown.session === newPartition], ['device-user', true])
+    close(shown.id)
+    seen.clear()
+    const after = await read()
+    assert.deepEqual([after.body.result.logged_in, after.body.result.via, [...seen]], [true, 'device-user', [['device-user', 1]]])
+    assert.equal(service.tasks().length, 0)
+    report.reconnect = { accountsBefore: 1, accountsAfterDisconnect: 0, accountsAfterReconnect: 1, newPartition: true, oldPartitionKept: true,
+      ticketsForReconnect: 1, probed: 0, prompts: 0, consents: 0, drawerIdentity: 'device-user', queryIdentity: 'device-user' }
+    // A site the provider has nothing for is refused by the host, and nothing is asked for it. Its own account can be added again.
+    const mine = await visit(separate + '/', page => page.executeJavaScript('document.cookie="manual=yes; Path=/"'), undefined, separate)
+    close(mine.id)
+    const own = (await profileOf(solo.name)).browserProfile
+    assert.equal((await service.siteAuth('disconnect', { site: solo.name, browserProfile: own })).status, 'disconnected')
+    current = await profileOf(solo.name)
+    assert.deepEqual([current.accounts.length, current.disconnected, current.deviceReconnect], [0, true, undefined])
+    const asked = [f.tickets, f.entered, f.probed]
+    await assert.rejects(service.siteAuth('reconnect_site', { site: solo.name }), { code: 'HOST_LOGIN_UNAVAILABLE' })
+    assert.deepEqual([f.tickets, f.entered, f.probed], asked)
+    const added = await addAccount(solo.name, separate)
+    assert.notEqual(added, own)
+    const ownQuery = await read('solo.example.read')
+    assert.deepEqual([ownQuery.body.result.logged_in, ownQuery.body.result.via], [true, 'manual'])
+    // The other site is as the user left it, and the authorization too.
+    assert.deepEqual([(await profile()).browserProfile, f.state, f.consents, service.tasks().length], [reconnected, 'active', 0, 0])
+    report.reconnect.standalone = { refusedByHost: 'HOST_LOGIN_UNAVAILABLE', asked: 0, accountAddedAgain: true, otherSiteKept: true }
+
+    // Two login pages more than before: the accounts the user adds at the end, one on each site.
+    // The other manual sign-ins are made in the pages themselves.
+    assert.equal(counts.login, earlierLogins + 2)
     assert.equal(service.tasks().length, 0)
     console.log(JSON.stringify({ success: true, electron: process.versions.electron, ...report, counts }))
   } finally {

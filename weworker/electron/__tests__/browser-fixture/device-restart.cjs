@@ -5,8 +5,10 @@
 // proved identity may load: a revoked, unavailable or switched-off device never
 // shows the old one, and a valid authorization recovers silently. A managed
 // account the user disconnects, in a process of its own, is not connected again
-// by the next cold start either. Synthetic identities only; only booleans,
-// counts and synthetic names are reported.
+// by the next cold start either, until the user reconnects the site from the
+// settings page. A page browsed anonymously, in a process of its own, is signed
+// in when the next one opens the link with a valid authorization. Synthetic
+// identities only; only booleans, counts and synthetic names are reported.
 //   node weworker/electron/__tests__/browser-fixture/device-restart.cjs
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -17,7 +19,7 @@ const { createServer } = require('node:http')
 const { setTimeout: delay } = require('node:timers/promises')
 const { promisify } = require('node:util')
 const desktop = path.resolve(__dirname, '../../..')
-const stages = ['seed', 'disconnect', 'revoked', 'active', 'off', 'unavailable', 'disconnected-drawer', 'disconnected-query']
+const stages = ['seed', 'disconnect', 'browse', 'revoked', 'active', 'off', 'unavailable', 'disconnected-drawer', 'disconnected-query', 'reconnect', 'reopen']
 
 // The site: its exchange follows the ticket of the partition that asks, and the
 // session it sets survives the process. Requests are counted per signed-in name.
@@ -58,6 +60,10 @@ async function launch() {
     // The next one starts cold: the drawer first, or a query first.
     'disconnected-drawer': { shown: null, refused: true, tickets: 0, accounts: 0, kept: false, query: null },
     'disconnected-query': { shown: null, refused: true, tickets: 0, accounts: 0, kept: false, query: 'HOST_ACCOUNT_UNAVAILABLE' },
+    // The same, and the next one is asked by the user to reconnect the site: the status says disconnected, the reconnect publishes a new account, and the drawer and a query use it.
+    reconnect: { shown: 'device-user', refused: false, tickets: 3, accounts: 1, kept: false, query: 'issued', reconnect: 'connected' },
+    // A page browsed anonymously in a process of its own. The next one starts with a valid authorization and navigates the drawer first: the page is asked without a ticket, then signed in.
+    reopen: { shown: 'device-user', refused: false, tickets: 1, accounts: 1, kept: false, probed: 1 },
   }
   const results = []
   for (const [stage, want] of Object.entries(expected)) {
@@ -73,29 +79,37 @@ async function launch() {
         env: { ...env, DEVICE_RESTART_ORIGIN: local.origin, DEVICE_RESTART_STAGE: name }, timeout: 150000, windowsHide: true })
       return JSON.parse(stdout.trim().split('\n').at(-1))
     }
+    // What ran in processes of its own before the cold start: the anonymous browse; or the proved device session, and for a site the user disconnected the disconnect as well.
+    const earlier = stage === 'reopen' ? 1 : stage === 'reconnect' || stage.startsWith('disconnected') ? 2 : 1
     try {
-      const seed = await run('seed')
-      assert.equal(seed.proved, true, JSON.stringify(seed))
-      const before = local.seen.get('device-user') || 0
-      const stale = () => (local.seen.get('device-user') || 0) - before
-      if (stage.startsWith('disconnected')) await run('disconnect')
+      let seenBefore = 0
+      if (stage === 'reopen') await run('browse')
+      else {
+        const seed = await run('seed')
+        assert.equal(seed.proved, true, JSON.stringify(seed))
+        if (earlier === 2) await run('disconnect')
+      }
+      seenBefore = local.seen.get('device-user') || 0
+      const stale = () => (local.seen.get('device-user') || 0) - seenBefore
       const result = await run(stage)
       const report = { stage, ...result }
       assert.equal(result.shown, want.shown, JSON.stringify(report))
       assert.equal(Boolean(result.refused), want.refused, JSON.stringify(report))
       if (want.refused) assert.match(result.refused, /核实或选择账号/)
       assert.equal(result.query ?? null, want.query ?? null, JSON.stringify(report))
-      // A valid authorization recovers silently; nothing else issues a ticket or a prompt.
+      // A valid authorization recovers silently, and so do a reconnect and a reopen; nothing else issues a ticket or a prompt.
       assert.deepEqual([result.tickets, result.consents], [want.tickets, 0], JSON.stringify(report))
+      if (want.reconnect) assert.equal(result.reconnect, want.reconnect, JSON.stringify(report))
+      if (want.probed !== undefined) assert.equal(result.probed, want.probed, JSON.stringify(report))
       assert.deepEqual([result.accounts, result.kept], [want.accounts, want.kept], JSON.stringify(report))
       // The old identity page never loads first. Nothing asks with its session
       // unless a valid authorization has proved the candidate first.
-      assert.equal(stale() > 0, stage === 'active', JSON.stringify(report))
-      results.push(report)
+      assert.equal(stale() > 0, ['active', 'reconnect', 'reopen'].includes(stage), JSON.stringify(report))
+      results.push({ ...report, processes: earlier + 1 })
     } finally { local.close() }
   }
-  // The seed and the stage for every pair; the disconnect in its own process between them.
-  const processes = results.reduce((sum, result) => sum + (result.stage.startsWith('disconnected') ? 3 : 2), 0)
+  // The seed, the disconnect or the browse, and the stage for every pair; each in a process of its own.
+  const processes = results.reduce((sum, result) => sum + result.processes, 0)
   console.log(JSON.stringify({ success: true, electron: require('electron/package.json').version, processes, results }))
 }
 
@@ -123,7 +137,7 @@ async function child() {
   const send = win.webContents.send.bind(win.webContents)
   win.webContents.send = (...args) => { messages.push(JSON.stringify(args)); return send(...args) }
   await win.loadURL('data:text/html,<body></body>')
-  const f = { state: stage === 'revoked' ? 'revoked' : stage === 'unavailable' ? 'unavailable' : 'active', tickets: 0, consents: 0 }
+  const f = { state: stage === 'revoked' ? 'revoked' : stage === 'unavailable' ? 'unavailable' : stage === 'browse' ? 'none' : 'active', tickets: 0, consents: 0, probed: 0 }
   const service = await createDesktopBrowserService({
     electron, sdk, mode: () => 'embedded', profile: 'public', stateDir: path.join(dir, 'website-host'), userFilesDir: path.join(dir, 'user'), sites,
     // The second process starts without the opt-in switch in the "off" stage.
@@ -139,6 +153,11 @@ async function child() {
             names: ['login'], share: true,
             async establish({ navigate }) { await navigate(origin + '/exchange') },
             async verify(request) { return JSON.parse((await request(origin + '/who', {})).body).user || undefined } }
+        },
+        // Whether the site itself sees a signed-in user in the partition that asks, with no ticket.
+        async probe(request) {
+          f.probed++
+          try { return JSON.parse((await request(origin + '/who', {})).body).user ? 'signed_in' : 'anonymous' } catch { return 'unknown' }
         },
       }),
     },
@@ -180,7 +199,7 @@ async function child() {
       assert.equal(lease.deviceRead, true, JSON.stringify(lease))
       await post({ release: lease.id })
       // The site's session reaches the shared partition the way a drawer sees it.
-      drawer = createBrowserDrawer(electron, win, () => sites, (url, changed) => service.bindDrawer(url, changed))
+      drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
       const opened = await visit()
       assert.equal(opened.shown, 'device-user')
       // Flush the storage, then exit: the next process starts cold.
@@ -199,15 +218,37 @@ async function child() {
       console.log(JSON.stringify({ stage, disconnected: true }))
       return
     }
+    if (stage === 'browse') {
+      // Browsed while no valid authorization existed: an anonymous page. This process ends there.
+      drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
+      const opened = await visit()
+      assert.equal(opened.shown, 'anonymous')
+      console.log(JSON.stringify({ stage, proved: true, probed: f.probed }))
+      return
+    }
+    if (stage === 'reconnect') {
+      // Cold, and still disconnected, which the status says. The user reconnects the site from the settings page; the drawer and a query then use that identity.
+      const before = (await service.siteAuth('status', {})).sites[0]
+      assert.deepEqual([before.accounts.length, before.disconnected, before.deviceReconnect], [0, true, true])
+      const reconnect = await service.siteAuth('reconnect_site', { site: site.name })
+      assert.deepEqual(reconnect, { site: site.name, status: 'connected' })
+      drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
+      const opened = await visit()
+      const row = (await service.siteAuth('status', {})).sites[0]
+      const asked = await query()
+      console.log(JSON.stringify({ stage, shown: opened.shown, refused: opened.refused, tickets: f.tickets, consents: f.consents, probed: f.probed,
+        accounts: row.accounts.length, kept: row.browserProfile === fs.readFileSync(path.join(dir, 'managed'), 'utf8'), query: asked, reconnect: reconnect.status }))
+      return
+    }
     // A cold start. Where a query comes first, it is asked before any drawer.
     const asked = stage === 'disconnected-query' ? await query() : null
     // The drawer is navigated next: no settings page runs before it.
-    drawer = createBrowserDrawer(electron, win, () => sites, (url, changed) => service.bindDrawer(url, changed))
+    drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
     const opened = await visit()
     assert.equal(webContents.getAllWebContents().filter(c => c !== win.webContents && c.getURL().startsWith(origin)).length, opened.page ? 1 : 0)
     const row = (await service.siteAuth('status', {})).sites[0]
-    const seeded = fs.readFileSync(path.join(dir, 'managed'), 'utf8')
-    console.log(JSON.stringify({ stage, shown: opened.shown, refused: opened.refused, tickets: f.tickets, consents: f.consents,
+    const seeded = fs.existsSync(path.join(dir, 'managed')) ? fs.readFileSync(path.join(dir, 'managed'), 'utf8') : ''
+    console.log(JSON.stringify({ stage, shown: opened.shown, refused: opened.refused, tickets: f.tickets, consents: f.consents, probed: f.probed,
       accounts: row.accounts.length, kept: row.browserProfile === seeded, query: asked }))
   } finally {
     drawer?.close()

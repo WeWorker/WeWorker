@@ -376,6 +376,133 @@ test('new website accounts require verification, switching and disconnecting bin
   ])
 })
 
+test('a website the user disconnected stays listed with both ways back, and the unified login reconnects it only on a confirmation for that website', async t => {
+  installApi(t, () => Response.json(snapshot))
+  const site = 'example.org'
+  const selected = (id, label) => ({ browserProfile: id, accountLabel: label, accounts: [{ browserProfile: id, accountLabel: label, selected: true, state: 'logged_in' }] })
+  const disconnected = () => ({ browserProfile: undefined, accountLabel: undefined, accounts: [], disconnected: true, deviceReconnect: true })
+  let current = selected('opaque-one', '账号 1')
+  let answer
+  const calls = []
+  window.electronAPI.hasDeviceLogin = true
+  window.electronAPI.siteAuthControl = async (action, input) => {
+    if (action === 'status') return { mode: 'embedded', device: { state: 'active' }, sites: [
+      { site, name: '示例站点', canManageAccounts: true, flow: null, ...current },
+      { site: 'unused.example', name: '未使用的网站', canManageAccounts: true, accounts: [] },
+    ] }
+    calls.push([action, input])
+    if (action === 'disconnect') { current = disconnected(); return { site, status: 'disconnected' } }
+    // The host proves an account first: the request is answered once it has.
+    if (action === 'reconnect_site') return new Promise(resolve => { answer = resolve })
+    throw new Error('unexpected action ' + action)
+  }
+  const confirm = choice => act(async () => dialog.getState().resolve(choice))
+  const panel = () => document.querySelector('.website-connections')
+  await mount(t, ToolCenter)
+  await click(button('网站连接'))
+  // A website with a selected account is not offered a way to reconnect.
+  assert.equal(button('使用统一登录'), undefined)
+  await click(document.querySelector('[aria-label="断开 账号 1"]'))
+  await confirm(true)
+  // The website the user disconnected keeps its place: marked as disconnected, with an account to add and the unified login to reconnect with. One never used is still not listed.
+  assert.match(panel().textContent, /示例站点/)
+  assert.match(panel().textContent, /已断开/)
+  assert.ok(button('添加账号'))
+  assert.ok(button('使用统一登录'))
+  assert.doesNotMatch(panel().textContent, /未使用的网站/)
+  // Leaving the page and coming back shows the same, from the host's state.
+  await click(button('工具目录'))
+  await click(button('网站连接'))
+  assert.deepEqual([button('添加账号') !== undefined, button('使用统一登录') !== undefined, /已断开/.test(panel().textContent)], [true, true, true])
+  // Reconnecting takes a confirmation that names the website.
+  await click(button('使用统一登录'))
+  const ask = dialog.getState().queue[0]
+  assert.deepEqual([ask.title, ask.danger], ['示例站点 · 使用统一登录', false])
+  assert.match(ask.message, /统一登录/)
+  await confirm(false)
+  assert.deepEqual(calls, [['disconnect', { site, browserProfile: 'opaque-one' }]])
+  assert.equal(button('使用统一登录').disabled, false)
+  // Nothing else is sent while the host proves the account, and both ways back wait.
+  await click(button('使用统一登录'))
+  await confirm(true)
+  assert.deepEqual(calls.at(-1), ['reconnect_site', { site }])
+  assert.equal(button('使用统一登录').disabled, true)
+  await click(button('使用统一登录'))
+  await click(button('添加账号'))
+  assert.equal(calls.length, 2)
+  current = selected('opaque-two', '账号 2')
+  await act(async () => answer({ site, status: 'connected' }))
+  assert.match(panel().textContent, /已使用统一登录连接「示例站点」/)
+  assert.equal(button('使用统一登录'), undefined)
+  assert.match(panel().textContent, /账号 2 · 已登录 · 当前账号/)
+  assert.equal(button('添加账号').disabled, false)
+})
+
+test('a reconnect that cannot proceed says why and the website stays disconnected; a website that may not use the unified login offers only an account to add', async t => {
+  installApi(t, () => Response.json(snapshot))
+  const site = 'example.org'
+  const selected = { browserProfile: 'opaque-one', accountLabel: '账号 1', accounts: [{ browserProfile: 'opaque-one', accountLabel: '账号 1', selected: true, state: 'logged_in' }] }
+  const disconnected = { browserProfile: undefined, accountLabel: undefined, accounts: [], disconnected: true, deviceReconnect: true }
+  let current = { ...disconnected }
+  let reply
+  let refreshed
+  const calls = []
+  window.electronAPI.hasDeviceLogin = true
+  window.electronAPI.onSiteAuthEvent = listen => { refreshed = listen; return () => {} }
+  window.electronAPI.siteAuthControl = async (action, input) => {
+    if (action === 'status') return { mode: 'embedded', device: { state: 'none' }, sites: [{ site, name: '示例站点', canManageAccounts: true, flow: null, ...current }] }
+    calls.push([action, input])
+    if (reply instanceof Error) throw reply
+    return reply
+  }
+  const confirm = choice => act(async () => dialog.getState().resolve(choice))
+  const panel = () => document.querySelector('.website-connections')
+  await mount(t, ToolCenter)
+  await click(button('网站连接'))
+  for (const [label, answer, expected] of [
+    ['the unified login is not connected', { site, status: 'authorization' }, /点击上方「连接 OA」/],
+    ['the proof fails', { site, status: 'unverified' }, /仍保持断开/],
+    ['the host refuses', Object.assign(new Error('host-only-detail'), { code: 'HOST_BUSY' }), /仍保持断开/],
+    ['the answer is for another website', { site: 'other.example', status: 'connected' }, /未能核实/],
+  ]) {
+    reply = answer
+    await click(button('使用统一登录'))
+    await confirm(true)
+    assert.deepEqual(calls.at(-1), ['reconnect_site', { site }], label)
+    assert.match(panel().textContent, expected, label)
+    assert.doesNotMatch(panel().textContent, /host-only-detail/, label)
+    // The website is still listed as disconnected, with both ways back.
+    assert.match(panel().textContent, /已断开/, label)
+    assert.ok(button('使用统一登录') && button('添加账号'), label)
+    assert.equal(button('使用统一登录').disabled, false, label)
+  }
+  // The website changed while the confirmation was open: nothing is sent.
+  reply = { site, status: 'connected' }
+  await click(button('使用统一登录'))
+  current = selected
+  await act(async () => refreshed())
+  const sent = calls.length
+  await confirm(true)
+  assert.match(panel().textContent, /账号或登录任务已变化/)
+  assert.equal(calls.length, sent)
+  assert.equal(button('使用统一登录'), undefined)
+  assert.match(panel().textContent, /账号 1 · 已登录 · 当前账号/)
+  // A website the host says may not use the unified login offers no such way back. An account can still be added.
+  current = { ...disconnected, deviceReconnect: undefined, accounts: [{ browserProfile: 'opaque-two', accountLabel: '账号 2', state: 'unknown' }] }
+  await act(async () => refreshed())
+  assert.equal(button('使用统一登录'), undefined)
+  assert.ok(button('添加账号'))
+  assert.match(panel().textContent, /未选择账号/)
+  // Without the unified login tool, a disconnected website is listed as before and offers only an account to add.
+  current = { ...disconnected, deviceReconnect: undefined }
+  await click(button('工具目录'))
+  delete window.electronAPI.hasDeviceLogin
+  await click(button('网站连接'))
+  assert.match(panel().textContent, /已断开/)
+  assert.equal(button('使用统一登录'), undefined)
+  assert.ok(button('添加账号'))
+})
+
 test('stale account confirmation and a busy site do not switch or retry', async t => {
   installApi(t, () => Response.json(snapshot))
   let refreshed

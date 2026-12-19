@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sanitizeSiteAuthRequest, siteAuthNotification } from '../site-auth-ipc.js'
+import fs from 'node:fs'
+import { embeddedOnly, sanitizeSiteAuthRequest, siteAuthNotification } from '../site-auth-ipc.js'
 import { BrowserControlClient } from '../dedicated-browser.js'
+
+const opaque = '123e4567-e89b-42d3-a456-426614174000'
 
 test('only fixed login actions with a valid site reach the Bridge', () => {
   assert.deepEqual(sanitizeSiteAuthRequest('status', { refresh: true, url: 'https://example.com/' }), { action: 'status', extra: { refresh: true } })
@@ -13,6 +16,22 @@ test('only fixed login actions with a valid site reach the Bridge', () => {
   assert.throws(() => sanitizeSiteAuthRequest('open_url', { site: 'fixture.example.com' }), /Unsupported/)
   assert.throws(() => sanitizeSiteAuthRequest('check', { site: '../etc/passwd' }), /Invalid site/)
   assert.throws(() => sanitizeSiteAuthRequest('save_credential', { site: 'fixture.example.com', username: 'a', password: '' }), /密码/)
+})
+
+test('reconnecting a disconnected website names that website alone: no account, capability, origin or partition travels with it, and the Bridge never receives it', () => {
+  assert.deepEqual(sanitizeSiteAuthRequest('reconnect_site', { site: 'fixture.example.com', url: 'https://example.com/', mode: 'system', extra: 'x' }),
+    { action: 'reconnect_site', extra: { site: 'fixture.example.com' } })
+  assert.throws(() => sanitizeSiteAuthRequest('reconnect_site', { site: 'fixture.example.com', browserProfile: opaque }), /Invalid website account/)
+  assert.throws(() => sanitizeSiteAuthRequest('reconnect_site', { site: 'fixture.example.com', contextId: opaque }), /Invalid website account/)
+  assert.throws(() => sanitizeSiteAuthRequest('reconnect_site', {}), /Invalid site/)
+  assert.throws(() => sanitizeSiteAuthRequest('reconnect_site', { site: '../etc/passwd' }), /Invalid site/)
+  // The built-in browser's host alone answers these; another browser mode refuses them before any request is made.
+  assert.deepEqual(['reconnect_site', 'add_account', 'select_account', 'disconnect', 'logout_device', 'connect_device', 'cancel_device'].map(embeddedOnly),
+    [true, true, true, true, true, true, true])
+  assert.deepEqual(['status', 'login', 'check', 'show_login', 'cancel', 'refresh_qr', 'set_autologin', 'save_credential', 'forget_credential'].map(embeddedOnly),
+    [false, false, false, false, false, false, false, false, false])
+  const main = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8')
+  assert.match(main, /if \(embeddedOnly\(action\)\) throw new Error\('仅内置浏览器支持管理网站账号。'\)/)
 })
 
 test('system notifications cover the moments the user must act', () => {

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createBrowserDrawer, drawerSites, drawerUrl } from '../browser-drawer.js'
@@ -261,4 +262,81 @@ test('a drawer that closes or changes conversation while the host proves an acco
   assert.match(states.at(-1).message, /账号已更改/)
   assert.equal(states.at(-1).loading, false)
   drawer.close()
+})
+
+test('an address entered again on a page bound as a temporary browse asks the host first: the account the page has keeps the page, another one opens a new page, and a page that cannot be read says so', async () => {
+  const states = [], views = [], closed = [], loaded = [], asked = []
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send: (_, state) => states.push(state), getZoomFactor: () => 1 }),
+    isDestroyed: () => false, getContentSize: () => [800, 600],
+    contentView: { addChildView: view => views.push(view), removeChildView() {} },
+  })
+  const electron = {
+    session: { fromPartition: () => ({ setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      webRequest: { onBeforeRequest() {} } }) },
+    WebContentsView: class {
+      constructor({ webPreferences }) { this.session = webPreferences.session }
+      webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, close() {},
+        async loadURL(url) { loaded.push(url); this.emit('did-navigate', {}, url) },
+        setWindowOpenHandler() {}, navigationHistory: { canGoBack: () => false, canGoForward: () => false } })
+      setBounds() {}
+      setVisible() {}
+    },
+  }
+  const answers = []
+  // A binding names the account its page has. Only one bound as a temporary
+  // browse asks to be bound again, and only for an address that is not /plain.
+  const binding = (account, notice) => ({ accountId: account, notice, session: { account }, close: () => closed.push(account),
+    matches: next => next.hostname === 'example.com', allowsNavigation: () => true,
+    renew: next => account === 'temporary' && next.pathname !== '/plain' })
+  const bind = (url, _changed, page) => { asked.push([url.pathname, page?.accountId]); return answers.shift() }
+  const drawer = createBrowserDrawer(electron, win, () => new Map(), bind)
+  const id = randomUUID()
+  const send = (action, value) => drawer.command({ id, sessionId: '', action, value })
+  const settled = () => new Promise(resolve => setImmediate(resolve))
+  send('open')
+  send('layout', { x: 10, y: 100, width: 400, height: 420 })
+  const page = binding('temporary')
+  answers.push(page)
+  send('navigate', 'example.com/')
+  // The page the drawer opened without an address is replaced by the bound one.
+  assert.deepEqual([asked, views.length], [[['/', undefined]], 2])
+  // An address the page need not be bound again for loads there, as before.
+  loaded.length = 0
+  send('navigate', 'example.com/plain')
+  assert.deepEqual([asked.length, loaded, views.length], [1, ['https://example.com/plain'], 2])
+  // The host keeps the account: the page is not closed and opened again, it only loads the address.
+  loaded.length = 0
+  answers.push(Promise.resolve(page))
+  assert.equal(send('navigate', 'example.com/work'), true)
+  assert.equal(states.at(-1).loading, true)
+  await settled()
+  assert.deepEqual([asked.at(-1), loaded, views.length, closed, states.at(-1).message], [['/work', 'temporary'], ['https://example.com/work'], 2, [], ''])
+  // The host could not tell whether somebody signed in to the page: it stays as it was, and says so.
+  loaded.length = 0
+  page.notice = 'unverified'
+  answers.push(Promise.resolve(page))
+  send('navigate', 'example.com/other')
+  await settled()
+  assert.deepEqual([asked.at(-1), loaded, views.length, closed], [['/other', 'temporary'], ['https://example.com/other'], 2, []])
+  assert.match(states.at(-1).message, /无法确认此页面的登录状态/)
+  // The host proves another account: the page is closed and a page of that account opens and loads the address.
+  delete page.notice
+  answers.push(Promise.resolve(binding('managed')))
+  send('navigate', 'example.com/again')
+  await settled()
+  await settled()
+  assert.deepEqual([asked.at(-1), views.length, closed, views.at(-1).session.account, loaded.at(-1)], [['/again', 'temporary'], 3, ['temporary'], 'managed', 'https://example.com/again'])
+  // A page of the account that was proved does not ask again.
+  send('navigate', 'example.com/more')
+  assert.equal(asked.length, 4)
+  assert.equal(loaded.at(-1), 'https://example.com/more')
+  drawer.close()
+  assert.deepEqual(closed, ['temporary', 'managed'])
+})
+
+test('the application hands the host the binding a page already has, which the host may keep or prove again', () => {
+  // Only the real Electron fixture would show a binding dropped between the drawer and the host.
+  const main = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8')
+  assert.match(main, /createBrowserDrawer\(electron, mainWindow, \(\) => desktopBrowser\.drawerSites\(\),\s*\n\s*\(url, changed, current\) => desktopBrowser\.bindDrawer\(url, changed, current\)\)/)
 })

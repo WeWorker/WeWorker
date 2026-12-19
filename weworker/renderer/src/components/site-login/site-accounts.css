@@ -14,7 +14,11 @@
   color: var(--accent);
 }
 
-.website-accounts > button {
+/* The ways back to a website: an account to add and, where offered, the unified login. */
+.website-accounts-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 10px;
 }
 

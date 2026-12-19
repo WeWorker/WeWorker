@@ -32,7 +32,7 @@ import { BrowserControlClient } from './dedicated-browser.js'
 import electron from 'electron'
 import { desktopBrowserMode, saveDesktopBrowserMode, startDesktopBrowser } from './browser-service.js'
 import { createBrowserDrawer } from './browser-drawer.js'
-import { sanitizeSiteAuthRequest, siteAuthNotification } from './site-auth-ipc.js'
+import { embeddedOnly, sanitizeSiteAuthRequest, siteAuthNotification } from './site-auth-ipc.js'
 import { packagedMetricsEnvironment } from './metrics-environment.js'
 import { TemplateSkillWriteError, writeTemplateSkillLocally } from './template-skill-writer.js'
 import { createChatRequestStorage } from './chat-request-storage.js'
@@ -565,7 +565,7 @@ ipcMain.handle('site-auth:control', async (_event, action, payload) => {
   assertMainWindow(_event)
   const request = sanitizeSiteAuthRequest(action, payload)
   if (embedded()) return desktopBrowser.siteAuth(request.action, request.extra)
-  if (['logout_device', 'connect_device', 'cancel_device', 'add_account', 'select_account', 'disconnect'].includes(action)) throw new Error('仅内置浏览器支持管理网站账号。')
+  if (embeddedOnly(action)) throw new Error('仅内置浏览器支持管理网站账号。')
   return browserClient.authRequest(request.action, request.extra, { timeoutMs: 60_000 })
 })
 let lastAuthNotification = null
@@ -617,8 +617,10 @@ async function createWindow({ show = true } = {}) {
     },
   })
 
+  // The binding a page already has is passed along with the address: the host
+  // may keep that account or prove another one.
   browserDrawer = createBrowserDrawer(electron, mainWindow, () => desktopBrowser.drawerSites(),
-    (url, changed) => desktopBrowser.bindDrawer(url, changed))
+    (url, changed, current) => desktopBrowser.bindDrawer(url, changed, current))
   mainWindow.webContents.on('context-menu', (_event, params) => {
     if (!params.isEditable) return
     const { editFlags } = params

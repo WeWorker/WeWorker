@@ -7,7 +7,7 @@ import './site-accounts.css'
 
 const STATE_COLORS = { ok: 'var(--success, #22c55e)', warn: 'var(--warning, #f59e0b)', pending: 'var(--text-muted)', muted: 'var(--text-muted)' }
 
-function SiteAccounts({ entry, busy, change }) {
+function SiteAccounts({ entry, busy, change, reconnect }) {
   const accounts = entry.accounts.filter(account => account.browserProfile && account.accountLabel)
   const disabled = busy || !!entry.flow
   return (
@@ -30,8 +30,15 @@ function SiteAccounts({ entry, busy, change }) {
           </div>
         </div>
       ))}
-      <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
-        disabled={disabled} onClick={() => change('add_account')}>添加账号</button>
+      <div className="website-accounts-add">
+        <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+          disabled={disabled} onClick={() => change('add_account')}>添加账号</button>
+        {/* Offered by the host alone, for a website the user disconnected that the unified login may serve. */}
+        {reconnect && (
+          <button data-app-button="action" type="button" className="settings-btn settings-btn-secondary"
+            disabled={disabled} onClick={reconnect}>使用统一登录</button>
+        )}
+      </div>
     </details>
   )
 }
@@ -40,6 +47,7 @@ function SiteAccounts({ entry, busy, change }) {
 export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [dialog, setDialog] = useState(null)
   const request = useRef(0)
@@ -90,6 +98,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   if (!api?.siteAuthControl) return null
   const act = async (key, work) => {
     setBusy(key)
+    setNotice('')
     try {
       const result = await work()
       await refresh(false)
@@ -131,7 +140,8 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
     disabled: ['设备不可用', '请联系管理员核实设备登记状态。'],
   }
   const [label, help] = descriptions[deviceState] || ['暂时无法连接', '请检查网络和登录工具后刷新。']
-  const sites = (status?.sites || []).filter(entry => !device || entry.flow || entry.accounts?.length)
+  // A website the user disconnected keeps its place here, though it has no account and no login going on.
+  const sites = (status?.sites || []).filter(entry => !device || entry.flow || entry.accounts?.length || entry.disconnected === true)
 
   const embedded = status?.mode === 'embedded'
   const changeAccount = async (entry, action, account) => {
@@ -151,6 +161,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
       return
     }
     setBusy(entry.site)
+    setNotice('')
     try {
       const result = await api.siteAuthControl(action, { site: entry.site, ...(account ? { browserProfile: account.browserProfile } : {}) })
       const next = await refresh(false)
@@ -164,6 +175,37 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
     } catch {
       await refresh(false)
       setError('账号操作未完成。请确认该网站没有正在进行的任务，再刷新状态。')
+    } finally { setBusy('') }
+  }
+  // A website the user disconnected may be connected again by the unified
+  // login. The request names the website alone: the host decides what that may
+  // do, and proves the account before anything changes. Connecting OA itself
+  // stays a separate step the user takes above.
+  const reconnect = async (entry) => {
+    if (busy || entry.flow || !embedded || entry.canManageAccounts !== true) return
+    if (!await showConfirm('将用 OA 统一登录重新连接「' + entry.name + '」：已有统一登录账号时重新核对该账号，否则新增一个账号并设为当前账号。不会退出或更改 OA 统一登录，也不影响其他网站。',
+      entry.name + ' · 使用统一登录')) return
+    const current = latest.current?.sites?.find(item => item.site === entry.site)
+    if (latest.current?.mode !== 'embedded' || !current?.disconnected || current.deviceReconnect !== true || current.flow) {
+      setError('账号或登录任务已变化，请刷新状态后重新选择。')
+      return
+    }
+    setBusy(entry.site)
+    setNotice('')
+    try {
+      const result = await api.siteAuthControl('reconnect_site', { site: entry.site })
+      await refresh(false)
+      const said = {
+        connected: '已使用统一登录连接「' + entry.name + '」。',
+        authorization: 'OA 统一登录未连接。请先点击上方「连接 OA」，完成后再重新连接「' + entry.name + '」。',
+        unverified: '未能通过统一登录连接「' + entry.name + '」，该网站仍保持断开。请检查 OA 统一登录状态后重试，或添加账号。',
+      }[result?.status]
+      if (result?.site !== entry.site || !said) setError('未能核实连接结果，请刷新状态后检查。')
+      else if (result.status === 'connected') setNotice(said)
+      else setError(said)
+    } catch {
+      await refresh(false)
+      setError('未能用统一登录连接「' + entry.name + '」，该网站仍保持断开。请确认该网站没有正在进行的任务、账号未变化，然后刷新状态后重试。')
     } finally { setBusy('') }
   }
   return (
@@ -203,6 +245,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
           </div>
         </div>
         {error && <div role="alert" style={{ marginTop: 8, fontSize: 12, color: 'var(--error, #ef4444)' }}>{error}</div>}
+        {!error && notice && <div role="status" style={{ marginTop: 8, fontSize: 12, color: 'var(--text-secondary)' }}>{notice}</div>}
       </div>
       {status && !device && !sites.length && <p>当前没有配置可连接的网站。</p>}
       {device && sites.length > 0 && <details className="website-accounts" open={sites.some(entry => entry.flow) || undefined}>
@@ -223,7 +266,9 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
 
   function renderSites() {
     return sites.map((entry) => {
-      const state = describeLoginState(entry)
+      // A website the user disconnected is marked as such: with no account left, or with accounts none of which is selected.
+      const disconnected = embedded && entry.canManageAccounts === true && entry.disconnected === true
+      const state = disconnected ? { tone: 'warn', text: entry.accounts?.length ? '未选择账号' : '已断开' } : describeLoginState(entry)
       const manage = embedded && entry.canManageAccounts === true && Array.isArray(entry.accounts)
       const auto = entry.autologin || {}
       const autologinAllowed = !embedded && auto.allowed !== false && auto.mode !== 'off'
@@ -239,7 +284,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
                 {entry.name}
                 <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 500, color: STATE_COLORS[state.tone] }}>{state.text}</span>
               </div>
-              <div className="settings-row-desc">{entry.site} · {embedded ? (manage && !entry.browserProfile ? '未选择账号' : entry.accountLabel || '账号待核实') : describeAutologin(entry)}</div>
+              <div className="settings-row-desc">{entry.site} · {embedded ? (manage && !entry.browserProfile ? (disconnected ? state.text : '未选择账号') : entry.accountLabel || '账号待核实') : describeAutologin(entry)}</div>
             </div>
             <div className="settings-row-control" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               {embedded && entry.flow ? <>
@@ -268,7 +313,8 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
               )}
             </div>
           </div>
-          {manage && <SiteAccounts entry={entry} busy={!!busy} change={(action, account) => changeAccount(entry, action, account)} />}
+          {manage && <SiteAccounts entry={entry} busy={!!busy} change={(action, account) => changeAccount(entry, action, account)}
+            reconnect={disconnected && entry.deviceReconnect === true ? () => reconnect(entry) : undefined} />}
         </div>
       )
     })

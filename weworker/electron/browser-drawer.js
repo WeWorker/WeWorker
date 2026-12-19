@@ -5,6 +5,8 @@ import { bindSession, guardWebsite } from './browser-session.js'
 const invalid = () => { throw new Error('无法打开该网址。') }
 const blocked = '网址无效，请输入 HTTP 或 HTTPS 网页地址。'
 const failed = '网页加载失败，请检查网络或网址后重试。'
+// What the host wants the user to know about the page it bound, said as long as that page is shown and nothing more urgent came up.
+const notices = { unverified: '无法确认此页面的登录状态，已按临时浏览打开。查询前请先在「网站连接」中核实账号。' }
 
 export function drawerUrl(value) {
   if (typeof value !== 'string' || value.length > 8192 || /[\u0000-\u001f\\]/.test(value)
@@ -176,7 +178,7 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
       if (entry !== current || win.isDestroyed() || page.isDestroyed()) return
       win.webContents.send('browser:drawer-state', {
         id, address: entry.address, loading: entry.loading, shared: Boolean(entry.binding), busy: Boolean(entry.busy),
-        message: entry.busy ? '对话正在使用此网站，任务结束后可继续浏览。' : entry.message,
+        message: entry.busy ? '对话正在使用此网站，任务结束后可继续浏览。' : entry.message || notices[entry.binding?.notice] || '',
         shortcuts: entry.address ? [] : sites.shortcuts,
         back: page.navigationHistory.canGoBack(), forward: page.navigationHistory.canGoForward(),
       })
@@ -269,13 +271,14 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
             if (error.code !== 'ERR_ABORTED' && !entry.message && entry.pendingUrl === url.href) entry.error(failed)
           })
         }
-        if (bindDrawer && !entry.binding?.matches(url)) {
+        // A page of another site, or one the host says may be bound again, asks for a binding. The binding the page has is passed along.
+        if (bindDrawer && (!entry.binding?.matches(url) || entry.binding.renew?.(url))) {
           const { bounds, sites } = entry
           let binding
           const refused = error => error.code === 'HOST_BUSY' ? '请等待网站任务结束后重试。'
             : error.code === 'HOST_BINDING_CHANGED' ? '网站账号已更改，请重新打开网址。' : '请先在网站连接中核实或选择账号。'
           try {
-            binding = bindDrawer(url, state => entry.changed(state))
+            binding = bindDrawer(url, state => entry.changed(state), entry.binding)
             if (binding?.then) {
               // The host may have to prove an account first. No page of this
               // site loads until it has. A drawer that stops waiting, closed or
@@ -294,9 +297,11 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
                 return current === entry && entry.pendingUrl === url.href
               }
               binding.then(value => {
-                if (!settled()) return value?.close()
+                // Nobody waits for the answer any more. The binding is closed, unless it is the one the page still has.
+                if (!settled()) { if (value && value !== entry.binding) value.close(); return }
                 try {
-                  if (value || entry.binding) {
+                  // The account the page already has keeps the page. Another one, or none, opens a page of its own.
+                  if ((value || entry.binding) && value !== entry.binding) {
                     close()
                     entry = open(id, value, bounds, sites)
                   }
@@ -309,7 +314,7 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
               }, error => { if (settled()) entry.error(refused(error)) })
               return true
             }
-            if (binding || entry.binding) {
+            if ((binding || entry.binding) && binding !== entry.binding) {
               close()
               entry = open(id, binding, bounds, sites)
             }

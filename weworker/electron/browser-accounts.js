@@ -104,6 +104,11 @@ export function websiteAccounts(directory, profile) {
     // A site no account was ever connected to. One whose last account was
     // disconnected keeps its sequence and never falls back to another choice.
     unconnected(site) { return !read(site).sequence },
+    // A site that was connected and selects nothing now: the user disconnected
+    // the selected account, or the host forgot it while others stayed. Unlike
+    // one never connected it does not start over on its own; the settings page
+    // keeps it, and only the user reconnects it.
+    disconnected(site) { const record = read(site); return Boolean(record.sequence) && !record.selected },
     suspend,
     // Opening a built-in site reserves a browser profile, not proof of login.
     // A disconnected or suspended account must never fall back to another ID.
@@ -182,12 +187,14 @@ export function websiteAccounts(directory, profile) {
       save(site, entries.length ? { ...record, entries, selected: record.selected === id ? '' : record.selected } : empty())
     },
     describe(site, state) {
+      const record = read(site)
       const selected = current(site)
       return {
         canManageAccounts: true,
         browserProfile: selected?.id,
         accountLabel: selected && name(selected.number),
-        accounts: read(site).entries.map(entry => ({
+        disconnected: Boolean(record.sequence) && !record.selected,
+        accounts: record.entries.map(entry => ({
           browserProfile: entry.id, accountLabel: name(entry.number), selected: entry.id === selected?.id,
           state: entry.requiresCheck ? 'unknown' : state(entry.id),
         })),
