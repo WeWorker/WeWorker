@@ -42,7 +42,10 @@ def test_windows_candidates_include_registry_and_standard_locations(monkeypatch)
     monkeypatch.setattr(
         local_cdp,
         "_windows_registry_app_paths",
-        lambda: ["D:/Browsers/Edge/msedge.exe"],
+        lambda: [
+            "D:/Browsers/Chrome/chrome.exe",
+            "D:/Browsers/Edge/msedge.exe",
+        ],
     )
 
     candidates = local_cdp.chromium_executable_candidates(
@@ -54,14 +57,77 @@ def test_windows_candidates_include_registry_and_standard_locations(monkeypatch)
         },
     )
 
-    assert candidates[:4] == [
+    assert candidates[:2] == ["chrome.exe", "D:/Browsers/Chrome/chrome.exe"]
+    edge_locations = [
         "msedge.exe",
+        "D:/Browsers/Edge/msedge.exe",
+        str(Path("C:/Program Files/Microsoft/Edge/Application/msedge.exe")),
+        str(Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")),
+    ]
+    first_edge = min(candidates.index(value) for value in edge_locations)
+    chrome_locations = [
         "chrome.exe",
         "chromium.exe",
-        "D:/Browsers/Edge/msedge.exe",
+        "D:/Browsers/Chrome/chrome.exe",
+        str(Path("C:/Program Files/Google/Chrome/Application/chrome.exe")),
+        str(Path("C:/Program Files (x86)/Google/Chrome/Application/chrome.exe")),
+        str(Path("C:/Users/test/AppData/Local/Google/Chrome/Application/chrome.exe")),
+        str(Path("C:/Users/test/AppData/Local/Chromium/Application/chrome.exe")),
     ]
-    assert str(Path("C:/Program Files/Microsoft/Edge/Application/msedge.exe")) in candidates
-    assert str(Path("C:/Users/test/AppData/Local/Google/Chrome/Application/chrome.exe")) in candidates
+    assert all(candidates.index(value) < first_edge for value in chrome_locations)
+
+
+def test_posix_candidates_prefer_chrome_over_edge() -> None:
+    candidates = local_cdp.chromium_executable_candidates(
+        platform_name="posix", environ={}
+    )
+
+    edge_positions = [
+        index
+        for index, value in enumerate(candidates)
+        if "Microsoft Edge" in value
+    ]
+    chrome_positions = [
+        index
+        for index, value in enumerate(candidates)
+        if "Google Chrome" in value
+        or value
+        in {
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium-browser",
+            "chromium",
+            "chrome",
+        }
+    ]
+    assert edge_positions and chrome_positions
+    assert max(chrome_positions) < min(edge_positions)
+
+
+def test_toolkit_runtime_candidates_use_the_same_preference(monkeypatch) -> None:
+    from webwright.tool_runtime import toolkit_runtime
+
+    monkeypatch.setattr(toolkit_runtime, "_windows_registry_app_paths", lambda: [])
+
+    posix = toolkit_runtime.chromium_executable_candidates(
+        platform_name="posix", environ={}
+    )
+    windows = toolkit_runtime.chromium_executable_candidates(
+        platform_name="nt",
+        environ={"PROGRAMFILES": "C:/Program Files"},
+    )
+
+    assert posix.index(
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    ) < posix.index("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
+    assert windows[0] == "chrome.exe"
+    assert windows.index("chromium.exe") < windows.index("msedge.exe")
+    assert windows.index(
+        str(Path("C:/Program Files/Google/Chrome/Application/chrome.exe"))
+    ) < windows.index("msedge.exe")
+    assert windows.index("msedge.exe") < windows.index(
+        "C:/Program Files/Microsoft/Edge/Application/msedge.exe"
+    )
 
 
 def test_windows_registry_app_paths_reads_app_paths(monkeypatch) -> None:
@@ -75,8 +141,11 @@ def test_windows_registry_app_paths_reads_app_paths(monkeypatch) -> None:
         def __exit__(self, exc_type, exc, traceback):
             return False
 
+    opened = []
+
     def open_key(hive, key_path, reserved, access):
         del reserved, access
+        opened.append(key_path.rsplit("\\", 1)[-1])
         if hive == "HKCU" and key_path.endswith("chrome.exe"):
             return FakeKey("D:/Apps/Chrome/chrome.exe")
         raise OSError
@@ -95,6 +164,7 @@ def test_windows_registry_app_paths_reads_app_paths(monkeypatch) -> None:
     paths = local_cdp._windows_registry_app_paths()
 
     assert paths == ["D:/Apps/Chrome/chrome.exe"]
+    assert list(dict.fromkeys(opened)) == ["chrome.exe", "chromium.exe", "msedge.exe"]
 
 
 def test_find_chromium_executable_prefers_explicit_path(tmp_path, monkeypatch) -> None:

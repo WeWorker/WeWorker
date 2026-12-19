@@ -157,6 +157,33 @@ test('finds Chrome before Edge and honours an explicit executable', () => {
   assert.match(mac[0].path, /Google Chrome\.app/)
 })
 
+test('finds a custom Chrome install through Windows App Paths before standard Edge', () => {
+  const env = { ProgramFiles: 'C:/Program Files', 'ProgramFiles(x86)': 'C:/Program Files (x86)', LOCALAPPDATA: 'C:/Users/weworker-test/AppData/Local' }
+  const queries = []
+  const registry = {
+    'chrome.exe': 'D:/Browsers/Chrome/chrome.exe',
+    'msedge.exe': 'D:/Browsers/Edge/msedge.exe',
+  }
+  const candidates = browserExecutableCandidates({
+    platform: 'win32',
+    env,
+    queryWindowsAppPath: (executable) => {
+      queries.push(executable)
+      return registry[executable] ?? ''
+    },
+  })
+  assert.deepEqual(queries, ['chrome.exe', 'chromium.exe', 'msedge.exe'])
+  assert.equal(candidates[0].path, 'D:/Browsers/Chrome/chrome.exe')
+  assert.ok(candidates.findIndex((c) => c.path === 'D:/Browsers/Edge/msedge.exe') > candidates.findLastIndex((c) => c.name === 'Chrome'))
+  const customChrome = findBrowserExecutable({
+    platform: 'win32',
+    env,
+    exists: (file) => file === 'D:/Browsers/Chrome/chrome.exe' || file.endsWith('msedge.exe'),
+    queryWindowsAppPath: (executable) => registry[executable] ?? '',
+  })
+  assert.equal(customChrome.path, 'D:/Browsers/Chrome/chrome.exe')
+})
+
 test('launch flags use a private profile, the CDP pipe and an off-screen window', () => {
   const args = buildBrowserArgs({ userDataDir: 'C:/weworker-fixtures/profile' })
   assert.ok(args.includes('--user-data-dir=C:/weworker-fixtures/profile'))
