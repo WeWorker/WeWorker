@@ -169,9 +169,14 @@ export async function createDesktopBrowserService({
   // and publish nothing, whatever is read afterwards. A read alone clears no
   // account; only a confirmed logout, a revocation or a disabled device ends them.
   let authorization = 0
+  // The authorization as it stood before the managed bindings were cleared
+  // last, for the read that cleared them to judge the operations that asked
+  // for it by.
+  let clearedFrom
   // Only confirmed logout or revocation ends the device binding of a site, and
   // it ends every one of them, selected or not.
   const invalidateManaged = () => {
+    clearedFrom = authorization
     authorization++
     for (const site of siteEntries().values()) {
       const name = site.name
@@ -188,19 +193,30 @@ export async function createDesktopBrowserService({
   }
   const notValid = state => ['none', 'expired', 'revoked', 'disabled', 'missing', 'update'].includes(state)
   // A read that says the authorization is not valid ends every operation that
-  // began with it before. The one whose own renewal asked for the read goes on
-  // from the authorization as it stands after it; the user confirms that one.
-  const device = deviceLogin(identity, electron?.dialog, openConsent, invalidateManaged, (state, asked = []) => {
+  // began with it before. The operations that asked for that read are told
+  // apart by what they hold and by what the read did. A read that cleared the
+  // managed bindings, a confirmed revocation or a disabled device, ends for
+  // good every operation that carries an account of a site: one that carried
+  // an account just cleared would otherwise write it again, bound to whoever
+  // authorizes next, and no later read of any state brings such an operation
+  // back. A request that carries nothing yet, a reconnect before its proof, and
+  // every operation after a read that cleared nothing, a first authorization,
+  // an expiry or a state the user has to see to, goes on from the authorization
+  // as it stands after the read, the user confirming that renewal. Only an
+  // operation still valid when the read answered goes on: a binding that ended
+  // before is not renewed.
+  const device = deviceLogin(identity, electron?.dialog, openConsent, invalidateManaged, (state, asked, ended) => {
     if (!notValid(state)) return
+    const before = ended ? clearedFrom : authorization
+    for (const began of asked) if (began && began.authorization === before && (!ended || began.account === undefined)) began.authorization = authorization + 1
     authorization++
-    for (const began of asked) if (began) began.authorization = authorization
   })
   // What an operation that uses the device authorization began with: the
   // authorization, the choices the user had made among the accounts of its
-  // site, and the site as the catalog listed it. Each is looked at again after
-  // every wait: one that changed ends the operation, and its late result
-  // publishes nothing.
-  const begin = site => ({ authorization, choice: choice(site.name), site: { name: site.name, profile: site.profile, digest: site.digest } })
+  // site, the site as the catalog listed it, and the account of the site it
+  // carries, if any. Each is looked at again after every wait: one that changed
+  // ends the operation, and its late result publishes nothing.
+  const begin = (site, account) => ({ authorization, choice: choice(site.name), site: { name: site.name, profile: site.profile, digest: site.digest }, account })
   let closed = false
   // Whether the host an operation began in still stands behind it: it is not
   // closed, still the built-in browser, and the authorization is the one the
@@ -756,12 +772,14 @@ export async function createDesktopBrowserService({
     }
     if (staged) {
       // Everything the query belongs to, as it was before its first wait: the
-      // conversation, the host, the device authorization and the site as the
-      // catalog lists it. Each is looked at again after every wait. Nothing
-      // that ended meanwhile may publish an account or be delivered later. The
-      // query's own renewal may read the authorization as not valid: it then
-      // belongs to the authorization as it stands after that read.
-      const began = begin(manifest)
+      // conversation, the host, the device authorization, the site as the
+      // catalog lists it, and the account of the site the query carries. Each
+      // is looked at again after every wait. Nothing that ended meanwhile may
+      // publish an account or be delivered later. The query's own renewal may
+      // read the authorization as not valid: it then belongs to the
+      // authorization as it stands after that read, unless the read cleared
+      // the account it carries.
+      const began = begin(manifest, grant.accountId)
       const conversation = selectionRevision
       const current = () => {
         if (task.released || !task.isCurrent() || conversation !== selectionRevision || !stands(began)
@@ -1097,7 +1115,8 @@ export async function createDesktopBrowserService({
           // An account the site kept, bound to the device identity, is proved
           // again rather than made a second time.
           const kept = accounts.deviceEntries(site).at(-1)
-          try { await restore(latest, controller.signal, !kept, kept, began) }
+          let account
+          try { account = await restore(latest, controller.signal, !kept, kept, began) }
           catch (error) {
             // A choice the user made meanwhile, or a site no longer as it was, is reported as such.
             if (error.code === 'HOST_BINDING_CHANGED') throw error
@@ -1105,7 +1124,11 @@ export async function createDesktopBrowserService({
             return { site, status: 'unverified' }
           }
           targets?.forget(site)
-          return { site, status: 'connected' }
+          // The account the request published, by the reference the settings
+          // page already knows the site's accounts by: a connection is
+          // confirmed only where the status read afterwards shows the unified
+          // login valid and this account selected now.
+          return { site, status: 'connected', browserProfile: account }
         } finally { unhold(site, controller) }
       }
       if (['add_account', 'select_account', 'disconnect'].includes(action)) {

@@ -47,6 +47,9 @@ const seen = new Map()
 const seenAlone = new Map()
 // A hold inside the exchange a candidate follows (S02-R5); set by a block, ended by unhold.
 let exchangeHold
+// A hold inside the answer of the next business request (S02-R6): a command of
+// two business requests waits for the first, and a block acts meanwhile.
+let apiHold
 const answer = async (req, res) => {
   const cookie = req.headers.cookie || ''
   const value = name => cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'))?.[1]
@@ -79,6 +82,10 @@ const answer = async (req, res) => {
     res.setHeader('Content-Type', 'application/json')
     const counted = elsewhere ? seenAlone : seen
     counted.set(userOf(), (counted.get(userOf()) || 0) + 1)
+    // A block may hold the answer of one business request, and act while the CLI waits for it (S02-R6). The request was sent already.
+    const hold = apiHold
+    apiHold = undefined
+    await hold?.promise
     res.end(JSON.stringify({ logged_in: userOf() !== 'anonymous', value: '0042', via: userOf() }))
   } else if (req.url === '/login') {
     counts.login++
@@ -130,6 +137,8 @@ async function main() {
     read: 'async()=>window.__webmcpWecliRuntime.fetchJson(' + JSON.stringify(origin + '/api') + ')',
     lookup: 'async()=>{const r=await window.__webmcpWecliRuntime.requestPrivileged("cookies_get",{url:' + JSON.stringify(origin + '/') + ',names:["login","site"]});return {hidden:r.cookies.length===0}}',
     write: 'async()=>window.__webmcpWecliRuntime.fetchJson(' + JSON.stringify(origin + '/api') + ')',
+    // Two business requests in one invocation of the CLI: the second is sent once the first is answered.
+    read2: 'async()=>{const r=window.__webmcpWecliRuntime;return [(await r.fetchJson(' + JSON.stringify(origin + '/api') + ')).via,(await r.fetchJson(' + JSON.stringify(origin + '/api') + ')).via]}',
   }
   const site = { schema_version: 2, name: 'example.com', version: '1.0.0', description: 'Local fixture', match: ['127.0.0.1'],
     homepage_url: origin + '/', auth: { login_url: origin + '/login', check: { cookies: { url: origin + '/', all: ['manual'] } } },
@@ -155,6 +164,8 @@ async function main() {
   // What the drawer host was told. It only carries layout and state, never a cookie.
   const messages = []
   let service, drawer, used, win
+  // The provider's session for the sharing site. A query is about to read the authorization whenever it is asked for it: that is told to a block that waits for it (S02-R6).
+  const sessionOf = (f, grant, session) => { f.onSession?.(grant); return session }
   const start = async (name, options = {}) => {
     service?.close()
     drawer?.close()
@@ -174,8 +185,11 @@ async function main() {
       // A hold inside the first read of the authorization, a hold inside the
       // making of a task's channel and how many were made (S02-R5), and a
       // provider with an audited background read in place of a browser session.
-      statusHold: undefined, statusTaken: undefined, channelHold: undefined, channels: 0, audit: false, ...options }
+      statusHold: undefined, statusTaken: undefined, channelHold: undefined, channels: 0, audit: false,
+      // A status read that cannot be made (S02-R6), and a word to a block each time the provider is asked for the site's session.
+      offline: false, onSession: undefined, revoked: false, ...options }
     exchangeHold = undefined
+    apiHold = undefined
     service = await createDesktopBrowserService({
       electron: { BaseWindow: electron.BaseWindow, WebContentsView: electron.WebContentsView,
         session: { fromPartition: partition => { f.partitions.push(partition); return electron.session.fromPartition(partition) } },
@@ -194,6 +208,8 @@ async function main() {
         ...(f.direct ? { verifiesGrantOnOpen: true } : {}),
         // The state as it was when the read began. A hold applies to the first read that finds it alone: one asked for afterwards, as a logout asks, is answered.
         status: async () => {
+          // A read that cannot be made says nothing about the authorization (S02-R6).
+          if (f.offline) throw Error('offline')
           const state = f.state
           f.reads++
           const hold = f.statusHold !== f.statusTaken ? f.statusHold : undefined
@@ -203,7 +219,8 @@ async function main() {
         }, fingerprint: async () => '0123456789abcdef',
         // Whether the deployment lists a site as one that signs in on its own.
         independent: target => target?.name === solo.name && f.independent === true,
-        authorize: async () => { f.consents++; f.state = 'active' },
+        // The confirmation makes the authorization valid again: a grant is no longer refused.
+        authorize: async () => { f.consents++; f.state = 'active'; f.revoked = false },
         logout: async () => { f.logouts++; f.state = 'revoked' },
         // Like the pinned provider: a reviewed background rule for a command,
         // and none for the commands of these sites; with `audit`, the command's
@@ -221,12 +238,14 @@ async function main() {
           }
         },
         // A browser session for the sharing site alone; nothing for the other one.
-        browserSession: target => f.audit === true || target?.name !== site.name ? undefined : {
+        browserSession: (target, grant) => f.audit === true || target?.name !== site.name ? undefined : sessionOf(f, grant, {
           async open() {
             f.entered++
             // A test may hold the ticket here, and act while the host is proving an account.
             await f.hold?.promise
             try {
+              // Like the pinned issuer: a grant is refused while the authorization is revoked (S02-R6).
+              if (f.revoked) throw Object.assign(Error('revoked'), { code: 'HOST_DEVICE_REVOKED' })
               f.tickets++
               return { cookies: [{ url: origin + '/', name: 'login', value: f.subject, path: '/' }], names: ['login'], share: true,
                 async establish({ navigate }) { await navigate(origin + (f.bridge ? '/bridge' : '/exchange')) },
@@ -262,7 +281,7 @@ async function main() {
             if (body?.user) return 'signed_in'
             return body?.via === 'anonymous' ? 'anonymous' : 'unknown'
           },
-        },
+        }),
       },
     })
     service.select('first')
@@ -986,8 +1005,10 @@ async function main() {
     f.reject = false
     const loginsBefore = counts.login
     order.length = 0
-    assert.deepEqual(await service.siteAuth('reconnect_site', { site: site.name }), { site: site.name, status: 'connected' })
+    const answer = await service.siteAuth('reconnect_site', { site: site.name })
     current = await profile()
+    // The answer names the account it published, which is the one selected now.
+    assert.deepEqual([answer.site, answer.status, answer.browserProfile === current.browserProfile], [site.name, 'connected', true])
     const reconnected = current.browserProfile
     assert.deepEqual([current.accounts.length, current.disconnected, current.deviceReconnect, reconnected === original, current.accountLabel], [1, false, undefined, false, '账号 2'])
     // Proved before anything was published: a candidate, then the new managed partition. No page of the site was loaded for it.
@@ -1044,6 +1065,7 @@ async function main() {
     const unhold = () => {
       f.hold?.resolve(); f.probeHold?.resolve(); f.readHold?.resolve(); f.statusHold?.resolve(); f.channelHold?.resolve()
       exchangeHold?.resolve(); exchangeHold = undefined
+      apiHold?.resolve(); apiHold = undefined
       for (const gate of [...(f.readGates || []), ...(f.readQueue || [])]) gate?.resolve()
     }
     // A gate the fixture hands out to one read of a proof, which unhold ends as well.
@@ -1097,7 +1119,8 @@ async function main() {
           disconnected: row.disconnected, seededAfter: seeded.length - since.seeded, askedAfter: order.length - since.order, oldPartition: await cookiesOf(partitionOf(managed)) })
         // A request confirmed afterwards connects a new account, in a partition of its own.
         seen.step = 'the request made afterwards'
-        assert.deepEqual(await service.siteAuth('reconnect_site', { site: site.name }), { site: site.name, status: 'connected' })
+        const again = await service.siteAuth('reconnect_site', { site: site.name })
+        assert.deepEqual([again.site, again.status, again.browserProfile === (await profile()).browserProfile], [site.name, 'connected', true], JSON.stringify({ ...again }))
         const fresh = (await profile()).browserProfile
         const page = await visit(origin + '/')
         Object.assign(seen, { retried: 'connected', label: (await profile()).accountLabel, samePartition: partitionOf(fresh) === partitionOf(managed), shown: page.shown })
@@ -1443,6 +1466,158 @@ async function main() {
     }
     assert.deepEqual(report.olderRecord, { firstAccounts: 1, firstDisconnected: true, clearedAccounts: 0, clearedDisconnected: true, drawer: 'refused', query: 'HOST_ACCOUNT_UNAVAILABLE',
       ticketsBeforeReconnect: 0, accounts: 0, disconnected: true, deviceReconnect: true, reconnected: 'connected', accountsAfter: 1 }, JSON.stringify(report.olderRecord))
+
+    // S02-R6: a revocation ends the old binding for good. The first identity
+    // opened the site in the drawer and left a marker in the persistent
+    // partition of its managed account. A query that reads the revocation, by
+    // itself or by joining the settings page's read, is refused: no business
+    // request goes out for it, and the old account is not rebuilt for the
+    // identity that authorizes next. A query the user makes afterwards is
+    // served with a new account in a new partition, which the drawer shows with
+    // the same identity; the marker stays in the old partition, and nothing
+    // there is cleared.
+    report.revokedIsolation = []
+    // A marker as a page of a persistent partition sees it: one page of the site is loaded in that partition and closed at once.
+    const markerIn = async (id, key) => {
+      const reader = new EmbeddedTask({ electron, scope: sdk.scopedBrowserUrl, isCurrent: () => false,
+        grant: { profile: 'public', accountId: id, origins: [origin], pageHosts: [origin], tool: 'fixture.marker' } })
+      reader.signal = new AbortController().signal
+      try {
+        await reader.navigate(origin + '/')
+        return [await reader.contents.executeJavaScript('document.querySelector("h1").textContent'), await reader.contents.executeJavaScript('localStorage.getItem(' + JSON.stringify(key) + ')')]
+      } finally { reader.release() }
+    }
+    for (const timing of ['the query reads it', 'the settings page reads it first']) {
+      const seen = { timing }
+      try {
+        f = await start('r6-revoked-' + report.revokedIsolation.length, { direct: timing !== 'the query reads it' })
+        // The first identity opens the site in the drawer and leaves a marker in the partition of its account.
+        const first = await visit(origin + '/')
+        assert.equal(first.shown, 'device-user')
+        await first.page.executeJavaScript('localStorage.setItem("fixture-marker","left-by-first-identity")')
+        const firstAccount = (await profile()).browserProfile
+        const firstPartition = partitionOf(firstAccount)
+        close(first.id)
+        // The authorization was revoked, and the next authorization names another identity. Like the pinned issuer, a grant is refused while the authorization is revoked.
+        f.state = 'revoked'
+        f.subject = 'other'
+        f.revoked = true
+        f.statusHold = Promise.withResolvers()
+        const joined = Promise.withResolvers()
+        f.onSession = grant => { if (grant.toolId === 'example.com.read') joined.resolve() }
+        const soFar = { api: counts.api, tickets: f.tickets, entered: f.entered, consents: f.consents, channels: f.channels }
+        const reads = f.reads
+        // The settings page reads first, and that read waits.
+        const refreshed = timing === 'the settings page reads it first' ? service.siteAuth('status', {}) : undefined
+        const asking = acquire('example.com.read')
+        // The query reads the authorization itself, or joins the settings page's read still waiting: the provider is asked for the site's session right before either.
+        if (refreshed) { await joined.promise; assert.equal(f.reads, reads + 1) } else await until(() => f.reads > reads, 'the query asked for the authorization')
+        unhold()
+        seen.state = (await refreshed)?.device?.state
+        const lease = await asking
+        // A lease that was issued is used, as the CLI uses it: a business request of it would be counted.
+        if (!lease.error) await cliCall(lease, 'example.com.read')
+        await post({ release: lease.id })
+        await sleep(150)
+        let row = await profile()
+        Object.assign(seen, { answer: lease.error?.code ?? 'issued', business: counts.api - soFar.api, tickets: f.tickets - soFar.tickets, consents: f.consents - soFar.consents,
+          accounts: row.accounts.length, onOld: row.browserProfile === firstAccount, tasks: service.tasks().length })
+        // A query the user makes now, with the authorization as the issuer still reports it: the identity that confirms is given an account of its own.
+        const next = await read()
+        row = await profile()
+        Object.assign(seen, { retried: next.body.result.via, sameAccount: row.browserProfile === firstAccount, consentsAfter: f.consents - soFar.consents })
+        // The drawer shows that identity, in a partition of its own that never saw the marker.
+        const page = await visit(origin + '/')
+        Object.assign(seen, { shown: page.shown, samePartition: page.session === firstPartition, markerHere: await page.page.executeJavaScript('localStorage.getItem("fixture-marker")') })
+        close(page.id)
+        // The old partition keeps its data: the first identity's session and the marker, with nothing of the other identity.
+        seen.old = await markerIn(firstAccount, 'fixture-marker')
+      } catch (error) { seen.error = why(error, seen) } finally { unhold(); f.onSession = undefined }
+      report.revokedIsolation.push(seen)
+    }
+    // No business request, no ticket and no confirmation for the old query; its account is gone and not rebuilt. One confirmation of the user's own serves the next query in a new account and partition, and the old partition keeps what the first identity left.
+    assert.deepEqual(report.revokedIsolation, ['the query reads it', 'the settings page reads it first'].map((timing, n) => ({ timing, state: n ? 'revoked' : undefined,
+      answer: 'HOST_BINDING_CHANGED', business: 0, tickets: 0, consents: 0, accounts: 0, onOld: false, tasks: 0,
+      retried: 'other', sameAccount: false, consentsAfter: 1, shown: 'other', samePartition: false, markerHere: null, old: ['device-user', 'left-by-first-identity'] })),
+      JSON.stringify(report.revokedIsolation))
+
+    // S02-R6: a channel is made for a query while the authorization is valid.
+    // What the host reads afterwards counts for every request of that channel
+    // the CLI has not sent yet: its first, a later one, and the one between two
+    // requests. A request sent already is answered; none follows it, and
+    // nothing is asked for again. A read that says the authorization is valid,
+    // or one that cannot be made, ends nothing.
+    report.dispatch = []
+    const invalid = ['none', 'expired', 'revoked', 'disabled', 'missing', 'update']
+    for (const [path, state, back, between] of [
+      ...['a browser session', 'an audited background read'].flatMap(path => [...invalid.map(state => [path, state, false, false]), [path, 'expired', true, false], [path, 'active', false, false], [path, 'unavailable', false, false]]),
+      ['a browser session', 'expired', false, true], ['a browser session', 'none', false, true], ['a browser session', 'active', false, true],
+    ]) {
+      const seen = { path, state, back, between }
+      try {
+        f = await start('r6-dispatch-' + report.dispatch.length, { audit: path === 'an audited background read' })
+        const soFar = { api: counts.api, who: counts.who, exchange: counts.exchange }
+        const lease = await acquire(between ? 'example.com.read2' : 'example.com.read')
+        seen.answer = lease.error?.code ?? 'issued'
+        // Counted from the channel on: nothing more should be asked for it.
+        Object.assign(soFar, { tickets: f.tickets, channels: f.channels })
+        // The channel itself asked the site only for the identity: no business request so far.
+        seen.identity = [counts.who - soFar.who, counts.exchange - soFar.exchange, counts.api - soFar.api]
+        if (!lease.error) {
+          // What the CLI ended with: the code of a refusal, or the identity each answered request carried.
+          const outcome = body => body.error?.code ?? (Array.isArray(body.result) ? body.result.join('+') : body.result?.via) ?? 'answered'
+          if (!between) {
+            // The host reads the authorization, and it may be back before the CLI runs. A read that cannot be made says nothing about it.
+            f.offline = state === 'unavailable'
+            f.state = state
+            await service.siteAuth('status', {})
+            if (back) { f.state = 'active'; await service.siteAuth('status', {}) }
+            f.offline = false
+            // The CLI runs with the channel as it was delivered.
+            seen.cli = await cliCall(lease, 'example.com.read').then(outcome, error => error.code || String(error).slice(0, 60))
+          } else {
+            // A command of two business requests, run with the authorization valid. The site holds the answer of the first once it is sent; the host then reads the authorization, and the answer is released.
+            const hold = apiHold = Promise.withResolvers()
+            const running = cliCall(lease, 'example.com.read2').then(outcome, error => error.code || String(error).slice(0, 60))
+            await until(() => counts.api === soFar.api + 1, 'the first business request was sent')
+            f.state = state
+            await service.siteAuth('status', {})
+            hold.resolve()
+            seen.cli = await running
+          }
+          // The caller ends the query as it always does.
+          seen.finish = (await post({ finishDevice: lease.id })).error?.code ?? 'ok'
+          await post({ release: lease.id })
+        }
+        await sleep(200)
+        Object.assign(seen, { business: counts.api - soFar.api, asked: [f.tickets - soFar.tickets, f.channels - soFar.channels], tasks: service.tasks().length })
+        // A query made afterwards, with the authorization valid, is served.
+        f.state = 'active'
+        const next = await read()
+        seen.after = [next.body.result.via, counts.api - soFar.api - seen.business]
+      } catch (error) { seen.error = why(error, seen) } finally { unhold(); f.offline = false }
+      report.dispatch.push(seen)
+    }
+    // By path and what the host read: how the CLI's call ended, how the caller's finish ended, and the business requests sent for the channel meanwhile.
+    const ended = (path, state, back, between) => {
+      const served = ['device-user', 'ok', between ? 2 : 1]
+      // Once the host read the authorization as not valid, the channel ended, and an authorization that is back does not revive it.
+      if (invalid.includes(state)) return ['HOST_BINDING_CHANGED', 'HOST_BINDING_CHANGED', between ? 1 : 0]
+      return served
+    }
+    // A channel whose account the read cleared is closed with it: the CLI's call cannot reach it, and the caller's finish names no task.
+    const closed = ['HOST_UNAVAILABLE', 'HOST_TASK_EXPIRED', 0]
+    const expected = ['a browser session', 'an audited background read'].flatMap(path => [...invalid.map(state => [state, false]), ['expired', true], ['active', false], ['unavailable', false]].map(([state, back]) => {
+      const [cli, finish, business] = path === 'a browser session' && ['revoked', 'disabled'].includes(state) ? closed : ended(path, state, back, false)
+      return { path, state, back, between: false, answer: 'issued', identity: [path === 'a browser session' ? 1 : 0, path === 'a browser session' ? 1 : 0, 0], cli, finish, business, asked: [0, 0], tasks: 0, after: ['device-user', 1] }
+    }))
+    // Between two requests of one call: the first was sent already and is answered; the second is not sent once the host read the authorization as not valid meanwhile.
+    for (const [state, back, cli, finish, business] of [['expired', false, 'HOST_BINDING_CHANGED', 'HOST_BINDING_CHANGED', 1], ['none', false, 'HOST_BINDING_CHANGED', 'HOST_BINDING_CHANGED', 1], ['active', false, 'device-user+device-user', 'ok', 2]]) {
+      expected.push({ path: 'a browser session', state, back, between: true, answer: 'issued', identity: [1, 1, 0], cli, finish, business, asked: [0, 0], tasks: 0, after: ['device-user', 1] })
+    }
+    // Every case, one line each, so that a failure says which case ended how.
+    assert.deepEqual(report.dispatch, expected, report.dispatch.map(row => [row.path === 'a browser session' ? 'session' : 'audited', row.state, row.back, row.between ? 'between' : 'first',
+      JSON.stringify(row.cli), row.finish, row.business, ...(row.error ? ['ERROR ' + row.error] : [])].join(' | ')).join('\n'))
 
     // Eleven login pages more than before: the accounts the user adds at the end, one on each site; eight for the
     // accounts the S02-R4 blocks add; one for the account the S02-R5 block adds. The other manual sign-ins are made in

@@ -39,7 +39,12 @@ function connectAdvice(state, name) {
 /** What the page says of a reconnect request. Judged on the status read once
  * the request ended: the website, its account and the unified login come from
  * that one read, never from the page as it was before, and the answer alone
- * says neither that the website is connected nor that it is still disconnected. */
+ * says neither that the website is connected nor that it is still disconnected.
+ * A connected answer is a connection only where the read shows the unified
+ * login valid and the account the host published for that request, by the
+ * reference the page already knows it by, selected now. Judged again on every
+ * status the page reads later: a success a newer read no longer confirms is
+ * not shown any more. */
 export function reconnectOutcome({ answer, status, site, name }) {
   const unverified = '未能核实「' + name + '」的连接结果，请刷新状态后检查。'
   // The status could not be read, or a newer read replaced it: nothing is known about the website now.
@@ -48,9 +53,14 @@ export function reconnectOutcome({ answer, status, site, name }) {
   // The answer is for this website.
   const result = answer?.site === site ? answer.status : undefined
   if (result === 'connected') {
-    // Said to be connected only where the status read shows the account it connected.
-    if (row.browserProfile && row.disconnected !== true) return { tone: 'notice', text: '已使用统一登录连接「' + name + '」。' }
-    return { tone: 'error', text: '未能核实「' + name + '」的连接结果：刷新后该网站没有当前账号，请刷新状态后检查。' }
+    // An account may have been published, but it is good only while the unified login is: as the page reads it now.
+    const state = status.device?.state
+    if (state !== 'active') return { tone: 'error', text: '未能核实「' + name + '」的连接结果：刷新后 OA 统一登录' + describeDevice(state)[0] + '，请恢复后刷新状态检查。' }
+    if (!row.browserProfile) return { tone: 'error', text: '未能核实「' + name + '」的连接结果：刷新后该网站没有当前账号，请刷新状态后检查。' }
+    if (answer.browserProfile === row.browserProfile && row.disconnected !== true) return { tone: 'notice', text: '已使用统一登录连接「' + name + '」。' }
+    // An account chosen meanwhile is named. An answer that names no account, or another one, confirms nothing about the account selected now.
+    if (typeof answer.browserProfile === 'string') return { tone: 'error', text: '「' + name + '」的账号已变化，当前为' + row.accountLabel + '，未用统一登录重新连接。' }
+    return { tone: 'error', text: '未能核实「' + name + '」的连接结果：无法确认当前为' + row.accountLabel + '的账号是本次连接发布的账号，请刷新状态后检查。' }
   }
   // An account the user chose meanwhile is named, whatever the request was answered.
   if (row.browserProfile) return { tone: 'error', text: '「' + name + '」的账号已变化，当前为' + row.accountLabel + '，未用统一登录重新连接。' }
@@ -110,7 +120,8 @@ function SiteAccounts({ entry, busy, change, reconnect }) {
 export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  // A reconnect the last status confirmed: its answer, kept to be judged again on every status the page reads afterwards.
+  const [connected, setConnected] = useState(null)
   const [busy, setBusy] = useState('')
   const [dialog, setDialog] = useState(null)
   const request = useRef(0)
@@ -175,7 +186,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   if (!api?.siteAuthControl) return null
   const act = async (key, work) => {
     setBusy(key)
-    setNotice('')
+    setConnected(null)
     try {
       const result = await work()
       await refresh(false)
@@ -226,7 +237,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
       return
     }
     setBusy(entry.site)
-    setNotice('')
+    setConnected(null)
     try {
       const result = await api.siteAuthControl(action, { site: entry.site, ...(account ? { browserProfile: account.browserProfile } : {}) })
       const next = await refresh(false)
@@ -256,17 +267,21 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
       return
     }
     setBusy(entry.site)
-    setNotice('')
+    setConnected(null)
     try {
       // The request is sent with the page as it is. Whatever is said of it comes from the one status read once the request has ended: a read a newer one replaced says nothing, and the newer one has ended before anything is said.
       const answer = await api.siteAuthControl('reconnect_site', { site: entry.site }).catch(() => null)
       const status = await refresh(false)
       await settled()
       const outcome = reconnectOutcome({ answer, status, site: entry.site, name: entry.name })
-      if (outcome.tone === 'notice') setNotice(outcome.text)
+      // The answer is kept with what the host gave for it: the success is judged again on every status the page reads afterwards.
+      if (outcome.tone === 'notice') setConnected({ answer, site: entry.site, name: entry.name })
       else setError(outcome.text)
     } finally { setBusy('') }
   }
+  // A connection is said as long as the status the page has confirms it.
+  const connection = connected && reconnectOutcome({ ...connected, status })
+  const notice = connection?.tone === 'notice' ? connection.text : ''
   return (
     <div className="settings-group website-connections">
       {device && (

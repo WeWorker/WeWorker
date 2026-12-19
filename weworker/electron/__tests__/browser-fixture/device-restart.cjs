@@ -15,8 +15,13 @@
 // disconnected the site (S02-R5). A request to reconnect a site whose first
 // read of the authorization was still waiting when the host closed, or when a
 // confirmed logout ended the authorization, connects nothing: the next process
-// finds the site as the user left it. Synthetic identities only; only booleans,
-// counts and synthetic names are reported.
+// finds the site as the user left it. A revocation that a query reads in a
+// process of its own ends that query and the old binding: the account of the
+// first identity is not rebuilt for the identity that authorizes next, and the
+// next process finds no account of the old one, a marker left in the old
+// partition still there, and a new query served in an account of its own
+// (S02-R6). Synthetic identities only; only booleans, counts and synthetic
+// names are reported.
 //   node weworker/electron/__tests__/browser-fixture/device-restart.cjs
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -27,7 +32,11 @@ const { createServer } = require('node:http')
 const { setTimeout: delay } = require('node:timers/promises')
 const { promisify } = require('node:util')
 const desktop = path.resolve(__dirname, '../../..')
-const stages = ['seed', 'disconnect', 'browse', 'revoked', 'active', 'off', 'unavailable', 'disconnected-drawer', 'disconnected-query', 'keep-unselected', 'keep-unselected-older', 'wait-then-close', 'wait-then-logout', 'kept-disconnected', 'older-kept-disconnected', 'after-wait-close', 'after-wait-logout', 'reconnect', 'reopen']
+const stages = ['seed', 'disconnect', 'browse', 'revoked', 'active', 'off', 'unavailable', 'disconnected-drawer', 'disconnected-query', 'keep-unselected', 'keep-unselected-older', 'wait-then-close', 'wait-then-logout', 'kept-disconnected', 'older-kept-disconnected', 'after-wait-close', 'after-wait-logout', 'reconnect', 'reopen',
+  // S02-R6: a revocation a query reads in a process of its own, then the next process.
+  'revoke-then-query', 'revoked-isolation']
+// What a page of the first identity leaves in the partition of its account.
+const marker = ['fixture-marker', 'left-by-first-identity']
 
 // The site: its exchange follows the ticket of the partition that asks, and the
 // session it sets survives the process. Requests are counted per signed-in name.
@@ -85,6 +94,9 @@ async function launch() {
     'after-wait-logout': { shown: null, refused: true, tickets: 0, accounts: 0, kept: false },
     // A page browsed anonymously in a process of its own. The next one starts with a valid authorization and navigates the drawer first: the page is asked without a ticket, then signed in.
     reopen: { shown: 'device-user', refused: false, tickets: 1, accounts: 1, kept: false, probed: 1 },
+    // The first identity's account, with a marker in its partition, and a query of a process of its own that read the revocation. The next one starts cold with the authorization still revoked: no account of the old one, a query the user makes now renewed by one confirmation in an account of its own, which the drawer shows in a partition that never saw the marker; the old partition keeps its data.
+    'revoked-isolation': { shown: 'other', refused: false, tickets: 2, accounts: 1, kept: false, query: 'issued', consents: 1,
+      extra: { accountsBefore: 0, samePartition: false, markerHere: null, oldShown: 'device-user', oldMarker: marker[1] } },
   }
   const results = []
   for (const [stage, want] of Object.entries(expected)) {
@@ -95,25 +107,31 @@ async function launch() {
     Object.assign(env, { HOME: home, USERPROFILE: home, WEWORKER_METRICS_TEST_BUILD: '1', WEWORKER_DISABLE_LOGIN_ITEM: '1',
       WEBCLI_METRICS_UPLOAD: 'off', DEVICE_RESTART_DIR: home })
     const local = await site()
-    const run = async name => {
+    const run = async (name, extra = {}) => {
       const { stdout } = await promisify(require('node:child_process').execFile)(require('electron'), [__filename], {
-        env: { ...env, DEVICE_RESTART_ORIGIN: local.origin, DEVICE_RESTART_STAGE: name }, timeout: 150000, windowsHide: true })
+        env: { ...env, DEVICE_RESTART_ORIGIN: local.origin, DEVICE_RESTART_STAGE: name, ...extra }, timeout: 150000, windowsHide: true })
       return JSON.parse(stdout.trim().split('\n').at(-1))
     }
-    // What ran in processes of its own before the cold start: the anonymous browse; the proved device session; the user's disconnect of it; or the independent account the user disconnected beside the managed one.
-    const earlier = stage.startsWith('after-wait') ? 3 : stage === 'reopen' ? 1 : stage === 'reconnect' || stage.startsWith('disconnected') || stage === 'kept-disconnected' || stage === 'older-kept-disconnected' ? 2 : 1
+    // What ran in processes of its own before the cold start: the anonymous browse; the proved device session; the user's disconnect of it; the independent account the user disconnected beside the managed one; or the revocation a query read.
+    const earlier = stage.startsWith('after-wait') ? 3 : stage === 'revoked-isolation' ? 2 : stage === 'reopen' ? 1 : stage === 'reconnect' || stage.startsWith('disconnected') || stage === 'kept-disconnected' || stage === 'older-kept-disconnected' ? 2 : 1
     try {
       let seenBefore = 0
       if (stage === 'reopen') await run('browse')
       else {
-        const seed = await run('seed')
+        // The seed leaves a marker in the partition of the first identity's account where the next stage looks for it.
+        const seed = await run('seed', stage === 'revoked-isolation' ? { DEVICE_RESTART_MARKER: '1' } : {})
         assert.equal(seed.proved, true, JSON.stringify(seed))
+        if (stage === 'revoked-isolation') {
+          // A query reads a revocation in a process of its own: it is refused, with no confirmation, and the old account is not rebuilt.
+          const ended = await run('revoke-then-query')
+          assert.deepEqual([ended.answer, ended.consents, ended.accounts, ended.onOld], ['HOST_BINDING_CHANGED', 0, 0, false], JSON.stringify(ended))
+        }
         if (stage.startsWith('after-wait')) {
           await run('disconnect')
           const waited = await run(stage === 'after-wait-close' ? 'wait-then-close' : 'wait-then-logout')
           assert.notEqual(waited.answer, 'connected', JSON.stringify(waited))
           assert.deepEqual([waited.accounts, waited.disconnected], [0, true], JSON.stringify(waited))
-        } else if (earlier === 2 && stage !== 'kept-disconnected' && stage !== 'older-kept-disconnected') await run('disconnect')
+        } else if (earlier === 2 && stage !== 'kept-disconnected' && stage !== 'older-kept-disconnected' && stage !== 'revoked-isolation') await run('disconnect')
         if (stage === 'kept-disconnected') assert.equal((await run('keep-unselected')).prepared, true)
         if (stage === 'older-kept-disconnected') assert.equal((await run('keep-unselected-older')).prepared, true)
       }
@@ -125,15 +143,15 @@ async function launch() {
       assert.equal(Boolean(result.refused), want.refused, JSON.stringify(report))
       if (want.refused) assert.match(result.refused, /核实或选择账号/)
       assert.equal(result.query ?? null, want.query ?? null, JSON.stringify(report))
-      // A valid authorization recovers silently, and so do a reconnect and a reopen; nothing else issues a ticket or a prompt.
-      assert.deepEqual([result.tickets, result.consents], [want.tickets, 0], JSON.stringify(report))
+      // A valid authorization recovers silently, and so do a reconnect and a reopen; nothing else issues a ticket or a prompt. The query of a cold start after a revocation renews it by one confirmation of the user's.
+      assert.deepEqual([result.tickets, result.consents], [want.tickets, want.consents ?? 0], JSON.stringify(report))
       if (want.reconnect) assert.equal(result.reconnect, want.reconnect, JSON.stringify(report))
       if (want.probed !== undefined) assert.equal(result.probed, want.probed, JSON.stringify(report))
       if (want.extra) assert.deepEqual(result.extra, want.extra, JSON.stringify(report))
       assert.deepEqual([result.accounts, result.kept], [want.accounts, want.kept], JSON.stringify(report))
       // The old identity page never loads first. Nothing asks with its session
-      // unless a valid authorization has proved the candidate first.
-      assert.equal(stale() > 0, ['active', 'reconnect', 'reopen', 'kept-disconnected', 'older-kept-disconnected'].includes(stage), JSON.stringify(report))
+      // unless a valid authorization has proved the candidate first. After a revocation a query read, one page of the old partition is loaded to read the marker it keeps: that page carries the old identity's session, and is the proof the partition kept it.
+      assert.equal(stale() > 0, ['active', 'reconnect', 'reopen', 'kept-disconnected', 'older-kept-disconnected', 'revoked-isolation'].includes(stage), JSON.stringify(report))
       results.push({ ...report, processes: earlier + 1 })
     } finally { local.close() }
   }
@@ -166,7 +184,9 @@ async function child() {
   const send = win.webContents.send.bind(win.webContents)
   win.webContents.send = (...args) => { messages.push(JSON.stringify(args)); return send(...args) }
   await win.loadURL('data:text/html,<body></body>')
-  const f = { state: ['revoked', 'kept-disconnected', 'older-kept-disconnected'].includes(stage) ? 'revoked' : stage === 'unavailable' ? 'unavailable' : stage === 'browse' ? 'none' : 'active',
+  const f = { state: ['revoked', 'kept-disconnected', 'older-kept-disconnected', 'revoke-then-query', 'revoked-isolation'].includes(stage) ? 'revoked' : stage === 'unavailable' ? 'unavailable' : stage === 'browse' ? 'none' : 'active',
+    // The identity the next authorization names: another one after a revocation a query read.
+    subject: ['revoke-then-query', 'revoked-isolation'].includes(stage) ? 'other' : 'device-user',
     tickets: 0, consents: 0, probed: 0, reads: 0, statusHold: undefined, statusTaken: undefined, response: 0 }
   const service = await createDesktopBrowserService({
     // The dialogs of the device flow are answered by the fixture, never shown.
@@ -192,7 +212,7 @@ async function child() {
         async open() {
           f.tickets++
           // A persistent ticket, as the pinned issuer sets it.
-          return { cookies: [{ url: origin + '/', name: 'login', value: 'device-user', path: '/', expirationDate: Date.now() / 1000 + 1800 }],
+          return { cookies: [{ url: origin + '/', name: 'login', value: f.subject, path: '/', expirationDate: Date.now() / 1000 + 1800 }],
             names: ['login'], share: true,
             async establish({ navigate }) { await navigate(origin + '/exchange') },
             async verify(request) { return JSON.parse((await request(origin + '/who', {})).body).user || undefined } }
@@ -246,11 +266,63 @@ async function child() {
       drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
       const opened = await visit()
       assert.equal(opened.shown, 'device-user')
+      if (process.env.DEVICE_RESTART_MARKER === '1') {
+        // The first identity leaves a marker in the partition of its account, and the storage is given time to write it before this process ends.
+        await opened.page.executeJavaScript('localStorage.setItem(' + JSON.stringify(marker[0]) + ',' + JSON.stringify(marker[1]) + ')')
+        await delay(6000)
+      }
       // Flush the storage, then exit: the next process starts cold.
       await opened.page.session.cookies.flushStore()
       // The managed account the next process must or must not reuse.
       fs.writeFileSync(path.join(dir, 'managed'), (await service.siteAuth('status', {})).sites[0].browserProfile)
       console.log(JSON.stringify({ stage, proved: true, tickets: f.tickets }))
+      return
+    }
+    if (stage === 'revoke-then-query') {
+      // The seed left the first identity's managed account, with a marker in its partition. The authorization is revoked, and a query reads it: the next authorization names another identity.
+      // The records are read as stored before the query, as a status read would be the first to learn of the revocation. This process ends there.
+      const managed = fs.readFileSync(path.join(dir, 'managed'), 'utf8')
+      const { websiteAccounts } = await load('weworker/electron/browser-accounts.js')
+      // The records are read from the file each time, as the host keeps its own copy in memory.
+      const stored = () => websiteAccounts(path.join(dir, 'website-host'), 'public')
+      assert.equal(stored().isManaged(site.name, managed), true)
+      const read = f.statusHold = Promise.withResolvers()
+      const reads = f.reads
+      const lease = post({ sessionId: 'first', taskId: randomUUID(), tool: 'example.com.read', toolId: 'example.com.read', args: {},
+        origins: [origin], pageHosts: [origin], digest: site.digest, runner: 'background', write: false }).then(value => value, error => error)
+      for (let n = 0; n < 100 && f.reads === reads; n++) await delay(40)
+      assert.ok(f.reads > reads, 'the query asked for the authorization')
+      read.resolve()
+      const answered = await lease
+      if (!answered.error) await post({ release: answered.id })
+      const left = stored().describe(site.name, () => 'unknown')
+      console.log(JSON.stringify({ stage, answer: answered.error?.code ?? 'issued', consents: f.consents, accounts: left.accounts.length, onOld: left.browserProfile === managed }))
+      return
+    }
+    if (stage === 'revoked-isolation') {
+      // Cold, with the authorization still revoked. The first read of it is the settings page's: an account of the old binding, should one be left, ends with it.
+      const managed = fs.readFileSync(path.join(dir, 'managed'), 'utf8')
+      const before = (await service.siteAuth('status', {})).sites[0]
+      // A query the user makes now renews the authorization by a confirmation of its own, and the identity that confirms gets an account of its own.
+      const asked = await query()
+      drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
+      const opened = await visit()
+      // The marker as a page of the old partition sees it: one page of the site is loaded in that partition and closed at once.
+      const { EmbeddedTask } = await load('weworker/electron/embedded-browser.js')
+      const { digest } = await load('weworker/electron/browser-session.js')
+      const reader = new EmbeddedTask({ electron, scope: sdk.scopedBrowserUrl, isCurrent: () => false,
+        grant: { profile: 'public', accountId: managed, origins: [origin], pageHosts: [origin], tool: 'fixture.marker' } })
+      reader.signal = new AbortController().signal
+      let old
+      try {
+        await reader.navigate(origin + '/')
+        old = [await reader.contents.executeJavaScript('document.querySelector("h1").textContent'), await reader.contents.executeJavaScript('localStorage.getItem(' + JSON.stringify(marker[0]) + ')')]
+      } finally { reader.release() }
+      const row = (await service.siteAuth('status', {})).sites[0]
+      console.log(JSON.stringify({ stage, shown: opened.shown, refused: opened.refused, tickets: f.tickets, consents: f.consents, probed: f.probed,
+        accounts: row.accounts.length, kept: row.browserProfile === managed, query: asked,
+        extra: { accountsBefore: before.accounts.length, samePartition: electron.session.fromPartition('persist:website-' + digest(['public', managed])) === opened.page?.session,
+          markerHere: opened.page ? await opened.page.executeJavaScript('localStorage.getItem(' + JSON.stringify(marker[0]) + ')') : null, oldShown: old[0], oldMarker: old[1] } }))
       return
     }
     if (stage === 'disconnect') {
@@ -346,7 +418,8 @@ async function child() {
       const before = (await service.siteAuth('status', {})).sites[0]
       assert.deepEqual([before.accounts.length, before.disconnected, before.deviceReconnect], [0, true, true])
       const reconnect = await service.siteAuth('reconnect_site', { site: site.name })
-      assert.deepEqual(reconnect, { site: site.name, status: 'connected' })
+      // The answer names the account it published, which is the one selected now.
+      assert.deepEqual([reconnect.site, reconnect.status, reconnect.browserProfile === (await service.siteAuth('status', {})).sites[0].browserProfile], [site.name, 'connected', true])
       drawer = createBrowserDrawer(electron, win, () => sites, (url, changed, current) => service.bindDrawer(url, changed, current))
       const opened = await visit()
       const row = (await service.siteAuth('status', {})).sites[0]

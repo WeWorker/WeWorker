@@ -3,8 +3,8 @@ import { fail } from './browser-session.js'
 // The deployment owns the credential. Only a scoped read function can cross
 // into a task, never CLI output, request headers or an authenticated profile.
 // What a read of the authorization said is reported as it was read, valid or
-// not, together with the operations that asked for that read; a confirmed
-// revocation or a disabled device additionally ends managed accounts, and what
+// not, and whether it ended the managed accounts, a confirmed revocation or a
+// disabled device, together with the operations that asked for that read; what
 // the host concludes from any other read is its own.
 export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
   if (!driver) return null
@@ -12,10 +12,14 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
   const expired = code => code === 'HOST_DEVICE_EXPIRED' || code === 'HOST_DEVICE_REVOKED'
   let revoked = ''
   // Managed sessions end only on confirmed revocation or a disabled device.
+  // Whether this read was the one that ended them is told with it: the host
+  // decides what may go on after a read that did, and what may not.
   const observe = state => {
-    if (revoked === state) return
+    if (revoked === state) return false
     revoked = ['revoked', 'disabled'].includes(state) ? state : ''
-    if (revoked) onRevoked?.(state)
+    if (!revoked) return false
+    onRevoked?.(state)
+    return true
   }
   let checking
   let pending
@@ -33,10 +37,10 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
       read.readers.add(reader)
       const state = await read
       const known = ['active', 'expired', 'none', 'revoked', 'disabled', 'missing', 'update'].includes(state) ? state : 'unavailable'
-      observe(known)
+      const ended = observe(known)
       if (!read.told) {
         read.told = true
-        onStatus?.(known, [...read.readers])
+        onStatus?.(known, [...read.readers], ended)
       }
       return { state: known }
     } catch { return { state: 'unavailable' } }
@@ -74,8 +78,8 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
         const drawer = openConsent?.(current)
         try {
           const state = knownState ?? await driver.status()
-          // A state read here and not through status() is reported all the same: no operation of the host asked for that read.
-          if (knownState === undefined) onStatus?.(state, [])
+          // A state read here and not through status() is observed and reported all the same: no operation of the host asked for that read.
+          if (knownState === undefined) onStatus?.(state, [], observe(state))
           signal.throwIfAborted()
           if (state === 'active') return
           if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')

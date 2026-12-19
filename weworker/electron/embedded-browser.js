@@ -80,6 +80,15 @@ export class EmbeddedTask {
     this.continue?.()
   }
 
+  // Whether anything may still be asked of the site for this task. A task that
+  // uses the device authorization is asked before each request sent for it,
+  // the first of the CLI and every later one, whether what it began with still
+  // stands: what ended meanwhile is refused before it is sent, never only once
+  // its answer comes back. Any other task is never asked.
+  admit() {
+    if (this.deviceCurrent && !this.deviceCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
+  }
+
   // A trusted host may install a device-provided login state into this task's
   // isolated partition. Chromium alone decides which requests carry it. Page
   // scripts cannot read it and adapters never receive any cookie from it,
@@ -168,6 +177,8 @@ export class EmbeddedTask {
   }
 
   async navigate(value) {
+    // A page load asks the site as a request does.
+    this.admit()
     const url = this.validate(value)
     const page = this.createPage()
     const deadline = Date.now() + 15000
@@ -192,6 +203,8 @@ export class EmbeddedTask {
     const revision = this.revision
     const check = () => {
       this.signal.throwIfAborted()
+      // Each step asked of a page between requests is a request of the site as well.
+      this.admit()
       if (this.violation) fail(this.violation, 'Navigation declined.')
       if (this.released || !page || page !== this.contents || page.isDestroyed() || this.revision !== revision) {
         fail('HOST_DOCUMENT_CHANGED', 'The active document changed.')
@@ -212,6 +225,8 @@ export class EmbeddedTask {
   }
 
   async helper(action, payload, grant, check = () => this.assertPage()()) {
+    // Every helper is a request of the site, or a step before one.
+    this.admit()
     if (this.official && (action !== 'cookies_get' || payload.url !== this.official.origin + '/')) {
       fail('HOST_SCOPE_DENIED', '此工具只能核实指定网站身份。')
     }
@@ -293,6 +308,8 @@ export class EmbeddedTask {
     if (this.released || this.phase !== 'running') fail('HOST_BUSY', 'This task is not ready.')
     if (grant.resumed && !this.isCurrent()) fail('HOST_BINDING_CHANGED', '登录后任务已变化。')
     this.signal = signal
+    // Before anything is dispatched for this request of the channel.
+    this.admit()
     if (this.official && (message.operation !== 'adapter.helper' || !this.isCurrent())) fail('HOST_SCOPE_DENIED', '此工具仅支持后台读取。')
     const dispatch = async () => {
       if (this.deviceRead && message.operation !== 'adapter.helper') {
