@@ -49,6 +49,8 @@ export function websiteAccounts(directory, profile) {
           seen.add(item.id)
         }
         if (record.selected !== '' && !seen.has(record.selected)) invalid()
+        // A record from before the flag below existed shows a site that was connected and selects nothing. It is read as one the user disconnected, never as one that may sign in by itself once its last account is gone.
+        if (record.sequence && !record.selected && record.declined === undefined) record.declined = true
         records.set(site, record)
       }
     } catch { invalid() }
@@ -193,9 +195,16 @@ export function websiteAccounts(directory, profile) {
       const record = read(site)
       if (!record.entries.some(entry => entry.id === id && (entry.device === true || entry.temporary === true))) return
       const entries = record.entries.filter(entry => entry.id !== id)
-      save(site, entries.length ? { ...record, entries, selected: record.selected === id ? '' : record.selected }
-        : record.selected === id ? empty()
-          : record.declined === true ? { sequence: record.sequence, selected: '', entries: [], declined: true } : empty())
+      // Accounts of the site stay. The site is as it was, without the one forgotten and without a selection if that was it.
+      if (entries.length) {
+        save(site, { ...record, entries, selected: record.selected === id ? '' : record.selected })
+        return
+      }
+      // Nothing is left. The forgotten account was the selected one: the site starts over, as no user disconnected it.
+      if (record.selected === id) return save(site, empty())
+      // Nothing was selected. One the user disconnected stays that; any other starts over.
+      if (record.declined === true) return save(site, { sequence: record.sequence, selected: '', entries: [], declined: true })
+      save(site, empty())
     },
     describe(site, state) {
       const record = read(site)

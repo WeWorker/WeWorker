@@ -197,3 +197,44 @@ test('the device bindings of a site are every managed entry, selected or not', (
   assert.equal(accounts.active(site), own)
   assert.deepEqual(accounts.deviceEntries(site), [])
 })
+
+test('a record from before the disconnect was flagged reads as a site the user disconnected and stays that when the host forgets the managed account it kept; a site never connected, one with an account selected and one only the host cleared do not', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-older-record-'))
+  // The record of one site as stored, changed by `edit` and written back.
+  const stored = (name, edit) => {
+    const [file] = fs.readdirSync(root)
+    const target = path.join(root, file)
+    const data = JSON.parse(fs.readFileSync(target, 'utf8'))
+    edit(data.records.find(([site]) => site === name)[1])
+    fs.writeFileSync(target, JSON.stringify(data))
+  }
+  const accounts = websiteAccounts(root, 'public')
+  const managed = accounts.pending(site), own = accounts.pending(site)
+  accounts.verify(site, managed, 'subject', { device: true })
+  accounts.verify(site, own, 'manual')
+  // The user disconnected the selected independent account; the managed one the site keeps is not selected.
+  accounts.select(site, own)
+  accounts.disconnect(site, own)
+  // As an earlier version stored it: with nothing that says the user disconnected the site.
+  stored(site, record => { assert.equal(record.selected, ''); delete record.declined })
+  const state = () => 'unknown'
+  const older = websiteAccounts(root, 'public')
+  assert.deepEqual([older.describe(site, state).disconnected, older.unconnected(site), older.deviceEntries(site)], [true, false, [managed]])
+  assert.throws(() => older.active(site), denied)
+  // The host forgets the managed account the site kept, as a revocation does: the site stays one the user disconnected.
+  older.forget(site, managed)
+  const again = websiteAccounts(root, 'public')
+  assert.deepEqual([again.describe(site, state).disconnected, again.unconnected(site)], [true, false])
+  assert.throws(() => again.active(site), denied)
+  // A site no account was ever connected to.
+  assert.deepEqual([again.describe('never.example', state).disconnected, again.unconnected('never.example')], [false, true])
+  // A site with an account selected.
+  const chosen = again.pending('chosen.example')
+  assert.equal(again.verify('chosen.example', chosen, 'subject', { device: true }), true)
+  const selected = websiteAccounts(root, 'public')
+  assert.deepEqual([selected.describe('chosen.example', state).disconnected, selected.active('chosen.example')], [false, chosen])
+  // A site the user never disconnected, whose selected account the host alone clears: it starts over, as before.
+  selected.forget('chosen.example', chosen)
+  const cleared = websiteAccounts(root, 'public')
+  assert.deepEqual([cleared.describe('chosen.example', state).disconnected, cleared.unconnected('chosen.example')], [false, true])
+})

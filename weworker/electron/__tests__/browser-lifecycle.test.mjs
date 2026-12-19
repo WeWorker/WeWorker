@@ -41,7 +41,12 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
     independent: false, alone: [], refuse: [],
     // A hold inside the first read of the authorization (S02-R4), and, read
     // one per call, the holds of the identity reads of one proof.
-    statusHold: undefined, reads: 0, verifyQueue: undefined }
+    statusHold: undefined, reads: 0, verifyQueue: undefined,
+    // An issuer that verifies the grant when it opens one and asks for no
+    // status itself (S02-R5), a hold inside the exchange a candidate follows,
+    // inside the ticket of an audited background read, and inside the making
+    // of a task's channel.
+    issuer: false, exchangeHold: undefined, auditedHold: undefined, channelHold: undefined }
   f.electron = { session: { fromPartition(partition) {
     partitions.push(partition)
     const jar = f.jars.get(partition) || (f.jars.set(partition, new Map()), f.jars.get(partition))
@@ -55,6 +60,7 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
         if (f.unreadable === partition && pathname === '/who') return new Response('<html>unavailable</html>', { status: 503 })
         if (pathname === '/exchange') {
           f.exchanges++
+          await f.exchangeHold?.promise
           const user = (!f.sticky || !jar.has('site')) && jar.has('login') ? jar.get('login') : jar.get('site')
           if (user && !f.noExchange) jar.set('site', user)
           return new Response('{}')
@@ -120,15 +126,28 @@ function lifecycleFixture({ names = ['example.com'], jars, stateDir } = {}) {
   const refused = (site, grant) => {
     if (f.refuse.includes(grant.toolId)) throw Object.assign(Error('package'), { code: 'HOST_BINDING_CHANGED' })
   }
+  // The hold of the authorization read that a read has taken already.
+  let consumed
   f.identity = {
-    status: async () => { f.reads++; await f.statusHold?.promise; return f.state }, fingerprint: async () => '0123456789abcdef',
+    get verifiesGrantOnOpen() { return f.issuer === true || undefined },
+    // The state as it was when the read began, as a read still in flight keeps
+    // its result. A hold applies to the first read that finds it alone: one
+    // asked for afterwards, as a logout asks, is answered.
+    status: async () => {
+      const state = f.state
+      f.reads++
+      const hold = f.statusHold !== consumed ? f.statusHold : undefined
+      consumed = f.statusHold
+      await hold?.promise
+      return state
+    }, fingerprint: async () => '0123456789abcdef',
     independent: () => f.independent === true,
     // An audited background read: one ticket per request, never a partition.
     rule: (site, grant) => {
       refused(site, grant)
       return grant.write === false && f.direct.includes(grant.toolId) ? {} : undefined
     },
-    open: async () => { f.audited++; return async () => ({ ok: true, status: 200, redirected: false, headers: {}, url: 'https://example.com/api', body: '{}' }) },
+    open: async () => { f.audited++; await f.auditedHold?.promise; return async () => ({ ok: true, status: 200, redirected: false, headers: {}, url: 'https://example.com/api', body: '{}' }) },
     authorize: async () => { f.consents++; f.state = 'active' },
     logout: async () => { f.state = 'revoked' },
     // Without a command the site alone is asked: only a site whose policy
@@ -152,6 +171,8 @@ async function lifecycleHost(f, { deviceBrowser = true, identity = f.identity, c
   const host = await createDesktopBrowserService({ electron: f.electron, identity, mode: () => f.mode || 'embedded', deviceBrowser,
     profile: 'public', sites: f.sites, stateDir: f.stateDir, userFilesDir: f.stateDir, checkCommand, authorizeTarget,
     sdk: { ...sdk, async createBrowserHost(options) {
+      f.channels = (f.channels || 0) + 1
+      await f.channelHold?.promise
       observed.push([options.invocation.tool, options.driver.session.partition])
       return sdk.createBrowserHost(options)
     } } })
@@ -2201,4 +2222,321 @@ test('S02-R4 a page bound as a temporary browse asks the host again as soon as i
   assert.equal(f.reads - reads, 1)
   f.statusHold.resolve()
   assert.deepEqual([shown(await asked), (await refreshed).device.state], ['fixture', 'active'])
+})
+
+// S02-R5: the device authorization is one thing for every operation that uses
+// it, a query alike. Once the host has read it as not valid, a proof that
+// still waits on it ends, and nothing it produces is published or delivered.
+// The first authorization, and the renewal a query asks for itself, go on.
+
+// The account records as stored, changed by `edit` and written back: a record as an earlier version wrote one.
+const stored = (f, edit) => {
+  const file = path.join(f.stateDir, 'accounts-' + digest('public') + '.json')
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+  edit(data)
+  fs.writeFileSync(file, JSON.stringify(data))
+}
+
+test('S02-R5 a query still proving an identity when the host reads the authorization as not valid delivers no channel and publishes no account: on either path, wherever it waits, and though the authorization is back already', async t => {
+  const seen = []
+  const invalid = ['none', 'expired', 'revoked', 'disabled', 'missing', 'update']
+  // Each case holds one wait of a query, with an issuer that verifies the grant itself and so leaves the query no read of its own, and has the settings page read the authorization meanwhile.
+  const run = async (path, stage, state, back) => {
+    const names = ['example.com', 'example.org']
+    const f = lifecycleFixture({ names })
+    f.issuer = true
+    // An audited background read serves a command the provider has no browser session for.
+    if (path === 'an audited background read') f.plain = f.direct = ['example.com.read']
+    // The case that asks the page needs one browsed anonymously, before any valid authorization.
+    const asks = stage === 'the page is asked'
+    f.state = asks ? 'none' : 'active'
+    const { host, read, release, site, open, observed } = await lifecycleHost(f, { checkCommand: async () => false })
+    t.after(() => { unhold(f); host.close() })
+    let page
+    if (asks) {
+      page = await open()
+      page.drawer.close()
+      f.state = 'active'
+    }
+    // An account of another site, proved and selected.
+    const beside = await open(names[1])
+    assert.equal(shown(beside), 'fixture')
+    beside.drawer.close()
+    const waits = { 'the page is asked': ['probeHold'], 'the ticket': [path === 'an audited background read' ? 'auditedHold' : 'hold'], 'the exchange': ['exchangeHold'],
+      'the candidate’s read': ['verifyHold'], 'the channel': ['channelHold'] }
+    gate(f, waits[stage][0])
+    const temporary = page?.drawer.accountId
+    const partition = page?.drawer.session.partition
+    const before = { tickets: f.tickets + f.audited, managed: managedWritten(f).length, channels: observed.length }
+    const soFar = [f.probed, f.entered + f.audited, f.exchanges, identityReads(f), f.channels || 0]
+    const reached = {
+      'the page is asked': () => f.probed === soFar[0] + 1, 'the ticket': () => f.entered + f.audited === soFar[1] + 1, 'the exchange': () => f.exchanges === soFar[2] + 1,
+      'the candidate’s read': () => identityReads(f) === soFar[3] + 1, 'the channel': () => (f.channels || 0) === soFar[4] + 1,
+    }
+    const query = settled(read())
+    await until(reached[stage], 'the query waits for ' + stage)
+    // The authorization is not valid, and the settings page reads it.
+    f.state = state
+    assert.equal((await host.siteAuth('status', {})).device.state, state)
+    // It may be back before the old result arrives.
+    if (back) f.state = 'active'
+    unhold(f)
+    const late = await query
+    if (!late.error) await release(late)
+    const row = await site()
+    // How the old query ended, counted before anything else runs.
+    const ended = { answer: late.error?.code ?? 'issued', tickets: f.tickets + f.audited - before.tickets, managed: managedWritten(f).length - before.managed,
+      channels: observed.length - before.channels, tasks: host.tasks().length, accounts: row.accounts.length,
+      selected: row.browserProfile === undefined ? 'none' : row.browserProfile === temporary ? 'the page' : 'another account',
+      temporary: temporary === undefined ? null : websiteAccounts(f.stateDir, 'public').isTemporary(names[0], temporary),
+      page: temporary === undefined ? null : [...f.jars.get(partition)],
+      // A read alone clears nothing; a revocation and a disabled device end the managed bindings, as before.
+      beside: (await site(names[1])).accounts.length }
+    // A query started now, with a valid authorization, is served on either path: one account, one ticket and one channel.
+    f.state = 'active'
+    const since = [f.tickets + f.audited, observed.length]
+    const next = await read()
+    assert.equal(next.error, undefined, JSON.stringify({ path, stage, state, back, ...next, env: undefined }))
+    assert.equal(next.deviceRead, true)
+    await release(next)
+    seen.push({ path, stage, state, back, ...ended,
+      after: [(await site()).accounts.length, f.tickets + f.audited - since[0], observed.length - since[1], host.tasks().length, f.consents] })
+  }
+  // What each case ends with. An audited background read publishes no account, so the query that follows leaves none.
+  const expect = (path, stage, state) => {
+    const asks = stage === 'the page is asked'
+    const common = { path, stage, state, beside: ['revoked', 'disabled'].includes(state) ? 0 : 1, managed: 0, tasks: 0,
+      after: [path === 'an audited background read' ? 0 : 1, 1, 1, 0, 0] }
+    const page = asks ? { page: [] } : { page: null }
+    const kept = asks ? { temporary: true } : { temporary: null }
+    // A state that says nothing about the authorization ends nothing: the query is served, and an anonymous page gives way to the identity.
+    if (!invalid.includes(state)) return { ...common, ...page, answer: 'issued', tickets: 1, channels: 1,
+      accounts: path === 'an audited background read' ? 0 : 1, selected: path === 'an audited background read' ? 'none' : 'another account', temporary: asks ? false : null }
+    // The ticket in flight when the state was read was asked for already; a candidate is exchanged and read in a partition of its own, and a channel is made before either.
+    const [tickets, channels] = { 'the page is asked': [0, 0], 'the ticket': [1, 0], 'the exchange': [1, 1], 'the candidate’s read': [1, 1], 'the channel': [1, 1] }[stage]
+    return { ...common, ...page, ...kept, answer: 'HOST_BINDING_CHANGED', tickets, channels, accounts: asks ? 1 : 0, selected: asks ? 'the page' : 'none' }
+  }
+  for (const [path, stages] of [['a browser session', ['the page is asked', 'the ticket', 'the exchange', 'the candidate’s read', 'the channel']], ['an audited background read', ['the ticket', 'the channel']]]) {
+    for (const stage of stages) {
+      for (const state of [...invalid, 'unavailable']) await run(path, stage, state, false)
+      for (const state of ['expired', 'none']) await run(path, stage, state, true)
+    }
+  }
+  const expected = []
+  for (const [path, stages] of [['a browser session', ['the page is asked', 'the ticket', 'the exchange', 'the candidate’s read', 'the channel']], ['an audited background read', ['the ticket', 'the channel']]]) {
+    for (const stage of stages) {
+      for (const state of [...invalid, 'unavailable']) expected.push({ back: false, ...expect(path, stage, state) })
+      for (const state of ['expired', 'none']) expected.push({ back: true, ...expect(path, stage, state) })
+    }
+  }
+  // Every case, one line each, so that a failure says which case ended how.
+  assert.deepEqual(seen, expected, seen.map(row => [row.path === 'a browser session' ? 'browser' : 'audited', row.stage, row.state, row.back, row.answer, row.tickets, row.managed,
+    row.channels, row.tasks, row.accounts, row.selected, row.beside, row.after.join('/')].join(' | ')).join('\n'))
+  // An independent account is no device operation: a query on it is served while the authorization is not valid, and nothing is asked of the device.
+  const { f, own, host, read, release, observed } = await twoAccounts()
+  t.after(() => host.close())
+  assert.equal((await host.siteAuth('select_account', { site: 'example.com', browserProfile: own })).status, 'selected')
+  f.state = 'expired'
+  assert.equal((await host.siteAuth('status', {})).device.state, 'expired')
+  const own_ = await read()
+  assert.equal(own_.error, undefined, JSON.stringify({ ...own_, env: undefined }))
+  assert.equal(own_.deviceRead, undefined)
+  await release(own_)
+  assert.deepEqual([observed.at(-1)[1] === partitionOf(f, own), f.entered + f.audited, host.tasks().length], [true, 0, 0])
+})
+
+test('S02-R5 a query that renews the authorization itself goes on from it, though the settings page read the same not-valid state in the same read; a read that comes after its ticket ends it', async t => {
+  const f = lifecycleFixture()
+  const { host, read, release, site, observed } = await lifecycleHost(f)
+  t.after(() => { unhold(f); host.close() })
+  // The authorization expired. The query asks for it first, and the settings page joins the read still in flight.
+  f.state = 'expired'
+  gate(f, 'statusHold')
+  const reads = f.reads
+  const query = settled(read())
+  await until(() => f.reads > reads, 'the query asked for the authorization')
+  const refreshed = host.siteAuth('status', {})
+  await delay(20)
+  assert.equal(f.reads - reads, 1)
+  f.statusHold.resolve()
+  assert.equal((await refreshed).device.state, 'expired')
+  const lease = await query
+  assert.equal(lease.error, undefined, JSON.stringify({ ...lease, env: undefined }))
+  assert.equal(lease.deviceRead, true)
+  assert.equal(f.consents, 1)
+  await release(lease)
+  assert.equal((await site()).accounts.length, 1)
+  // The authorization expired again. The next query renews it once more, and the settings page reads it as expired while its ticket is issued: that query ends, and publishes nothing.
+  const before = [f.tickets, f.sets.length, f.consents, observed.length]
+  f.state = 'expired'
+  f.hold = Promise.withResolvers()
+  const next = settled(read())
+  await until(() => f.entered === 2, 'the query asked for its ticket')
+  f.state = 'expired'
+  await host.siteAuth('status', {})
+  f.state = 'active'
+  f.hold.resolve()
+  assert.equal((await next).error?.code, 'HOST_BINDING_CHANGED')
+  // The ticket in flight was asked for already; nothing was installed for the query, and no channel was made.
+  assert.deepEqual([f.tickets - before[0], f.sets.length - before[1], f.consents - before[2], observed.length - before[3], host.tasks().length], [1, 0, 1, 0, 0])
+})
+
+test('S02-R5 the user connects the unified login in the application while a proof of the host still waits: the connection goes through, the old proof ends, and a request made afterwards is served', async t => {
+  const { f, host, site } = await disconnectedSite()
+  t.after(() => { unhold(f); host.close() })
+  // A reconnect proves an account with the authorization as it was, and waits for its ticket.
+  const written = managedWritten(f).length
+  f.hold = Promise.withResolvers()
+  const pending = reconnect(host)
+  await until(() => f.entered === 1, 'the proof began')
+  // The authorization is gone meanwhile, and the user connects again from the settings page: that reads the state itself, opens the confirmation and goes through.
+  f.state = 'none'
+  assert.deepEqual(await host.siteAuth('connect_device', {}), { ok: true })
+  assert.equal(f.consents, 1)
+  f.hold.resolve()
+  assert.equal((await pending).status, 'unverified')
+  assert.deepEqual([(await site()).accounts.length, managedWritten(f).length - written], [0, 0])
+  // A request confirmed afterwards is served.
+  assert.deepEqual(await reconnect(host), { site: 'example.com', status: 'connected' })
+  assert.equal(f.consents, 1)
+})
+
+// S02-R5: a request to reconnect a site belongs to its host from before its
+// first wait, and whatever ends that host or that authorization ends it.
+
+test('S02-R5 a reconnect is the host’s from before its first wait: a host that closes, or a confirmed logout that ends the authorization while the request still reads it, leaves nothing to connect with, there or in a host rebuilt on its data; a confirmation made afterwards connects', async t => {
+  for (const [ending, act, rebuilt] of [
+    ['the host closes', h => h.host.close(), true],
+    ['the authorization is logged out', async h => { h.f.response = 1; assert.deepEqual(await h.host.siteAuth('logout_device', {}), { ok: true }) }, false],
+  ]) {
+    const h = await disconnectedSite()
+    t.after(() => { unhold(h.f); h.host.close() })
+    const { f, host, site, open, read, oldPartition } = h
+    // The request reads the authorization, which was valid when it was asked for.
+    gate(f, 'statusHold')
+    const reads = f.reads
+    const pending = reconnect(host)
+    await until(() => f.reads > reads, 'the authorization was asked for')
+    await act(h)
+    // The authorization is valid again outside the application before the old read is released.
+    f.state = 'active'
+    const before = [f.tickets, f.entered, f.sets.length]
+    unhold(f)
+    const late = await pending
+    assert.notEqual(late.status ?? late.code, 'connected', ending)
+    let row = await site()
+    assert.deepEqual([row.accounts.length, row.disconnected], [0, true], ending)
+    // Nothing was asked for or written for the old request, and the old partition keeps its data.
+    assert.deepEqual([f.tickets - before[0], f.entered - before[1], f.sets.length - before[2], f.jars.get(oldPartition).get('site')], [0, 0, 0, 'fixture'], ending)
+    // A host rebuilt on the same data reads the site as the user left it.
+    let next = h
+    if (rebuilt) { next = await lifecycleHost(f); t.after(() => next.host.close()) }
+    row = await next.site()
+    assert.deepEqual([row.accounts.length, row.disconnected, row.deviceReconnect], [0, true, true], ending)
+    assert.deepEqual([(await next.open()).code, (await settled(next.read())).error?.code, f.tickets - before[0]], ['HOST_ACCOUNT_UNAVAILABLE', 'HOST_ACCOUNT_UNAVAILABLE', 0], ending)
+    // A confirmation made now connects the site, and it serves the drawer and a query.
+    assert.deepEqual(await reconnect(next.host), { site: 'example.com', status: 'connected' }, ending)
+    assert.equal(shown(await next.open()), 'fixture', ending)
+  }
+})
+
+test('S02-R5 a reconnect holds its site from its first read of the authorization: a query, a drawer open and a login started from the settings page are told to wait meanwhile, the user may still choose or disconnect, and once the request is refused the site is free again', async t => {
+  const { f, own, host, site, open, read } = await disconnectedWithAccount()
+  t.after(() => { unhold(f); host.close() })
+  gate(f, 'statusHold')
+  const reads = f.reads
+  const pending = reconnect(host)
+  await until(() => f.reads > reads, 'the authorization was asked for')
+  const before = [f.tickets, f.entered, f.sets.length]
+  assert.equal((await settled(read())).error?.code, 'HOST_BUSY')
+  assert.equal((await open()).code, 'HOST_BUSY')
+  await assert.rejects(host.siteAuth('add_account', { site: 'example.com' }), { code: 'HOST_BUSY' })
+  // The user's choices are not held. Choosing the account the site kept, then disconnecting it, leaves the site as it was and ends the request all the same.
+  assert.equal((await host.siteAuth('select_account', { site: 'example.com', browserProfile: own })).status, 'selected')
+  assert.equal((await host.siteAuth('disconnect', { site: 'example.com', browserProfile: own })).status, 'disconnected')
+  f.statusHold.resolve()
+  assert.equal((await pending).code, 'HOST_BINDING_CHANGED')
+  assert.deepEqual([f.tickets - before[0], f.entered - before[1], f.sets.length - before[2], (await site()).accounts.length], [0, 0, 0, 0])
+  // The site is free: nothing waits any more, and the user's latest choice stands.
+  assert.deepEqual([(await open()).code, (await settled(read())).error?.code], ['HOST_ACCOUNT_UNAVAILABLE', 'HOST_ACCOUNT_UNAVAILABLE'])
+  assert.deepEqual(await reconnect(host), { site: 'example.com', status: 'connected' })
+  assert.equal(shown(await open()), 'fixture')
+})
+
+// S02-R5: a record from before a site's disconnect was flagged still says what
+// it shows, a site the user left without a selection.
+
+test('S02-R5 a record from before the disconnect was flagged keeps the user’s disconnect: the managed account a disconnected site kept is cleared by a revocation and the site stays disconnected, in a host rebuilt on the data and with the authorization back, until the user reconnects it', async t => {
+  const seen = []
+  for (const flagged of [false, true]) {
+    const f = lifecycleFixture()
+    // A managed account, then an independent one the user selects and disconnects: the site keeps the first, unselected.
+    const preset = websiteAccounts(f.stateDir, 'public')
+    const managed = preset.pending('example.com')
+    assert.equal(preset.verify('example.com', managed, 'fixture', { device: true }), true)
+    const own = preset.pending('example.com')
+    assert.equal(preset.verify('example.com', own, 'manual'), true)
+    preset.select('example.com', own)
+    preset.disconnect('example.com', own)
+    // As an earlier version stored it: with nothing to say the user disconnected the site.
+    if (!flagged) stored(f, data => { delete data.records[0][1].declined })
+    let h = await lifecycleHost(f)
+    const hosts = [h.host]
+    t.after(() => { for (const host of hosts) host.close() })
+    let row = await h.site()
+    const first = [row.accounts.length, row.disconnected]
+    // A revocation the status reads clears the managed account the site kept.
+    f.state = 'revoked'
+    await h.host.siteAuth('status', {})
+    row = await h.site()
+    const cleared = [row.accounts.length, row.disconnected, websiteAccounts(f.stateDir, 'public').unconnected('example.com')]
+    // A host rebuilt on the same data, with the authorization back: nothing connects the site by itself.
+    h.host.close()
+    f.state = 'active'
+    h = await lifecycleHost(f)
+    hosts.push(h.host)
+    const before = [f.tickets, f.entered]
+    const opened = await h.open()
+    const queried = await settled(h.read())
+    row = await h.site()
+    const kept = [opened.code ?? 'handed over: ' + shown(opened), queried.error?.code ?? 'issued', f.tickets - before[0], row.accounts.length, row.disconnected, row.deviceReconnect]
+    // Until the user reconnects it: then the drawer and a query use the identity.
+    const again = (await reconnect(h.host)).status
+    const page = await h.open()
+    const query = await h.read()
+    const served = [again, shown(page), query.deviceRead === true]
+    await h.release(query)
+    seen.push({ flagged, first, cleared, kept, served })
+  }
+  assert.deepEqual(seen, [false, true].map(flagged => ({ flagged, first: [1, true], cleared: [0, true, false],
+    kept: ['HOST_ACCOUNT_UNAVAILABLE', 'HOST_ACCOUNT_UNAVAILABLE', 0, 0, true, true], served: ['connected', 'fixture', true] })))
+})
+
+test('S02-R5 choosing an account from an older record, or reconnecting the site, is the user’s own: afterwards a cleanup of the host starts the site over, as the user did not disconnect it', async t => {
+  for (const choice of ['an account is chosen', 'the site is reconnected']) {
+    const f = lifecycleFixture()
+    const preset = websiteAccounts(f.stateDir, 'public')
+    const managed = preset.pending('example.com')
+    assert.equal(preset.verify('example.com', managed, 'fixture', { device: true }), true)
+    const own = preset.pending('example.com')
+    assert.equal(preset.verify('example.com', own, 'manual'), true)
+    preset.select('example.com', own)
+    preset.disconnect('example.com', own)
+    // As an earlier version stored it: with nothing to say the user disconnected the site.
+    stored(f, data => { delete data.records[0][1].declined })
+    const { host, site, open } = await lifecycleHost(f)
+    t.after(() => host.close())
+    if (choice === 'an account is chosen') assert.equal((await host.siteAuth('select_account', { site: 'example.com', browserProfile: managed })).status, 'selected')
+    else assert.equal((await reconnect(host)).status, 'connected')
+    // The user did not disconnect the site: a logout clears its managed account, and the site starts over as before.
+    f.response = 1
+    assert.deepEqual(await host.siteAuth('logout_device', {}), { ok: true })
+    f.response = 0
+    f.state = 'active'
+    const row = await site()
+    assert.deepEqual([row.accounts.length, row.disconnected, websiteAccounts(f.stateDir, 'public').unconnected('example.com')], [0, false, true], choice)
+    const opened = await open()
+    assert.deepEqual([shown(opened), (await site()).accountLabel], ['fixture', '账号 1'], choice)
+    opened.drawer?.close()
+  }
 })

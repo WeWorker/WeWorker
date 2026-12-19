@@ -3,8 +3,9 @@ import { fail } from './browser-session.js'
 // The deployment owns the credential. Only a scoped read function can cross
 // into a task, never CLI output, request headers or an authenticated profile.
 // What a read of the authorization said is reported as it was read, valid or
-// not; a confirmed revocation or a disabled device additionally ends managed
-// accounts, and what the host concludes from any other read is its own.
+// not, together with the operations that asked for that read; a confirmed
+// revocation or a disabled device additionally ends managed accounts, and what
+// the host concludes from any other read is its own.
 export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
   if (!driver) return null
   const renewable = state => ['none', 'expired', 'revoked'].includes(state)
@@ -21,15 +22,22 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
   let controller
   let generation = 0
   let exiting = false
-  const status = async () => {
+  // The authorization as the issuer reports it. A read still in flight is
+  // shared by everything that asks for it meanwhile. The host is told of it
+  // once, with every operation that asked for that read.
+  const status = async reader => {
     if (exiting) return { state: 'disconnecting' }
     if (pending) return { state: 'waiting' }
     try {
-      checking ??= driver.status().finally(() => { checking = undefined })
-      const state = await checking
+      const read = checking ??= Object.assign(driver.status().finally(() => { checking = undefined }), { readers: new Set(), told: false })
+      read.readers.add(reader)
+      const state = await read
       const known = ['active', 'expired', 'none', 'revoked', 'disabled', 'missing', 'update'].includes(state) ? state : 'unavailable'
       observe(known)
-      onStatus?.(known)
+      if (!read.told) {
+        read.told = true
+        onStatus?.(known, [...read.readers])
+      }
       return { state: known }
     } catch { return { state: 'unavailable' } }
   }
@@ -66,8 +74,8 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
         const drawer = openConsent?.(current)
         try {
           const state = knownState ?? await driver.status()
-          // A state read here and not through status() is reported all the same.
-          if (knownState === undefined) onStatus?.(state)
+          // A state read here and not through status() is reported all the same: no operation of the host asked for that read.
+          if (knownState === undefined) onStatus?.(state, [])
           signal.throwIfAborted()
           if (state === 'active') return
           if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
@@ -102,14 +110,15 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
     }
   }
   // One credential per task from the current grant. The pinned issuer may
-  // verify it directly; otherwise a renewable state opens consent once.
-  const issue = async (open, grant, signal, current, attempt) => {
+  // verify it directly; otherwise a renewable state opens consent once. The
+  // operation that asks, `reader`, is told of the state read on its way.
+  const issue = async (open, grant, signal, current, attempt, reader) => {
     const epoch = generation
     const guard = () => {
       if (signal.aborted || !current() || generation !== epoch) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
     }
     const ensureConnected = async () => {
-      const { state } = await status()
+      const { state } = await status(reader)
       guard()
       if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
       if (state !== 'active') {
@@ -149,10 +158,10 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
   // Chromium carries the device login state inside one task partition. The
   // same grant issues it; a failed exchange or identity check is recorded
   // like an expired read and never opens a website login.
-  const issued = async (session, grant, signal, current, attempt) => {
+  const issued = async (session, grant, signal, current, attempt, reader) => {
     if (!session) return
     const { credential, guard } = await issue((signal, attempt) => session.open(signal, attempt),
-      grant, signal, current, attempt)
+      grant, signal, current, attempt, reader)
     const step = run => async (...args) => {
       guard()
       try {
@@ -194,12 +203,12 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
       const rule = typeof driver.rule === 'function' ? driver.rule(site, grant) : undefined
       return Boolean(session || shared || rule)
     },
-    async bind(site, grant, signal, current, attempt = {}) {
+    async bind(site, grant, signal, current, attempt = {}, reader) {
       if (grant.write !== false || grant.runner !== 'background' || !site || !signal) return
       const rule = driver.rule(site, grant)
       if (!rule) return
       const { credential: read, guard } = await issue((signal, attempt) => driver.open(rule, signal, attempt),
-        grant, signal, current, attempt)
+        grant, signal, current, attempt, reader)
       // Some adapters settle independent sections and report partial results.
       // Only a uniformly expired set may reopen consent and repeat the call.
       let mixed = false
@@ -226,9 +235,9 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
         }
       }
     },
-    async browser(site, grant, signal, current, attempt = {}) {
+    async browser(site, grant, signal, current, attempt = {}, reader) {
       if (grant.write !== false || !site || !signal || typeof driver.browserSession !== 'function') return
-      return issued(driver.browserSession(site, grant), grant, signal, current, attempt)
+      return issued(driver.browserSession(site, grant), grant, signal, current, attempt, reader)
     },
     // The provider's own reader of the partition that asks: whether the site
     // itself sees a signed-out page there. No ticket is involved, so asking

@@ -45,7 +45,9 @@ const seen = new Map()
 // A second site of the same host and provider, at localhost: the provider has
 // no browser session and no rule for it, so it never uses the device identity.
 const seenAlone = new Map()
-const answer = (req, res) => {
+// A hold inside the exchange a candidate follows (S02-R5); set by a block, ended by unhold.
+let exchangeHold
+const answer = async (req, res) => {
   const cookie = req.headers.cookie || ''
   const value = name => cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'))?.[1]
   const site = value('site'), login = value('login'), manual = value('manual') ? 'manual' : ''
@@ -56,6 +58,8 @@ const answer = (req, res) => {
   if (kind) order.push([kind, userOf()])
   if (req.url === '/exchange') {
     counts.exchange++
+    // A test may hold the exchange a candidate follows (S02-R5), and act while the host waits for it.
+    await exchangeHold?.promise
     // The site's own session exchange: only its login state enters, never a redirect target.
     // A sticky site keeps the session it issued before.
     const user = sticky && site ? site : login
@@ -166,27 +170,58 @@ async function main() {
       hold: undefined, released: undefined, partitions: [], probeHold: undefined, independent: false,
       // How often the authorization was asked for (S02-R4), a hold inside a read
       // of the identity, and, read one per call, the holds of one proof.
-      reads: 0, readHold: undefined, readQueue: undefined, ...options }
+      reads: 0, readHold: undefined, readQueue: undefined,
+      // A hold inside the first read of the authorization, a hold inside the
+      // making of a task's channel and how many were made (S02-R5), and a
+      // provider with an audited background read in place of a browser session.
+      statusHold: undefined, statusTaken: undefined, channelHold: undefined, channels: 0, audit: false, ...options }
+    exchangeHold = undefined
     service = await createDesktopBrowserService({
       electron: { BaseWindow: electron.BaseWindow, WebContentsView: electron.WebContentsView,
         session: { fromPartition: partition => { f.partitions.push(partition); return electron.session.fromPartition(partition) } },
         dialog: { showMessageBox: async () => ({ response: f.response }) } },
       // The session a task really ran on, to compare it with the one a drawer shows.
-      sdk: { ...sdk, createBrowserHost(options) { used = options.driver.session; return sdk.createBrowserHost(options) } },
+      sdk: { ...sdk, async createBrowserHost(options) {
+        f.channels++
+        // A test may hold the making of the channel, and act while the host waits for it.
+        await f.channelHold?.promise
+        used = options.driver.session
+        return sdk.createBrowserHost(options)
+      } },
       userFilesDir: user, mode: () => f.mode || 'embedded', stateDir: path.join(data, 'state-' + name), sites, deviceBrowser: f.switch !== false,
       identity: f.provider === false ? null : {
         // A provider that verifies the grant when it opens one asks for the status itself nowhere.
         ...(f.direct ? { verifiesGrantOnOpen: true } : {}),
-        status: async () => { f.reads++; return f.state }, fingerprint: async () => '0123456789abcdef',
+        // The state as it was when the read began. A hold applies to the first read that finds it alone: one asked for afterwards, as a logout asks, is answered.
+        status: async () => {
+          const state = f.state
+          f.reads++
+          const hold = f.statusHold !== f.statusTaken ? f.statusHold : undefined
+          f.statusTaken = f.statusHold
+          await hold?.promise
+          return state
+        }, fingerprint: async () => '0123456789abcdef',
         // Whether the deployment lists a site as one that signs in on its own.
         independent: target => target?.name === solo.name && f.independent === true,
         authorize: async () => { f.consents++; f.state = 'active' },
         logout: async () => { f.logouts++; f.state = 'revoked' },
         // Like the pinned provider: a reviewed background rule for a command,
-        // and none for the commands of these sites.
-        rule: () => undefined,
+        // and none for the commands of these sites; with `audit`, the command's
+        // audited read alone, with no browser session for the site.
+        rule: (_target, grant) => f.audit === true && grant.toolId === 'example.com.read' ? {} : undefined,
+        open: async () => {
+          f.entered++
+          // A test may hold the ticket here, and act while the host waits for it.
+          await f.hold?.promise
+          f.tickets++
+          // The audited read sends the site's business request itself, naming the user of its ticket as a signed request of the pinned issuer does.
+          return async (url, options = {}) => {
+            const response = await fetch(url, { method: options.method || 'GET', headers: { cookie: 'site=' + f.subject } })
+            return { ok: response.ok, status: response.status, redirected: false, headers: {}, url, body: await response.text() }
+          }
+        },
         // A browser session for the sharing site alone; nothing for the other one.
-        browserSession: target => target?.name !== site.name ? undefined : {
+        browserSession: target => f.audit === true || target?.name !== site.name ? undefined : {
           async open() {
             f.entered++
             // A test may hold the ticket here, and act while the host is proving an account.
@@ -1005,8 +1040,12 @@ async function main() {
     }
     const partitionOf = id => electron.session.fromPartition('persist:website-' + digest(['public', id]))
     const cookiesOf = async partition => (await partition.cookies.get({ url: origin + '/' })).map(c => c.name).sort()
-    // Ends every wait a block holds a proof in, a read gate consumed or not.
-    const unhold = () => { f.hold?.resolve(); f.probeHold?.resolve(); f.readHold?.resolve(); for (const gate of [...(f.readGates || []), ...(f.readQueue || [])]) gate?.resolve() }
+    // Ends every wait a block holds a proof or a query in, a read gate consumed or not.
+    const unhold = () => {
+      f.hold?.resolve(); f.probeHold?.resolve(); f.readHold?.resolve(); f.statusHold?.resolve(); f.channelHold?.resolve()
+      exchangeHold?.resolve(); exchangeHold = undefined
+      for (const gate of [...(f.readGates || []), ...(f.readQueue || [])]) gate?.resolve()
+    }
     // A gate the fixture hands out to one read of a proof, which unhold ends as well.
     const readGate = () => { const gate = Promise.withResolvers(); (f.readGates ??= []).push(gate); return gate }
     // What a block ended with: an assertion says what it found, anything else its code.
@@ -1243,9 +1282,172 @@ async function main() {
         samePage: true, accounts: 1, order: ['page /work', 'business'] },
     ], JSON.stringify(report.external))
 
-    // Two login pages more than before: the accounts the user adds at the end, one on each site. Eight more for the
-    // accounts the S02-R4 blocks add. The other manual sign-ins are made in the pages themselves.
-    assert.equal(counts.login, earlierLogins + 10)
+    // S02-R5: a query still proving the identity when the host reads the
+    // authorization as not valid delivers no channel. The CLI that asked is
+    // refused, sends no business request, and no account is published, wherever
+    // the query waited and on either path, and though the authorization is valid
+    // again before the old result arrives. A query asked afterwards is served.
+    report.lapsed = []
+    const holds = {
+      'the ticket': () => { f.hold = Promise.withResolvers() }, 'the exchange': () => { exchangeHold = Promise.withResolvers() },
+      'the candidate’s read': () => { f.readHold = Promise.withResolvers() }, 'the channel': () => { f.channelHold = Promise.withResolvers() },
+    }
+    for (const [path, stage, state, back] of [
+      ['a browser session', 'the ticket', 'expired', false], ['a browser session', 'the exchange', 'none', true],
+      ['a browser session', 'the candidate’s read', 'expired', false], ['a browser session', 'the channel', 'none', true],
+      ['an audited background read', 'the ticket', 'expired', false], ['an audited background read', 'the channel', 'none', true],
+    ]) {
+      const seen = { path, stage, state, back }
+      try {
+        f = await start('r5-lapsed-' + report.lapsed.length, { direct: true, audit: path === 'an audited background read' })
+        const soFar = { api: counts.api, who: counts.who, exchange: counts.exchange, entered: f.entered, tickets: f.tickets, channels: f.channels }
+        seeded.length = 0
+        holds[stage]()
+        const asking = acquire('example.com.read')
+        const reached = { 'the ticket': () => f.entered === soFar.entered + 1, 'the exchange': () => counts.exchange === soFar.exchange + 1,
+          'the candidate’s read': () => counts.who === soFar.who + 1, 'the channel': () => f.channels === soFar.channels + 1 }[stage]
+        seen.step = 'the query waiting'
+        await until(reached, 'the query waits for ' + stage)
+        seen.step = 'the late answer'
+        // The authorization is not valid, and the settings page reads it. It may be back before the old result arrives.
+        f.state = state
+        await service.siteAuth('status', {})
+        if (back) f.state = 'active'
+        unhold()
+        const lease = await asking
+        // Had a channel been delivered, the CLI would have run, and its business request would be counted.
+        if (!lease.error) await cliCall(lease, 'example.com.read')
+        await sleep(200)
+        const row = await profile()
+        Object.assign(seen, { answer: lease.error?.code ?? 'issued', business: counts.api - soFar.api, tickets: f.tickets - soFar.tickets,
+          accounts: row.accounts.length, tasks: service.tasks().length, seeded: seeded.length })
+        // A query asked afterwards, with a valid authorization, is served: its business request carries the identity.
+        seen.step = 'the query made afterwards'
+        f.state = 'active'
+        const next = await read()
+        Object.assign(seen, { retried: next.body.result.via, businessAfter: counts.api - soFar.api - seen.business })
+        delete seen.step
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      report.lapsed.push(seen)
+    }
+    // The ticket in flight when the state was read was asked for already; a candidate is seeded in a partition of its own before its exchange and read, and a channel is made before either. An audited read seeds nothing.
+    const refusedQuery = { answer: 'HOST_BINDING_CHANGED', business: 0, tickets: 1, accounts: 0, tasks: 0, retried: 'device-user', businessAfter: 1 }
+    assert.deepEqual(report.lapsed, [
+      { path: 'a browser session', stage: 'the ticket', state: 'expired', back: false, ...refusedQuery, seeded: 0 },
+      { path: 'a browser session', stage: 'the exchange', state: 'none', back: true, ...refusedQuery, seeded: 1 },
+      { path: 'a browser session', stage: 'the candidate’s read', state: 'expired', back: false, ...refusedQuery, seeded: 1 },
+      { path: 'a browser session', stage: 'the channel', state: 'none', back: true, ...refusedQuery, seeded: 1 },
+      { path: 'an audited background read', stage: 'the ticket', state: 'expired', back: false, ...refusedQuery, seeded: 0 },
+      { path: 'an audited background read', stage: 'the channel', state: 'none', back: true, ...refusedQuery, seeded: 0 },
+    ], JSON.stringify(report.lapsed))
+
+    // S02-R5: a request to reconnect a site is the host's from before its first
+    // read of the authorization. A host that closes, or a confirmed logout,
+    // while that read still waits: the late result connects nothing, there or
+    // in a host rebuilt on the same data, and a confirmation made afterwards
+    // connects. Meanwhile the site is held: a query and a drawer open are told
+    // to wait.
+    report.reconnectFirstWait = []
+    for (const ending of ['the host closes', 'the authorization is logged out']) {
+      const seen = { ending }
+      try {
+        const name = 'r5-first-wait-' + report.reconnectFirstWait.length
+        f = await start(name)
+        const first = await visit(origin + '/')
+        close(first.id)
+        assert.equal((await service.siteAuth('disconnect', { site: site.name, browserProfile: (await profile()).browserProfile })).status, 'disconnected')
+        // The request asks for the authorization, valid as it was then; the read waits.
+        const read = f.statusHold = Promise.withResolvers()
+        const reads = f.reads
+        const pending = service.siteAuth('reconnect_site', { site: site.name }).then(value => value, error => error)
+        seen.step = 'the first read waiting'
+        await until(() => f.reads > reads, 'the request asked for the authorization')
+        seen.step = 'the site held'
+        seen.query = (await acquire('example.com.read')).error?.code ?? 'issued'
+        const opened = await refusal(origin + '/')
+        seen.drawer = opened.refused ? 'refused' : 'opened ' + opened.shown
+        close(opened.id)
+        seen.step = ending
+        if (ending === 'the host closes') service.close()
+        else { f.response = 1; assert.deepEqual(await service.siteAuth('logout_device', {}), { ok: true }); f.response = 0 }
+        // The authorization is valid again outside the application before the old read is released.
+        f.state = 'active'
+        const before = [f.tickets, f.entered]
+        read.resolve()
+        const late = await pending
+        await sleep(200)
+        let row = await profile()
+        Object.assign(seen, { answer: late.code ?? late.status, tickets: f.tickets - before[0], accounts: row.accounts.length, disconnected: row.disconnected })
+        // A host rebuilt on the same data reads the site as the user left it.
+        seen.step = 'the host rebuilt'
+        f = await start(name)
+        row = await profile()
+        Object.assign(seen, { accountsAfter: row.accounts.length, disconnectedAfter: row.disconnected, deviceReconnect: row.deviceReconnect })
+        // A confirmation made now connects the site, and the drawer shows its identity.
+        seen.step = 'the confirmation made afterwards'
+        f.state = 'active'
+        seen.reconnected = (await service.siteAuth('reconnect_site', { site: site.name })).status
+        const page = await visit(origin + '/')
+        Object.assign(seen, { shown: page.shown, ticketsAfter: f.tickets })
+        close(page.id)
+        delete seen.step
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      report.reconnectFirstWait.push(seen)
+    }
+    assert.deepEqual(report.reconnectFirstWait, [{ ending: 'the host closes', answer: 'HOST_BINDING_CHANGED' }, { ending: 'the authorization is logged out', answer: 'unverified' }]
+      .map(ending => ({ ...ending, query: 'HOST_BUSY', drawer: 'refused', tickets: 0, accounts: 0, disconnected: true, accountsAfter: 0, disconnectedAfter: true,
+        deviceReconnect: true, reconnected: 'connected', shown: 'device-user', ticketsAfter: 2 })), JSON.stringify(report.reconnectFirstWait))
+
+    // S02-R5: an account record from before a site's disconnect was flagged
+    // says what it shows. The managed account a disconnected site kept is
+    // cleared by a revocation, and the site stays one the user disconnected, in
+    // a host rebuilt on the data and with the authorization back, until the
+    // user reconnects it.
+    report.olderRecord = {}
+    {
+      const seen = report.olderRecord
+      try {
+        const name = 'r5-older-record'
+        await keptUnselected(name)
+        // The record as an earlier version stored it: with nothing that says the user disconnected the site.
+        const file = path.join(data, 'state-' + name, 'accounts-' + digest('public') + '.json')
+        const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+        delete stored.records[0][1].declined
+        fs.writeFileSync(file, JSON.stringify(stored))
+        f = await start(name)
+        let row = await profile()
+        Object.assign(seen, { firstAccounts: row.accounts.length, firstDisconnected: row.disconnected })
+        seen.step = 'the revocation read'
+        f.state = 'revoked'
+        await service.siteAuth('status', {})
+        row = await profile()
+        Object.assign(seen, { clearedAccounts: row.accounts.length, clearedDisconnected: row.disconnected })
+        // A host rebuilt on the same data, with the authorization back: nothing connects the site by itself.
+        seen.step = 'the host rebuilt'
+        f = await start(name)
+        f.state = 'active'
+        const before = f.tickets
+        const opened = await refusal(origin + '/')
+        close(opened.id)
+        const queried = await acquire('example.com.read')
+        if (!queried.error) await post({ release: queried.id })
+        row = await profile()
+        Object.assign(seen, { drawer: opened.refused ? 'refused' : 'opened ' + opened.shown, query: queried.error?.code ?? 'issued', ticketsBeforeReconnect: f.tickets - before,
+          accounts: row.accounts.length, disconnected: row.disconnected, deviceReconnect: row.deviceReconnect })
+        // Until the user reconnects it from the settings page.
+        seen.step = 'the reconnect'
+        seen.reconnected = (await service.siteAuth('reconnect_site', { site: site.name })).status
+        seen.accountsAfter = (await profile()).accounts.length
+        delete seen.step
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+    }
+    assert.deepEqual(report.olderRecord, { firstAccounts: 1, firstDisconnected: true, clearedAccounts: 0, clearedDisconnected: true, drawer: 'refused', query: 'HOST_ACCOUNT_UNAVAILABLE',
+      ticketsBeforeReconnect: 0, accounts: 0, disconnected: true, deviceReconnect: true, reconnected: 'connected', accountsAfter: 1 }, JSON.stringify(report.olderRecord))
+
+    // Eleven login pages more than before: the accounts the user adds at the end, one on each site; eight for the
+    // accounts the S02-R4 blocks add; one for the account the S02-R5 block adds. The other manual sign-ins are made in
+    // the pages themselves.
+    assert.equal(counts.login, earlierLogins + 11)
     assert.equal(service.tasks().length, 0)
     console.log(JSON.stringify({ success: true, electron: process.versions.electron, ...report, counts }))
   } finally {

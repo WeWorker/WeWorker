@@ -7,6 +7,69 @@ import './site-accounts.css'
 
 const STATE_COLORS = { ok: 'var(--success, #22c55e)', warn: 'var(--warning, #f59e0b)', pending: 'var(--text-muted)', muted: 'var(--text-muted)' }
 
+// How the unified login row describes each state the host reports.
+const DEVICE_STATES = {
+  checking: ['正在检查', '正在核实本机的 OA 登录状态…'],
+  active: ['已连接', '使用支持统一登录的网站时，会自动核对当前身份。'],
+  expired: ['授权到期', '重新连接后即可继续查询。'],
+  none: ['未连接', '在内置浏览器的官方页面核对设备指纹并确认一次，后续查询会复用授权。'],
+  waiting: ['等待确认', '请在右侧核对指纹并完成授权，关闭授权页可取消。'],
+  missing: ['缺少登录工具', '请联系管理员安装企业统一登录工具，然后刷新状态。'],
+  update: ['版本不匹配', '请联系管理员检查登录工具版本。'],
+  revoked: ['未连接', '设备授权已撤销。点击连接 OA 重新授权。'],
+  disconnecting: ['正在退出', '请稍候。'],
+  disabled: ['设备不可用', '请联系管理员核实设备登记状态。'],
+}
+const describeDevice = state => DEVICE_STATES[state] || ['暂时无法连接', '请检查网络和登录工具后刷新。']
+// The states in which the page offers "连接 OA".
+const CONNECTABLE = ['none', 'expired', 'revoked']
+
+// How to get the unified login back, by the state the page shows once a
+// reconnect ended without it. "连接 OA" is on the page in three states alone;
+// anywhere else the notice says what the row above says and what to do.
+function connectAdvice(state, name) {
+  if (state === 'checking') return '正在核实 OA 统一登录状态，请稍后刷新再重新连接。'
+  if (state === 'waiting') return '请先在右侧核对指纹并完成授权，再重新连接「' + name + '」。'
+  if (state === 'disconnecting') return '正在退出 OA 统一登录，请稍后刷新再重新连接。'
+  if (state === 'active') return 'OA 统一登录已连接，请再次点击「使用统一登录」。'
+  const [label, help] = describeDevice(state)
+  return 'OA 统一登录' + label + '，' + help + '之后再次点击「使用统一登录」。'
+}
+
+/** What the page says of a reconnect request. Judged on the status read once
+ * the request ended: the website, its account and the unified login come from
+ * that one read, never from the page as it was before, and the answer alone
+ * says neither that the website is connected nor that it is still disconnected. */
+export function reconnectOutcome({ answer, status, site, name }) {
+  const unverified = '未能核实「' + name + '」的连接结果，请刷新状态后检查。'
+  // The status could not be read, or a newer read replaced it: nothing is known about the website now.
+  const row = status?.sites?.find(item => item.site === site)
+  if (!row) return { tone: 'error', text: unverified }
+  // The answer is for this website.
+  const result = answer?.site === site ? answer.status : undefined
+  if (result === 'connected') {
+    // Said to be connected only where the status read shows the account it connected.
+    if (row.browserProfile && row.disconnected !== true) return { tone: 'notice', text: '已使用统一登录连接「' + name + '」。' }
+    return { tone: 'error', text: '未能核实「' + name + '」的连接结果：刷新后该网站没有当前账号，请刷新状态后检查。' }
+  }
+  // An account the user chose meanwhile is named, whatever the request was answered.
+  if (row.browserProfile) return { tone: 'error', text: '「' + name + '」的账号已变化，当前为' + row.accountLabel + '，未用统一登录重新连接。' }
+  // The website is not shown as one the user left disconnected: nothing is asserted about it.
+  if (row.disconnected !== true) return { tone: 'error', text: '「' + name + '」的账号或登录状态已变化，请刷新状态后检查。' }
+  // The website is shown as one the user left disconnected, with no account selected.
+  // The request did not complete: the host refused it, or it failed.
+  if (!answer) return { tone: 'error', text: '未能用统一登录连接「' + name + '」，该网站仍保持断开。请确认该网站没有正在进行的任务、账号未变化，然后刷新状态后重试。' }
+  // The answer is for another website, or says nothing known.
+  if (!['authorization', 'unverified'].includes(result)) return { tone: 'error', text: unverified }
+  if (result === 'authorization') {
+    const state = status.device?.state
+    // "连接 OA" is on the page in three states alone; anywhere else the notice gives that state's description and what to do.
+    if (CONNECTABLE.includes(state)) return { tone: 'error', text: 'OA 统一登录未连接，该网站仍保持断开。请先点击上方「连接 OA」，完成后再重新连接「' + name + '」。' }
+    return { tone: 'error', text: '该网站仍保持断开。' + connectAdvice(state, name) }
+  }
+  return { tone: 'error', text: '未能通过统一登录连接「' + name + '」，该网站仍保持断开。请检查 OA 统一登录状态后重试，或添加账号。' }
+}
+
 function SiteAccounts({ entry, busy, change, reconnect }) {
   const accounts = entry.accounts.filter(account => account.browserProfile && account.accountLabel)
   const disabled = busy || !!entry.flow
@@ -52,25 +115,39 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   const [dialog, setDialog] = useState(null)
   const request = useRef(0)
   const latest = useRef(null)
+  // The status read in flight, the latest one asked for.
+  const reading = useRef(null)
   const api = typeof window === 'undefined' ? null : window.electronAPI
 
   const refresh = useCallback(async (refreshChecks = false) => {
     if (!api?.siteAuthControl) return
     const number = ++request.current
-    try {
-      const nextStatus = await api.siteAuthControl('status', { refresh: refreshChecks })
-      if (number !== request.current) return
-      latest.current = nextStatus
-      setStatus(nextStatus)
-      setError('')
-      return nextStatus
-    } catch (err) {
-      if (number !== request.current) return
-      latest.current = null
-      setError('无法读取登录状态，请刷新。')
-      return null
-    }
+    let read
+    read = (async () => {
+      try {
+        const nextStatus = await api.siteAuthControl('status', { refresh: refreshChecks })
+        if (number !== request.current) return
+        latest.current = nextStatus
+        setStatus(nextStatus)
+        setError('')
+        return nextStatus
+      } catch (err) {
+        if (number !== request.current) return
+        latest.current = null
+        setError('无法读取登录状态，请刷新。')
+        return null
+      }
+    })().finally(() => { if (reading.current === read) reading.current = null })
+    reading.current = read
+    return read
   }, [api])
+
+  // Resolves once no status read is in flight. A read that a newer one replaced
+  // says nothing; what is said of an operation is said after the newest one,
+  // so that the newer one does not clear it.
+  const settled = async () => {
+    while (reading.current) await reading.current
+  }
 
   useEffect(() => {
     // Load the catalog without checks first so the configured login entries are
@@ -127,19 +204,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   const device = status?.device ?? (!status && initial ? { state: error ? 'unavailable' : 'checking' } : null)
   const connecting = busy === 'connect_device' || device?.state === 'waiting'
   const deviceState = connecting ? 'waiting' : device?.state
-  const descriptions = {
-    checking: ['正在检查', '正在核实本机的 OA 登录状态…'],
-    active: ['已连接', '使用支持统一登录的网站时，会自动核对当前身份。'],
-    expired: ['授权到期', '重新连接后即可继续查询。'],
-    none: ['未连接', '在内置浏览器的官方页面核对设备指纹并确认一次，后续查询会复用授权。'],
-    waiting: ['等待确认', '请在右侧核对指纹并完成授权，关闭授权页可取消。'],
-    missing: ['缺少登录工具', '请联系管理员安装企业统一登录工具，然后刷新状态。'],
-    update: ['版本不匹配', '请联系管理员检查登录工具版本。'],
-    revoked: ['未连接', '设备授权已撤销。点击连接 OA 重新授权。'],
-    disconnecting: ['正在退出', '请稍候。'],
-    disabled: ['设备不可用', '请联系管理员核实设备登记状态。'],
-  }
-  const [label, help] = descriptions[deviceState] || ['暂时无法连接', '请检查网络和登录工具后刷新。']
+  const [label, help] = describeDevice(deviceState)
   // A website the user disconnected keeps its place here, though it has no account and no login going on.
   const sites = (status?.sites || []).filter(entry => !device || entry.flow || entry.accounts?.length || entry.disconnected === true)
 
@@ -181,17 +246,6 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
   // login. The request names the website alone: the host decides what that may
   // do, and proves the account before anything changes. Connecting OA itself
   // stays a separate step the user takes above.
-  // How to get the unified login back, by the state the page shows once a
-  // reconnect ended without it. "连接 OA" is on the page in three states alone;
-  // anywhere else the notice says what the row above says and what to do.
-  const connectAdvice = (state, name) => {
-    if (state === 'checking') return '正在核实 OA 统一登录状态，请稍后刷新再重新连接。'
-    if (state === 'waiting') return '请先在右侧核对指纹并完成授权，再重新连接「' + name + '」。'
-    if (state === 'disconnecting') return '正在退出 OA 统一登录，请稍后刷新再重新连接。'
-    if (state === 'active') return 'OA 统一登录已连接，请再次点击「使用统一登录」。'
-    const [label, help] = descriptions[state] || ['暂时无法连接', '请检查网络和登录工具后刷新。']
-    return 'OA 统一登录' + label + '，' + help + '之后再次点击「使用统一登录」。'
-  }
   const reconnect = async (entry) => {
     if (busy || entry.flow || !embedded || entry.canManageAccounts !== true) return
     if (!await showConfirm('将用 OA 统一登录重新连接「' + entry.name + '」：已有统一登录账号时重新核对该账号，否则新增一个账号并设为当前账号。不会退出或更改 OA 统一登录，也不影响其他网站。',
@@ -203,35 +257,14 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
     }
     setBusy(entry.site)
     setNotice('')
-    // The website is read again once the request ended. One an account was
-    // selected for meanwhile is named as such: it is not reported as still
-    // disconnected, whatever the request was answered.
-    const left = async whenLeft => {
-      const next = await refresh(false)
-      const row = next?.sites?.find(item => item.site === entry.site)
-      if (row?.browserProfile) return '「' + entry.name + '」的账号已变化，当前为' + row.accountLabel + '，未用统一登录重新连接。'
-      if (!row?.disconnected) return '「' + entry.name + '」的账号或登录状态已变化，请刷新状态后检查。'
-      return whenLeft()
-    }
     try {
-      const result = await api.siteAuthControl('reconnect_site', { site: entry.site })
-      const answered = result?.site === entry.site && ['connected', 'authorization', 'unverified'].includes(result?.status)
-      if (answered && result.status === 'connected') {
-        await refresh(false)
-        setNotice('已使用统一登录连接「' + entry.name + '」。')
-      } else if (answered && result.status === 'authorization') {
-        // The "连接 OA" button is on the page in three states alone; anywhere else the notice gives that state's description and what to do.
-        const state = latest.current?.device?.state
-        setError(await left(() => ['none', 'expired', 'revoked'].includes(state)
-          ? 'OA 统一登录未连接，该网站仍保持断开。请先点击上方「连接 OA」，完成后再重新连接「' + entry.name + '」。'
-          : '该网站仍保持断开。' + connectAdvice(state, entry.name)))
-      } else {
-        setError(await left(() => answered
-          ? '未能通过统一登录连接「' + entry.name + '」，该网站仍保持断开。请检查 OA 统一登录状态后重试，或添加账号。'
-          : '未能核实连接结果，请刷新状态后检查。'))
-      }
-    } catch {
-      setError(await left(() => '未能用统一登录连接「' + entry.name + '」，该网站仍保持断开。请确认该网站没有正在进行的任务、账号未变化，然后刷新状态后重试。'))
+      // The request is sent with the page as it is. Whatever is said of it comes from the one status read once the request has ended: a read a newer one replaced says nothing, and the newer one has ended before anything is said.
+      const answer = await api.siteAuthControl('reconnect_site', { site: entry.site }).catch(() => null)
+      const status = await refresh(false)
+      await settled()
+      const outcome = reconnectOutcome({ answer, status, site: entry.site, name: entry.name })
+      if (outcome.tone === 'notice') setNotice(outcome.text)
+      else setError(outcome.text)
     } finally { setBusy('') }
   }
   return (
@@ -249,7 +282,7 @@ export default function SiteLoginSettings({ manageApps, browserMode } = {}) {
                 onClick={() => act('cancel_device', () => api.siteAuthControl('cancel_device'))}>取消连接</button>
                 : deviceState === 'active' ? <button type="button" className="settings-btn settings-btn-secondary"
                   disabled={!!busy} onClick={() => act('logout_device', () => api.siteAuthControl('logout_device'))}>退出登录</button>
-                : ['none', 'expired', 'revoked'].includes(deviceState) && <button type="button" className="settings-btn settings-btn-primary"
+                : CONNECTABLE.includes(deviceState) && <button type="button" className="settings-btn settings-btn-primary"
                   disabled={!!busy} onClick={() => act('connect_device', () => api.siteAuthControl('connect_device'))}>连接 OA</button>}
             </div>
           </div>

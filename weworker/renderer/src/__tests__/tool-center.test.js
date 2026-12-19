@@ -570,6 +570,107 @@ test('a reconnect the unified login cannot serve names the state the page shows 
   assert.equal(sent.length, 11)
 })
 
+test('a reconnect is reported from the one status read after it, never from the page as it was before and never from the answer alone: the authorization, the website and its account are read together', async t => {
+  installApi(t, () => Response.json(snapshot))
+  const Settings = (await vite.ssrLoadModule('/src/components/site-login/SiteLoginSettings.jsx')).default
+  // The real request check of the desktop, in front of a synthetic host.
+  const { sanitizeSiteAuthRequest } = await import('../../../electron/site-auth-ipc.js')
+  const site = 'example.org', name = '示例站点'
+  const selected = (id, label) => ({ browserProfile: id, accountLabel: label, accounts: [{ browserProfile: id, accountLabel: label, selected: true, state: 'logged_in' }] })
+  const disconnected = () => ({ browserProfile: undefined, accountLabel: undefined, accounts: [], disconnected: true, deviceReconnect: true })
+  const host = { state: 'none', row: disconnected(), reply: () => ({ site, status: 'authorization' }), fail: false, event: null, onStatus: null }
+  const sent = []
+  window.electronAPI.hasDeviceLogin = true
+  window.electronAPI.onSiteAuthEvent = listen => { host.event = listen; return () => {} }
+  window.electronAPI.siteAuthControl = async (action, payload) => {
+    const request = sanitizeSiteAuthRequest(action, payload)
+    if (request.action === 'status') {
+      host.onStatus?.()
+      if (host.fail) throw new Error('status unavailable')
+      return { mode: 'embedded', device: { state: host.state }, sites: [{ site, name, canManageAccounts: true, flow: null, ...host.row }] }
+    }
+    assert.equal(request.action, 'reconnect_site')
+    sent.push(request.extra)
+    return host.reply()
+  }
+  const panel = () => document.querySelector('.website-connections')
+  // The message under the website rows: an alert, or a status line. The unified login row carries a status of its own.
+  const notice = () => panel().querySelector('[role="alert"]')?.textContent ?? panel().querySelector('.settings-row > [role="status"]')?.textContent ?? ''
+  // Reads the status once, then confirms a reconnect. The host changes in between are made by each case, with no refresh of the page in between.
+  const reconnect = async () => { await click(button('使用统一登录')); await act(async () => dialog.getState().resolve(true)); await act(async () => {}) }
+  const page = async state => { host.state = state; await click(button('刷新状态')) }
+  await mount(t, Settings, { browserMode: 'embedded' })
+  const says = { missing: /缺少登录工具.*管理员安装/, update: /版本不匹配.*管理员/, disabled: /设备不可用.*设备登记/, unavailable: /暂时无法连接.*检查网络/ }
+  // The page read that the unified login was never connected, and offers its button. Before the next click the authorization is one the page offers no button for.
+  const gone = []
+  for (const state of ['missing', 'update', 'disabled', 'unavailable']) {
+    await page('none')
+    assert.ok(button('连接 OA'))
+    host.state = state
+    host.reply = () => ({ site, status: 'authorization' })
+    await reconnect()
+    gone.push([state, Boolean(button('连接 OA')), /点击上方「连接 OA」/.test(notice()), /仍保持断开/.test(notice()), says[state].test(notice())])
+  }
+  assert.deepEqual(gone, ['missing', 'update', 'disabled', 'unavailable'].map(state => [state, false, false, true, true]), JSON.stringify(gone))
+  // The other way round: the page read a state with no button, and the authorization is one the page offers the button for.
+  const back = []
+  for (const state of ['none', 'expired', 'revoked']) {
+    await page('missing')
+    assert.equal(button('连接 OA'), undefined)
+    host.state = state
+    host.reply = () => ({ site, status: 'authorization' })
+    await reconnect()
+    back.push([state, Boolean(button('连接 OA')), /点击上方「连接 OA」/.test(notice())])
+  }
+  assert.deepEqual(back, ['none', 'expired', 'revoked'].map(state => [state, true, true]), JSON.stringify(back))
+  // The host answers connected, but the authorization is revoked before the page reads the status: no account is left, and the page does not report a connection.
+  await page('active')
+  host.reply = () => { host.state = 'revoked'; host.row = { ...disconnected(), deviceReconnect: true }; return { site, status: 'connected' } }
+  await reconnect()
+  assert.match(notice(), /未能核实/)
+  assert.doesNotMatch(notice(), /已使用统一登录连接|仍保持断开/)
+  // The status cannot be read once the request ended.
+  await page('revoked')
+  host.reply = () => ({ site, status: 'connected' })
+  host.fail = true
+  await reconnect()
+  host.fail = false
+  assert.match(notice(), /未能核实/)
+  assert.doesNotMatch(notice(), /已使用统一登录连接|仍保持断开/)
+  // A newer refresh supersedes the one after the request: its answer is not used, and the page shows what the newer one read.
+  await page('active')
+  host.reply = () => ({ site, status: 'connected' })
+  host.onStatus = () => { host.onStatus = null; host.row = selected('opaque-two', '账号 2'); act(() => host.event()) }
+  await reconnect()
+  assert.match(notice(), /未能核实/)
+  assert.doesNotMatch(notice(), /已使用统一登录连接|仍保持断开/)
+  assert.match(panel().textContent, /账号 2 · 已登录 · 当前账号/)
+  // A refresh that says the website has an account now, after an answer that left it disconnected, names that account and does not say it is still disconnected.
+  host.state = 'active'
+  host.row = disconnected()
+  await click(button('刷新状态'))
+  host.reply = () => { host.row = selected('opaque-three', '账号 3'); return { site, status: 'unverified' } }
+  await reconnect()
+  assert.deepEqual([/当前为账号 3/.test(notice()), /仍保持断开/.test(notice())], [true, false])
+  // As before: a connection the refresh confirms, a site too busy to reconnect that the refresh shows as disconnected, and a confirmation cancelled.
+  host.row = disconnected()
+  await click(button('刷新状态'))
+  host.reply = () => { host.row = selected('opaque-four', '账号 4'); return { site, status: 'connected' } }
+  await reconnect()
+  assert.deepEqual([/已使用统一登录连接「示例站点」/.test(notice()), Boolean(button('使用统一登录'))], [true, false])
+  host.row = disconnected()
+  await click(button('刷新状态'))
+  host.reply = () => { throw Object.assign(new Error('host-only-detail'), { code: 'HOST_BUSY' }) }
+  await reconnect()
+  assert.deepEqual([/仍保持断开/.test(notice()), /host-only-detail/.test(panel().textContent), button('使用统一登录').disabled], [true, false, false])
+  const count = sent.length
+  await click(button('使用统一登录'))
+  await act(async () => dialog.getState().resolve(false))
+  assert.equal(sent.length, count)
+  // Four requests with the button gone, three with it back, and one for each of the six cases after.
+  assert.deepEqual(sent, Array.from({ length: 13 }, () => ({ site })))
+})
+
 test('stale account confirmation and a busy site do not switch or retry', async t => {
   installApi(t, () => Response.json(snapshot))
   let refreshed

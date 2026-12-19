@@ -161,12 +161,18 @@ export async function createDesktopBrowserService({
     const id = chosen(site)
     return id === undefined || managed(site, id) || (deviceBrowser === true && accounts.isTemporary(site, id))
   }
-  let managedRevision = 0
+  // The device authorization as this process knows it, and how many times it
+  // ended: a confirmed logout, a revocation or a disabled device cleared the
+  // managed bindings, or the host read it as one that is not valid. An
+  // operation that uses the authorization belongs to the one it began with.
+  // Work still in flight and any callback that arrives later see that it ended
+  // and publish nothing, whatever is read afterwards. A read alone clears no
+  // account; only a confirmed logout, a revocation or a disabled device ends them.
+  let authorization = 0
   // Only confirmed logout or revocation ends the device binding of a site, and
-  // it ends every one of them, selected or not. Work still in flight and any
-  // callback that arrives later see the revision and publish nothing.
+  // it ends every one of them, selected or not.
   const invalidateManaged = () => {
-    managedRevision++
+    authorization++
     for (const site of siteEntries().values()) {
       const name = site.name
       for (const id of accounts.deviceEntries(name)) {
@@ -180,14 +186,37 @@ export async function createDesktopBrowserService({
     }
     devicePending.clear()
   }
-  // How many times the host read the authorization as one that is not valid,
-  // here or where the user starts connecting. A proof belongs to the
-  // authorization as it was before its first wait: once such a read was made
-  // it publishes nothing, whatever is read afterwards. A read alone clears no
-  // account; only a confirmed logout, a revocation or a disabled device ends them.
-  let lapses = 0
   const notValid = state => ['none', 'expired', 'revoked', 'disabled', 'missing', 'update'].includes(state)
-  const device = deviceLogin(identity, electron?.dialog, openConsent, invalidateManaged, state => { if (notValid(state)) lapses++ })
+  // A read that says the authorization is not valid ends every operation that
+  // began with it before. The one whose own renewal asked for the read goes on
+  // from the authorization as it stands after it; the user confirms that one.
+  const device = deviceLogin(identity, electron?.dialog, openConsent, invalidateManaged, (state, asked = []) => {
+    if (!notValid(state)) return
+    authorization++
+    for (const began of asked) if (began) began.authorization = authorization
+  })
+  // What an operation that uses the device authorization began with: the
+  // authorization, the choices the user had made among the accounts of its
+  // site, and the site as the catalog listed it. Each is looked at again after
+  // every wait: one that changed ends the operation, and its late result
+  // publishes nothing.
+  const begin = site => ({ authorization, choice: choice(site.name), site: { name: site.name, profile: site.profile, digest: site.digest } })
+  let closed = false
+  // Whether the host an operation began in still stands behind it: it is not
+  // closed, still the built-in browser, and the authorization is the one the
+  // operation began with. What to say when it does not: the authorization
+  // ended, or the host itself changed.
+  const stands = began => !closed && mode() === 'embedded' && began.authorization === authorization
+  const ended = began => began.authorization === authorization
+    ? ['HOST_BINDING_CHANGED', '当前宿主已变化。'] : ['HOST_ACCOUNT_UNAVAILABLE', '统一登录已失效。']
+  // Whether the user has made no choice among the accounts of the site since.
+  const unchosen = began => began.choice === choice(began.site.name)
+  // Whether the catalog still lists the site an operation began with, by its
+  // name, package and build profile.
+  const listed = began => {
+    const entry = siteEntries().get(began.site.name)
+    return Boolean(entry) && entry.profile === began.site.profile && entry.digest === began.site.digest
+  }
   // Whether the site may share the device identity with the drawer and with a
   // query over a temporary page. The deployment answers for the site alone,
   // without any command; nothing is asked of the issuer, and no ticket.
@@ -199,12 +228,13 @@ export async function createDesktopBrowserService({
   // host with a provider, the site of this build profile, and a policy that
   // approves sharing.
   const admits = site => Boolean(device && deviceBrowser) && (site.profile || 'public') === (profile || 'public') && shares(site)
-  // The device authorization as the issuer reports it. Nothing read before
-  // stands in for a read: a page bound as a temporary browse is asked about
-  // again for every business address entered, as the authorization may have
-  // become valid outside the application a moment ago. Reads still in flight
-  // are shared, never repeated while one is pending.
-  const authorization = () => device.status()
+  // The device authorization as the issuer reports it, read anew each time.
+  // Nothing read before stands in for a read: a page bound as a temporary
+  // browse is asked about again for every business address entered, as the
+  // authorization may have become valid outside the application a moment ago.
+  // Reads still in flight are shared, never repeated while one is pending. The
+  // operation that asks is told of the read it asked for.
+  const readAuthorization = reader => device.status(reader)
   // Commands still being allocated hold no channel yet. The first open of
   // their site waits for them instead of proving an account beside them.
   const allocating = new Map()
@@ -234,18 +264,25 @@ export async function createDesktopBrowserService({
         || accounts.isTemporary(name, accounts.describe(name, () => 'unknown').browserProfile)
     } catch { return false }
   }
-  // The host proves an account for a site: nothing else may use it meanwhile,
-  // so two proofs never make two bindings. A proof that ends without an
-  // account leaves no candidate partition behind for a later one, and a
-  // caller that stops waiting ends it, so a late answer publishes nothing.
-  const proving = (site, controller, work) => {
-    const name = site.name
+  // An operation holds its site from before its first wait until it ends. A
+  // query, a settings action or another open of the site is told to wait
+  // meanwhile, so two proofs never make two bindings. What it held is released
+  // on whichever path it ends, and never for a later operation of the site.
+  const hold = (name, controller) => {
     preparing.set(name, controller)
     opening.set(name, controller)
-    const pending = work().catch(error => { devicePending.delete(name); throw error }).finally(() => {
-      if (preparing.get(name) === controller) preparing.delete(name)
-      if (opening.get(name) === controller) opening.delete(name)
-    })
+  }
+  const unhold = (name, controller) => {
+    if (preparing.get(name) === controller) preparing.delete(name)
+    if (opening.get(name) === controller) opening.delete(name)
+  }
+  // The host proves an account for a site. A caller that stops waiting ends
+  // the proof, so a late answer publishes nothing, and a proof that ends
+  // without an account leaves no candidate partition behind for a later one.
+  const proving = (site, controller, work) => {
+    const name = site.name
+    hold(name, controller)
+    const pending = work().finally(() => unhold(name, controller))
     // A drawer that stops waiting, closed or in another conversation, ends the proof.
     pending.cancel = () => endProof(name)
     return pending
@@ -273,22 +310,24 @@ export async function createDesktopBrowserService({
   // is published only after the partition the drawer will show was read too.
   // So is one the user disconnected, on request from the settings page: in a
   // managed partition of its own, or with the managed account the site kept.
-  const restore = async (site, signal, fresh = false, kept) => {
+  // The proof belongs to what `began` holds: as the caller read it before an
+  // earlier wait of the same operation, or else as it is when the proof begins.
+  // A proof that ends without an account leaves its candidate behind for no
+  // later one; one that ends late leaves that of a later one alone.
+  const restore = async (site, signal, fresh = false, kept, began = begin(site)) => {
     const name = site.name
     const id = kept || (fresh ? pendingDevice(name) : accounts.describe(name, () => 'unknown').browserProfile)
-    const known = loginScope(site)
-    // Everything the proof belongs to, as it was before its first wait: the
-    // managed bindings, the authorization as the host had read it, the choices
-    // the user had made among the accounts of the site, and the site as the
-    // catalog listed it. Each is looked at again after every wait: one that
-    // changed ends the proof, and its late result publishes nothing.
-    const began = [managedRevision, lapses, choice(name)]
-    const was = { profile: site.profile, digest: site.digest }
-    // The site by its name, package and build profile, still one the device identity may serve.
-    const listed = () => {
-      const entry = siteEntries().get(name)
-      return Boolean(entry) && entry.profile === was.profile && entry.digest === was.digest && admits(entry)
+    try { return await prove(site, signal, fresh, kept, began, id) }
+    catch (error) {
+      if (devicePending.get(name) === id) devicePending.delete(name)
+      throw error
     }
+  }
+  const prove = async (site, signal, fresh, kept, began, id) => {
+    const name = site.name
+    const known = loginScope(site)
+    // The site an operation began with, still one the device identity may serve.
+    const served = () => listed(began) && admits(siteEntries().get(name))
     // The account has to be the selected one at every step. An entry that merely
     // exists says nothing about what the user chose while the proof was running.
     // A new one belongs to the proof from the moment it publishes the account,
@@ -297,14 +336,14 @@ export async function createDesktopBrowserService({
     const selected = () => fresh || kept ? vacant(name) || now() === id : now() === id
     // An account a disconnected site kept is proved again only while it is the
     // managed record it was: one that is gone is not made anew.
-    const current = () => !signal.aborted && began[0] === managedRevision && began[1] === lapses && began[2] === choice(name)
-      && selected() && (fresh || (kept ? accounts.isManaged(name, kept) : managed(name, id))) && mode() === 'embedded' && listed()
-    // A revoked or changed binding is never handed over, whatever the reader said.
+    const current = () => !signal.aborted && stands(began) && unchosen(began) && served()
+      && selected() && (fresh || (kept ? accounts.isManaged(name, kept) : managed(name, id)))
+    // An ended authorization is never handed over, whatever the reader said.
     const refused = error => {
-      if (began[0] !== managedRevision || began[1] !== lapses) fail('HOST_ACCOUNT_UNAVAILABLE', '统一登录已失效。')
+      if (!stands(began)) fail(...ended(began))
       // A choice that moved on, a drawer that stopped waiting, or a site no
       // longer as it was, ends the proof: nothing is suspended or published for it.
-      if (!current()) fail('HOST_BINDING_CHANGED', listed() ? '网站账号已变化。' : '网站已变化。')
+      if (!current()) fail('HOST_BINDING_CHANGED', listed(began) ? '网站账号已变化。' : '网站已变化。')
       if (error.code === 'HOST_IDENTITY_MISMATCH' && !fresh) accounts.suspend(name, id)
       throw error
     }
@@ -443,19 +482,20 @@ export async function createDesktopBrowserService({
     // with, for a first open and for the reopen of an anonymous page alike.
     // Browsing never opens a consent page: the authorization is read first and
     // without a valid one the page opens as an ordinary one, as before.
-    // The authorization as the host had read it when the drawer asked: a later
-    // read that says it is not valid ends the proof, whatever is read afterwards.
-    const asked = lapses
+    // The sign-in belongs to the host, the authorization and the user's choices
+    // as they were before that first read: a later read that says the
+    // authorization is not valid ends it, whatever is read afterwards.
+    const began = begin(site)
     // A drawer that stopped waiting, closed or in another conversation, ends the proof.
     const waiting = controller => () => {
       if (preparing.get(name) !== controller || mode() !== 'embedded') fail('HOST_BINDING_CHANGED', '网站账号已变化。')
     }
     const alive = controller => () => {
-      if (asked !== lapses) fail('HOST_ACCOUNT_UNAVAILABLE', '统一登录已失效。')
+      if (!stands(began)) fail(...ended(began))
       waiting(controller)()
     }
     const starts = async controller => {
-      const { state } = await authorization()
+      const { state } = await readAuthorization()
       waiting(controller)()
       return state === 'active'
     }
@@ -474,7 +514,7 @@ export async function createDesktopBrowserService({
       if (allocating.has(name)) fail('HOST_BUSY', '该网站仍有任务在运行。')
       const controller = new AbortController()
       return proving(site, controller, async () => await starts(controller)
-        ? publishes(await restore(site, controller.signal, true), alive(controller)) : ordinary())
+        ? publishes(await restore(site, controller.signal, true, undefined, began), alive(controller)) : ordinary())
     }
     // A page browsed anonymously before the authorization was valid. Opened
     // again on a business address of the site, it is asked first, without a
@@ -494,17 +534,12 @@ export async function createDesktopBrowserService({
       }
       return proving(site, controller, async () => {
         const check = alive(controller)
-        const revision = managedRevision
         if (!(await starts(controller))) return asIs()
         let signedOut
         // A page that cannot be read proves nothing: it is neither taken over nor made an account.
+        // The check says so too when the authorization ended while the page was asked: nothing is decided about it now.
         try { signedOut = await anonymous(site, { ...loginScope(site), accountId: page, write: false }, controller.signal) }
-        catch {
-          check()
-          // The authorization ended while the page was asked: nothing is decided about it now.
-          if (revision !== managedRevision) fail('HOST_ACCOUNT_UNAVAILABLE', '统一登录已失效。')
-          return asIs('unverified')
-        }
+        catch { check(); return asIs('unverified') }
         check()
         // Somebody signed in there by hand: an independent account keeps the page.
         if (!signedOut) {
@@ -512,7 +547,7 @@ export async function createDesktopBrowserService({
           states.set(stateKey(site, page), 'logged_in')
           return asIs()
         }
-        const id = await restore(site, controller.signal, true)
+        const id = await restore(site, controller.signal, true, undefined, began)
         check()
         // The verified identity owns the site now: the anonymous page is no account any more.
         accounts.forget(name, page)
@@ -720,11 +755,16 @@ export async function createDesktopBrowserService({
       grant.pageHosts = []
     }
     if (staged) {
-      const revision = selectionRevision
-      const binding = managedRevision
-      // Nothing that a logout or a revocation invalidated may publish later.
+      // Everything the query belongs to, as it was before its first wait: the
+      // conversation, the host, the device authorization and the site as the
+      // catalog lists it. Each is looked at again after every wait. Nothing
+      // that ended meanwhile may publish an account or be delivered later. The
+      // query's own renewal may read the authorization as not valid: it then
+      // belongs to the authorization as it stands after that read.
+      const began = begin(manifest)
+      const conversation = selectionRevision
       const current = () => {
-        if (task.released || !task.isCurrent() || revision !== selectionRevision || binding !== managedRevision || mode() !== 'embedded'
+        if (task.released || !task.isCurrent() || conversation !== selectionRevision || !stands(began)
           || siteFor(grant)?.name !== manifest.name) return false
         try { return free(manifest.name) } catch { return false }
       }
@@ -760,14 +800,14 @@ export async function createDesktopBrowserService({
           delete grant.accountLabel
         }
         // Only an opt-in host lets Chromium carry the device login state.
-        if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, same, attempt)
+        if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, same, attempt, began)
         if (task.deviceSession) {
           // The candidate is verified in a partition of this task's own.
           task.isolate()
           task.deviceAttempt = attempt
           task.deviceCurrent = current
         } else {
-          task.deviceRead = await device.bind(manifest, grant, requestSignal, same, attempt)
+          task.deviceRead = await device.bind(manifest, grant, requestSignal, same, attempt, began)
           if (task.deviceRead) {
             task.deviceAttempt = attempt
             task.deviceCurrent = current
@@ -826,10 +866,10 @@ export async function createDesktopBrowserService({
         await task.installDeviceSession(task.deviceSession.cookies, task.deviceSession.names)
         await establish(task.deviceSession, task)
         if (!(await verify(task))) fail(task.deviceAttempt.failure || 'HOST_DEVICE_UNVERIFIED', '统一登录未通过。')
-        if (task.released || requestSignal?.aborted || !task.isCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
+        if (task.released || requestSignal?.aborted || !task.isCurrent() || !task.deviceCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
       } catch (error) {
-        // A declined candidate keeps nothing for a later task or the drawer.
-        if (!managed(manifest.name, grant.accountId)) devicePending.delete(manifest.name)
+        // A declined candidate keeps nothing for a later task or the drawer; the candidate of a later one is left alone.
+        if (!managed(manifest.name, grant.accountId) && devicePending.get(manifest.name) === grant.accountId) devicePending.delete(manifest.name)
         task.close(); throw error
       }
       // The site had only a temporary anonymous page. The verified device
@@ -846,6 +886,9 @@ export async function createDesktopBrowserService({
         if (task.released || requestSignal?.aborted || !task.isCurrent()) fail('HOST_BINDING_CHANGED', '当前任务已变化。')
       } catch (error) { task.close(); throw error }
     }
+    // A query that uses the device authorization delivers no channel once what
+    // it began with ended while its channel was made.
+    if (task.deviceCurrent && !task.deviceCurrent()) { task.close(); fail('HOST_BINDING_CHANGED', '当前任务已变化。') }
     return { id: task.id, ...((task.deviceRead || task.deviceSession) && { deviceRead: true }), env: { ...channel.env, ...(official && { WEBCLI_HOST_USER_READ: '1' }), WEBCLI_HOST_CONTEXT_V1: '1', ...(control && { ...control.env, ...modeEnv }),
       ...(stateDir ? { WEBCLI_HOST_STATE_DIR: stateDir } : {}) } }
   }
@@ -980,7 +1023,7 @@ export async function createDesktopBrowserService({
       if (action === 'status') {
         // A revocation seen here ends the managed bindings before any account
         // is reported, so the first answer is already the cleaned one.
-        const deviceState = device ? await authorization() : undefined
+        const deviceState = device ? await readAuthorization() : undefined
         const rows = []
         for (const manifest of entries.values()) {
           const name = manifest.name
@@ -1009,50 +1052,61 @@ export async function createDesktopBrowserService({
       if (!manifest) fail('HOST_LOGIN_UNAVAILABLE', '无法核实该网站或账号。')
       if (action === 'reconnect_site') {
         // The user asks for a site they disconnected to be connected again by
-        // the device identity. The Renderer named the site alone: what that
-        // may do is read here, and read again after anything was waited for.
-        const allowed = () => {
+        // the device identity. The Renderer named the site alone: what that may
+        // do is read here, before the request waits and again after its first wait.
+        // The site as the request needs it: no task of it and no account being
+        // proved, one the user disconnected, and the built-in browser. Once the
+        // request holds the site itself, that hold is no reason to refuse it.
+        const allowed = holding => {
           if (busy(site) || allocating.has(site)) fail('HOST_BUSY', '请等待该网站的任务结束再修改账号。')
-          if (preparing.has(site) || opening.has(site)) fail('HOST_BUSY', '该网站正在核实账号。')
+          if (!holding && (preparing.has(site) || opening.has(site))) fail('HOST_BUSY', '该网站正在核实账号。')
           // Never one with an account selected, nor one never connected: the request is for a site the user disconnected.
           if (!accounts.disconnected(site)) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
           if (mode() !== 'embedded') fail('HOST_BINDING_CHANGED', '浏览器模式已变化。')
         }
         if (!deviceBrowser || !device) fail('HOST_ACCOUNT_UNAVAILABLE', '请先在网站连接中核实或选择账号。')
         if (!admits(manifest)) fail('HOST_LOGIN_UNAVAILABLE', '该网站不支持统一登录。')
-        allowed()
-        // The request was confirmed for the site as the catalog listed it then
-        // and for the choices the user had made. Both are read again after the wait.
-        const was = { profile: manifest.profile, digest: manifest.digest }
-        const asked = choice(site)
-        // This opens no consent page either. Without a valid authorization the
-        // user connects first; the site does not reconnect on its own afterwards.
-        const { state } = await authorization()
-        allowed()
-        // A choice made meanwhile ends the request, even one that leaves the
-        // site as it was: the last one counts, and a new confirmation is needed.
-        if (asked !== choice(site)) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
-        // The site is read from the catalog again before anything is asked. A
-        // request confirmed for another package, or for one the device identity
-        // no longer serves, is refused.
-        const latest = siteEntries().get(site)
-        if (!latest || !admits(latest)) fail('HOST_LOGIN_UNAVAILABLE', '该网站不支持统一登录。')
-        if (latest.profile !== was.profile || latest.digest !== was.digest) fail('HOST_BINDING_CHANGED', '网站已变化。')
-        if (state !== 'active') return { site, status: 'authorization' }
-        // An account the site kept, bound to the device identity, is proved
-        // again rather than made a second time.
-        const kept = accounts.deviceEntries(site).at(-1)
+        allowed(false)
+        // The request is the host's from before its first wait. A host that
+        // closes, a logout or a revocation, and a choice the user makes
+        // meanwhile each end it: its late result asks for nothing, writes
+        // nothing and connects nothing, whatever is read afterwards.
+        const began = begin(manifest)
         const controller = new AbortController()
+        hold(site, controller)
         try {
-          await proving(manifest, controller, () => restore(manifest, controller.signal, !kept, kept))
+          // This opens no consent page either. The request asks for the state
+          // itself, so a state that is not valid is its own answer: the user
+          // connects first, and the site does not reconnect on its own afterwards.
+          const { state } = await readAuthorization(began)
+          allowed(true)
+          if (closed) fail('HOST_BINDING_CHANGED', '当前宿主已变化。')
+          // A logout or a revocation ended the authorization meanwhile: nothing
+          // was asked for, and the site is as the user left it.
+          if (!stands(began)) return { site, status: 'unverified' }
+          // A choice made meanwhile ends the request, even one that leaves the
+          // site as it was: the last one counts, and a new confirmation is needed.
+          if (!unchosen(began)) fail('HOST_BINDING_CHANGED', '网站账号已变化。')
+          // The site is read from the catalog again before anything is asked. A
+          // request confirmed for another package, or for one the device identity
+          // no longer serves, is refused.
+          const latest = siteEntries().get(site)
+          if (!latest || !admits(latest)) fail('HOST_LOGIN_UNAVAILABLE', '该网站不支持统一登录。')
+          if (latest.profile !== began.site.profile || latest.digest !== began.site.digest) fail('HOST_BINDING_CHANGED', '网站已变化。')
+          if (state !== 'active') return { site, status: 'authorization' }
+          // An account the site kept, bound to the device identity, is proved
+          // again rather than made a second time.
+          const kept = accounts.deviceEntries(site).at(-1)
+          try { await restore(latest, controller.signal, !kept, kept, began) }
+          catch (error) {
+            // A choice the user made meanwhile, or a site no longer as it was, is reported as such.
+            if (error.code === 'HOST_BINDING_CHANGED') throw error
+            // The proof failed or the authorization ended: nothing was published, and the site is as the user left it.
+            return { site, status: 'unverified' }
+          }
           targets?.forget(site)
           return { site, status: 'connected' }
-        } catch (error) {
-          // A choice the user made meanwhile, or a site no longer as it was, is reported as such.
-          if (error.code === 'HOST_BINDING_CHANGED') throw error
-          // The proof failed or the authorization ended: nothing was published, and the site is as the user left it.
-          return { site, status: 'unverified' }
-        }
+        } finally { unhold(site, controller) }
       }
       if (['add_account', 'select_account', 'disconnect'].includes(action)) {
         if (busy(site)) fail('HOST_BUSY', '请等待该网站的任务结束再修改账号。')
@@ -1117,6 +1171,8 @@ export async function createDesktopBrowserService({
       return { site, status: 'waiting_user' }
     },
     close() {
+      // No operation of this host goes on from here; each is told by what it began with.
+      closed = true
       device?.cancel()
       for (const controller of preparing.values()) controller.abort()
       for (const site of drawers.keys()) retireDrawer(site)

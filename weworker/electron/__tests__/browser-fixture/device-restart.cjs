@@ -10,8 +10,13 @@
 // in when the next one opens the link with a valid authorization. A site that
 // keeps an unselected managed account after the user disconnected another one
 // stays one the user disconnected when the next process, finding the
-// authorization revoked, forgets that managed account. Synthetic identities
-// only; only booleans, counts and synthetic names are reported.
+// authorization revoked, forgets that managed account; so does one whose
+// record an earlier version stored, with nothing that says the user
+// disconnected the site (S02-R5). A request to reconnect a site whose first
+// read of the authorization was still waiting when the host closed, or when a
+// confirmed logout ended the authorization, connects nothing: the next process
+// finds the site as the user left it. Synthetic identities only; only booleans,
+// counts and synthetic names are reported.
 //   node weworker/electron/__tests__/browser-fixture/device-restart.cjs
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -22,7 +27,7 @@ const { createServer } = require('node:http')
 const { setTimeout: delay } = require('node:timers/promises')
 const { promisify } = require('node:util')
 const desktop = path.resolve(__dirname, '../../..')
-const stages = ['seed', 'disconnect', 'browse', 'revoked', 'active', 'off', 'unavailable', 'disconnected-drawer', 'disconnected-query', 'keep-unselected', 'kept-disconnected', 'reconnect', 'reopen']
+const stages = ['seed', 'disconnect', 'browse', 'revoked', 'active', 'off', 'unavailable', 'disconnected-drawer', 'disconnected-query', 'keep-unselected', 'keep-unselected-older', 'wait-then-close', 'wait-then-logout', 'kept-disconnected', 'older-kept-disconnected', 'after-wait-close', 'after-wait-logout', 'reconnect', 'reopen']
 
 // The site: its exchange follows the ticket of the partition that asks, and the
 // session it sets survives the process. Requests are counted per signed-in name.
@@ -71,6 +76,13 @@ async function launch() {
       extra: { disconnectedAfterRevocation: true, ticketsBeforeReconnect: 0 } },
     // The same, and the next one is asked by the user to reconnect the site: the status says disconnected, the reconnect publishes a new account, and the drawer and a query use it.
     reconnect: { shown: 'device-user', refused: false, tickets: 3, accounts: 1, kept: false, query: 'issued', reconnect: 'connected' },
+    // The same as kept-disconnected, from a record an earlier version stored: with nothing that says the user disconnected the site.
+    'older-kept-disconnected': { shown: 'device-user', refused: true, tickets: 2, accounts: 1, kept: false, query: 'HOST_ACCOUNT_UNAVAILABLE', reconnect: 'connected',
+      extra: { disconnectedAfterRevocation: true, ticketsBeforeReconnect: 0 } },
+    // A reconnect asked in a process of its own, whose first read of the authorization was still waiting when the host closed, or when a confirmed logout ended the authorization and the authorization became valid again.
+    // The next one starts cold, the drawer first: nothing was published for that request.
+    'after-wait-close': { shown: null, refused: true, tickets: 0, accounts: 0, kept: false },
+    'after-wait-logout': { shown: null, refused: true, tickets: 0, accounts: 0, kept: false },
     // A page browsed anonymously in a process of its own. The next one starts with a valid authorization and navigates the drawer first: the page is asked without a ticket, then signed in.
     reopen: { shown: 'device-user', refused: false, tickets: 1, accounts: 1, kept: false, probed: 1 },
   }
@@ -89,15 +101,21 @@ async function launch() {
       return JSON.parse(stdout.trim().split('\n').at(-1))
     }
     // What ran in processes of its own before the cold start: the anonymous browse; the proved device session; the user's disconnect of it; or the independent account the user disconnected beside the managed one.
-    const earlier = stage === 'reopen' ? 1 : stage === 'reconnect' || stage.startsWith('disconnected') || stage === 'kept-disconnected' ? 2 : 1
+    const earlier = stage.startsWith('after-wait') ? 3 : stage === 'reopen' ? 1 : stage === 'reconnect' || stage.startsWith('disconnected') || stage === 'kept-disconnected' || stage === 'older-kept-disconnected' ? 2 : 1
     try {
       let seenBefore = 0
       if (stage === 'reopen') await run('browse')
       else {
         const seed = await run('seed')
         assert.equal(seed.proved, true, JSON.stringify(seed))
-        if (earlier === 2 && stage !== 'kept-disconnected') await run('disconnect')
+        if (stage.startsWith('after-wait')) {
+          await run('disconnect')
+          const waited = await run(stage === 'after-wait-close' ? 'wait-then-close' : 'wait-then-logout')
+          assert.notEqual(waited.answer, 'connected', JSON.stringify(waited))
+          assert.deepEqual([waited.accounts, waited.disconnected], [0, true], JSON.stringify(waited))
+        } else if (earlier === 2 && stage !== 'kept-disconnected' && stage !== 'older-kept-disconnected') await run('disconnect')
         if (stage === 'kept-disconnected') assert.equal((await run('keep-unselected')).prepared, true)
+        if (stage === 'older-kept-disconnected') assert.equal((await run('keep-unselected-older')).prepared, true)
       }
       seenBefore = local.seen.get('device-user') || 0
       const stale = () => (local.seen.get('device-user') || 0) - seenBefore
@@ -115,7 +133,7 @@ async function launch() {
       assert.deepEqual([result.accounts, result.kept], [want.accounts, want.kept], JSON.stringify(report))
       // The old identity page never loads first. Nothing asks with its session
       // unless a valid authorization has proved the candidate first.
-      assert.equal(stale() > 0, ['active', 'reconnect', 'reopen', 'kept-disconnected'].includes(stage), JSON.stringify(report))
+      assert.equal(stale() > 0, ['active', 'reconnect', 'reopen', 'kept-disconnected', 'older-kept-disconnected'].includes(stage), JSON.stringify(report))
       results.push({ ...report, processes: earlier + 1 })
     } finally { local.close() }
   }
@@ -148,14 +166,28 @@ async function child() {
   const send = win.webContents.send.bind(win.webContents)
   win.webContents.send = (...args) => { messages.push(JSON.stringify(args)); return send(...args) }
   await win.loadURL('data:text/html,<body></body>')
-  const f = { state: ['revoked', 'kept-disconnected'].includes(stage) ? 'revoked' : stage === 'unavailable' ? 'unavailable' : stage === 'browse' ? 'none' : 'active', tickets: 0, consents: 0, probed: 0 }
+  const f = { state: ['revoked', 'kept-disconnected', 'older-kept-disconnected'].includes(stage) ? 'revoked' : stage === 'unavailable' ? 'unavailable' : stage === 'browse' ? 'none' : 'active',
+    tickets: 0, consents: 0, probed: 0, reads: 0, statusHold: undefined, statusTaken: undefined, response: 0 }
   const service = await createDesktopBrowserService({
-    electron, sdk, mode: () => 'embedded', profile: 'public', stateDir: path.join(dir, 'website-host'), userFilesDir: path.join(dir, 'user'), sites,
+    // The dialogs of the device flow are answered by the fixture, never shown.
+    electron: { BaseWindow: electron.BaseWindow, WebContentsView: electron.WebContentsView, BrowserWindow: electron.BrowserWindow, session: electron.session,
+      dialog: { showMessageBox: async () => ({ response: f.response }) } },
+    sdk, mode: () => 'embedded', profile: 'public', stateDir: path.join(dir, 'website-host'), userFilesDir: path.join(dir, 'user'), sites,
     // The second process starts without the opt-in switch in the "off" stage.
     deviceBrowser: stage !== 'off',
     identity: {
-      status: async () => f.state, fingerprint: async () => '0123456789abcdef', independent: () => false,
+      // The state as it was when the read began. A hold applies to the first read that finds it alone: one asked for afterwards, as a logout asks, is answered.
+      status: async () => {
+        const state = f.state
+        f.reads++
+        const hold = f.statusHold !== f.statusTaken ? f.statusHold : undefined
+        f.statusTaken = f.statusHold
+        await hold?.promise
+        return state
+      }, fingerprint: async () => '0123456789abcdef', independent: () => false,
       authorize: async () => { f.consents++; f.state = 'active' },
+      // A confirmed logout revokes the authorization.
+      logout: async () => { f.state = 'revoked' },
       browserSession: () => ({
         async open() {
           f.tickets++
@@ -238,7 +270,7 @@ async function child() {
       console.log(JSON.stringify({ stage, proved: true, probed: f.probed }))
       return
     }
-    if (stage === 'keep-unselected') {
+    if (stage === 'keep-unselected' || stage === 'keep-unselected-older') {
       // The managed account of the seed stays, unselected, after the user disconnected an independent account beside it. The records are written as that disconnect leaves them; this process ends there.
       const { websiteAccounts } = await load('weworker/electron/browser-accounts.js')
       const records = websiteAccounts(path.join(dir, 'website-host'), 'public')
@@ -249,10 +281,44 @@ async function child() {
       records.disconnect(site.name, own)
       const left = records.describe(site.name, () => 'unknown')
       assert.deepEqual([left.accounts.map(row => row.browserProfile), left.disconnected], [[managed], true])
+      if (stage === 'keep-unselected-older') {
+        // The record as an earlier version stored it: with nothing that says the user disconnected the site.
+        const { digest } = await load('weworker/electron/browser-session.js')
+        const target = path.join(dir, 'website-host', 'accounts-' + digest('public') + '.json')
+        const data = JSON.parse(fs.readFileSync(target, 'utf8'))
+        delete data.records[0][1].declined
+        fs.writeFileSync(target, JSON.stringify(data))
+      }
       console.log(JSON.stringify({ stage, prepared: true }))
       return
     }
-    if (stage === 'kept-disconnected') {
+    if (stage === 'wait-then-close' || stage === 'wait-then-logout') {
+      // The site is one the user disconnected, in the process before. The settings page asks to reconnect it: the request asks for the authorization, and that read waits.
+      const before = (await service.siteAuth('status', {})).sites[0]
+      assert.deepEqual([before.accounts.length, before.disconnected], [0, true])
+      const read = f.statusHold = Promise.withResolvers()
+      const reads = f.reads
+      const pending = service.siteAuth('reconnect_site', { site: site.name }).then(value => value, error => error)
+      for (let n = 0; n < 100 && f.reads === reads; n++) await delay(40)
+      assert.ok(f.reads > reads, 'the request asked for the authorization')
+      if (stage === 'wait-then-close') {
+        // The host closes while the read still waits. This process ends there, with the request unanswered.
+        service.close()
+        console.log(JSON.stringify({ stage, proved: true, answer: 'the host closed before the read ended', accounts: before.accounts.length, disconnected: before.disconnected }))
+        return
+      }
+      // A confirmed logout ends the authorization while the read still waits; the authorization is valid again outside the application before the old read is released.
+      f.response = 1
+      assert.deepEqual(await service.siteAuth('logout_device', {}), { ok: true })
+      f.response = 0
+      f.state = 'active'
+      read.resolve()
+      const late = await pending
+      const row = (await service.siteAuth('status', {})).sites[0]
+      console.log(JSON.stringify({ stage, proved: true, answer: late.code ?? late.status, accounts: row.accounts.length, disconnected: row.disconnected }))
+      return
+    }
+    if (stage === 'kept-disconnected' || stage === 'older-kept-disconnected') {
       // Cold, with the authorization revoked, which the status reads: the host forgets the managed account the site kept, and the site stays one the user disconnected. The settings page still offers to reconnect it; the request alone says the authorization is missing.
       const before = (await service.siteAuth('status', {})).sites[0]
       assert.deepEqual([before.accounts.length, before.disconnected, before.deviceReconnect], [0, true, true])
