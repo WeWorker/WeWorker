@@ -21,8 +21,6 @@ from urllib.request import ProxyHandler, build_opener
 DEFAULT_CDP_URL = "http://127.0.0.1:9222"
 PLAYWRIGHT_REQUIREMENT = "playwright==1.60.0\n"
 POSIX_CHROMIUM_EXECUTABLE_CANDIDATES = (
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "~/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "google-chrome",
@@ -30,6 +28,8 @@ POSIX_CHROMIUM_EXECUTABLE_CANDIDATES = (
     "chromium-browser",
     "chromium",
     "chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "~/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 )
 EMPTY_RUNTIME_STATE = {
     "target_id": "",
@@ -111,7 +111,7 @@ def _windows_registry_app_paths() -> list[str]:
         flag = getattr(winreg, flag_name, 0)
         if flag:
             access_modes.append(winreg.KEY_READ | flag)
-    for executable in ("msedge.exe", "chrome.exe", "chromium.exe"):
+    for executable in ("chrome.exe", "chromium.exe", "msedge.exe"):
         key_path = (
             "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\"
             f"{executable}"
@@ -128,24 +128,46 @@ def _windows_registry_app_paths() -> list[str]:
     return list(dict.fromkeys(paths))
 
 
-def chromium_executable_candidates() -> list[str]:
-    if os.name != "nt":
+def chromium_executable_candidates(
+    *, platform_name: str | None = None, environ: dict[str, str] | None = None
+) -> list[str]:
+    platform_name = platform_name or os.name
+    environ = environ if environ is not None else os.environ
+    if platform_name != "nt":
         return list(POSIX_CHROMIUM_EXECUTABLE_CANDIDATES)
-    candidates = ["msedge.exe", "chrome.exe", "chromium.exe"]
-    candidates.extend(_windows_registry_app_paths())
-    locations = (
-        ("PROGRAMFILES", "Microsoft/Edge/Application/msedge.exe"),
-        ("PROGRAMFILES(X86)", "Microsoft/Edge/Application/msedge.exe"),
-        ("PROGRAMFILES", "Google/Chrome/Application/chrome.exe"),
-        ("PROGRAMFILES(X86)", "Google/Chrome/Application/chrome.exe"),
-        ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"),
-        ("LOCALAPPDATA", "Chromium/Application/chrome.exe"),
+    registry_paths = _windows_registry_app_paths()
+    groups = (
+        (
+            "chrome.exe",
+            (
+                ("PROGRAMFILES", "Google/Chrome/Application/chrome.exe"),
+                ("PROGRAMFILES(X86)", "Google/Chrome/Application/chrome.exe"),
+                ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"),
+            ),
+        ),
+        (
+            "chromium.exe",
+            (("LOCALAPPDATA", "Chromium/Application/chrome.exe"),),
+        ),
+        (
+            "msedge.exe",
+            (
+                ("PROGRAMFILES", "Microsoft/Edge/Application/msedge.exe"),
+                ("PROGRAMFILES(X86)", "Microsoft/Edge/Application/msedge.exe"),
+            ),
+        ),
     )
-    candidates.extend(
-        str(Path(root) / relative_path)
-        for env_name, relative_path in locations
-        if (root := os.environ.get(env_name))
-    )
+    candidates: list[str] = []
+    for executable, locations in groups:
+        candidates.append(executable)
+        candidates.extend(
+            path for path in registry_paths if Path(path).name.lower() == executable
+        )
+        candidates.extend(
+            str(Path(root) / relative_path)
+            for env_name, relative_path in locations
+            if (root := environ.get(env_name))
+        )
     return list(dict.fromkeys(candidates))
 
 

@@ -91,12 +91,43 @@ export function writeBrowserMode(mode, { browserHome = resolveBrowserHome(), fil
 
 // ── Locating the browser ────────────────────────────────────────────────────
 
-export function browserExecutableCandidates({ platform = process.platform, env = process.env, home = os.homedir() } = {}) {
+const WINDOWS_REGISTRY_BROWSERS = [
+  { executable: 'chrome.exe', name: 'Chrome' },
+  { executable: 'chromium.exe', name: 'Chromium' },
+  { executable: 'msedge.exe', name: 'Microsoft Edge' },
+];
+
+/** Resolve a browser registered under Windows App Paths, including custom install locations. */
+function queryWindowsAppPath(executable) {
+  if (process.platform !== 'win32') return '';
+  const key = `Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${executable}`;
+  for (const hive of ['HKCU', 'HKLM']) {
+    for (const view of ['/reg:64', '/reg:32']) {
+      const result = spawnSync('reg', ['query', `${hive}\\${key}`, '/ve', view], { encoding: 'utf8', windowsHide: true });
+      if (result.status !== 0) continue;
+      const match = /REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/m.exec(result.stdout || '');
+      const value = match?.[1]?.trim().replace(/^"(.*)"$/, '$1');
+      if (value) return value;
+    }
+  }
+  return '';
+}
+
+export function browserExecutableCandidates({
+  platform = process.platform,
+  env = process.env,
+  home = os.homedir(),
+  queryWindowsAppPath: queryAppPath = queryWindowsAppPath,
+} = {}) {
   const candidates = [];
   if (env.WEWORKER_BROWSER_EXECUTABLE) candidates.push({ path: env.WEWORKER_BROWSER_EXECUTABLE, name: 'Chrome' });
   if (platform === 'win32') {
+    const registryPaths = WINDOWS_REGISTRY_BROWSERS.map(({ executable }) => queryAppPath(executable));
+    if (registryPaths[0]) candidates.push({ path: registryPaths[0], name: 'Chrome' });
     const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean);
     for (const root of roots) candidates.push({ path: path.win32.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'), name: 'Chrome' });
+    if (registryPaths[1]) candidates.push({ path: registryPaths[1], name: 'Chromium' });
+    if (registryPaths[2]) candidates.push({ path: registryPaths[2], name: 'Microsoft Edge' });
     for (const root of roots) candidates.push({ path: path.win32.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), name: 'Microsoft Edge' });
   } else if (platform === 'darwin') {
     for (const root of ['/Applications', path.join(home, 'Applications')]) {
