@@ -125,6 +125,8 @@ async function main() {
   const { createBrowserDrawer } = await load('weworker/electron/browser-drawer.js')
   const { EmbeddedTask } = await load('weworker/electron/embedded-browser.js')
   const { digest } = await load('weworker/electron/browser-session.js')
+  // The account records as stored, for a block that may ask no status read (S02-R7).
+  const { websiteAccounts } = await load('weworker/electron/browser-accounts.js')
   // Where a task installed a device login state, to compare it with what a drawer shows.
   const install = EmbeddedTask.prototype.installDeviceSession
   EmbeddedTask.prototype.installDeviceSession = function (cookies, names) {
@@ -187,7 +189,7 @@ async function main() {
       // provider with an audited background read in place of a browser session.
       statusHold: undefined, statusTaken: undefined, channelHold: undefined, channels: 0, audit: false,
       // A status read that cannot be made (S02-R6), and a word to a block each time the provider is asked for the site's session.
-      offline: false, onSession: undefined, revoked: false, ...options }
+      offline: false, onSession: undefined, revoked: false, disabled: false, ...options }
     exchangeHold = undefined
     apiHold = undefined
     service = await createDesktopBrowserService({
@@ -219,8 +221,8 @@ async function main() {
         }, fingerprint: async () => '0123456789abcdef',
         // Whether the deployment lists a site as one that signs in on its own.
         independent: target => target?.name === solo.name && f.independent === true,
-        // The confirmation makes the authorization valid again: a grant is no longer refused.
-        authorize: async () => { f.consents++; f.state = 'active'; f.revoked = false },
+        // The confirmation makes the authorization valid again: a grant is no longer refused, nor on a disabled device.
+        authorize: async () => { f.consents++; f.state = 'active'; f.revoked = f.disabled = false },
         logout: async () => { f.logouts++; f.state = 'revoked' },
         // Like the pinned provider: a reviewed background rule for a command,
         // and none for the commands of these sites; with `audit`, the command's
@@ -230,6 +232,9 @@ async function main() {
           f.entered++
           // A test may hold the ticket here, and act while the host waits for it.
           await f.hold?.promise
+          // Like the pinned issuer: a grant is refused while the authorization is revoked, and no ticket is issued on a disabled device (S02-R7).
+          if (f.revoked) throw Object.assign(Error('revoked'), { code: 'HOST_DEVICE_REVOKED' })
+          if (f.disabled) throw Object.assign(Error('disabled'), { code: 'HOST_DEVICE_DISABLED' })
           f.tickets++
           // The audited read sends the site's business request itself, naming the user of its ticket as a signed request of the pinned issuer does.
           return async (url, options = {}) => {
@@ -244,8 +249,9 @@ async function main() {
             // A test may hold the ticket here, and act while the host is proving an account.
             await f.hold?.promise
             try {
-              // Like the pinned issuer: a grant is refused while the authorization is revoked (S02-R6).
+              // Like the pinned issuer: a grant is refused while the authorization is revoked (S02-R6), and no ticket is issued on a disabled device (S02-R7).
               if (f.revoked) throw Object.assign(Error('revoked'), { code: 'HOST_DEVICE_REVOKED' })
+              if (f.disabled) throw Object.assign(Error('disabled'), { code: 'HOST_DEVICE_DISABLED' })
               f.tickets++
               return { cookies: [{ url: origin + '/', name: 'login', value: f.subject, path: '/' }], names: ['login'], share: true,
                 async establish({ navigate }) { await navigate(origin + (f.bridge ? '/bridge' : '/exchange')) },
@@ -1477,13 +1483,14 @@ async function main() {
     // the same identity; the marker stays in the old partition, and nothing
     // there is cleared.
     report.revokedIsolation = []
-    // A marker as a page of a persistent partition sees it: one page of the site is loaded in that partition and closed at once.
-    const markerIn = async (id, key) => {
+    // A marker as a page of a persistent partition sees it: one page of the site is loaded in that partition and closed at once. A marker named by `left` is written there first (S02-R7), by that page alone: nothing of the host is asked for it.
+    const markerIn = async (id, key, left) => {
       const reader = new EmbeddedTask({ electron, scope: sdk.scopedBrowserUrl, isCurrent: () => false,
         grant: { profile: 'public', accountId: id, origins: [origin], pageHosts: [origin], tool: 'fixture.marker' } })
       reader.signal = new AbortController().signal
       try {
         await reader.navigate(origin + '/')
+        if (left !== undefined) await reader.contents.executeJavaScript('localStorage.setItem(' + JSON.stringify(key) + ',' + JSON.stringify(left) + ')')
         return [await reader.contents.executeJavaScript('document.querySelector("h1").textContent'), await reader.contents.executeJavaScript('localStorage.getItem(' + JSON.stringify(key) + ')')]
       } finally { reader.release() }
     }
@@ -1619,6 +1626,190 @@ async function main() {
     assert.deepEqual(report.dispatch, expected, report.dispatch.map(row => [row.path === 'a browser session' ? 'session' : 'audited', row.state, row.back, row.between ? 'between' : 'first',
       JSON.stringify(row.cli), row.finish, row.business, ...(row.error ? ['ERROR ' + row.error] : [])].join(' | ')).join('\n'))
 
+    // S02-R7: the authorization lapsed and the host read it, which ended the
+    // account of the first identity. Then it was proved back, by a confirmation
+    // the user makes or outside the application, and the second identity
+    // queried through the CLI in an account of its own. Neither asks for a read
+    // of a valid state. It lapses again, by the same name as before, and the
+    // first to learn of it is the next query, whose ticket the issuer refuses,
+    // or the settings page. From the second identity's query on until then no
+    // status is read and the settings page is not refreshed: the records are
+    // read as stored. The lapse ends everything the recovery made, as the first
+    // one did; a query the user makes afterwards is served in an account of its
+    // own, and the old partitions keep their markers. An audited background
+    // read uses the same authorization and makes no account. For contrast: the
+    // settings page read the valid state in between.
+    report.secondLapse = []
+    // The accounts as stored, read by no status read of the host.
+    const accountsOf = label => websiteAccounts(path.join(data, 'state-' + label), 'public').describe(site.name, () => 'unknown')
+    // What a call of the CLI ended with: the code of a refusal, or the identity each answered request carried.
+    const endedAs = body => body.error?.code ?? (Array.isArray(body.result) ? body.result.join('+') : body.result?.via) ?? 'answered'
+    // Tickets asked for and issued, confirmations, channels and requests of the site, as counted when asked.
+    const counters = () => ({ api: counts.api, who: counts.who, tickets: f.tickets, entered: f.entered, consents: f.consents, channels: f.channels })
+    // Confirmations, tickets asked for and issued, channels and business requests, from one count to a later one.
+    const between = (now, then) => ({ consents: now.consents - then.consents, asked: now.entered - then.entered, tickets: now.tickets - then.tickets,
+      channels: now.channels - then.channels, business: now.api - then.api })
+    const lapses = [
+      ['a browser session', 'a confirmation', 'the ticket reports it', 'the same identity'],
+      ['a browser session', 'a confirmation', 'the ticket reports it', 'another identity'],
+      ['a browser session', 'a confirmation', 'the settings page reads it', 'another identity'],
+      ['a browser session', 'a recovery outside the application', 'the ticket reports it', 'the same identity'],
+      ['a browser session', 'a recovery outside the application', 'the settings page reads it', 'the same identity'],
+      ['an audited background read', 'a confirmation', 'the ticket reports it', 'the same identity'],
+      // For contrast: the settings page read the authorization as active in between.
+      ['a browser session', 'a confirmation', 'the ticket reports it', 'the same identity', true],
+    ]
+    for (const [path, recovery, learned, identity, readBetween] of lapses) {
+      const managed = path === 'a browser session'
+      const seen = { path, recovery, learned, identity, ...(readBetween ? { readBetween } : {}) }
+      const label = 'r7-lapse-' + report.secondLapse.length
+      try {
+        f = await start(label, { direct: true, audit: !managed })
+        // The first identity queries through the CLI, and leaves a marker in the partition of its account.
+        seen.step = 'the first identity'
+        seen.first = (await read()).body.result.via
+        let firstAccount, firstPartition
+        if (managed) {
+          const page = await visit(origin + '/')
+          assert.equal(page.shown, 'device-user')
+          await page.page.executeJavaScript('localStorage.setItem("fixture-marker","left-by-first-identity")')
+          firstAccount = (await profile()).browserProfile
+          firstPartition = partitionOf(firstAccount)
+          close(page.id)
+        }
+        // The authorization lapses, which the host reads: the account ends with it.
+        seen.step = 'the first lapse'
+        f.state = 'revoked'
+        f.revoked = true
+        const told = await service.siteAuth('status', {})
+        Object.assign(seen, { firstState: told.device.state, firstAccounts: told.sites[0].accounts.length })
+        // The issuer still refuses tickets. The user's new query is confirmed in the application, or the authorization was made valid outside it: the second identity queries through the CLI.
+        seen.step = 'the recovery'
+        const before = counters()
+        f.subject = 'second'
+        if (recovery !== 'a confirmation') { f.state = 'active'; f.revoked = false }
+        const second = await read()
+        const secondAccount = accountsOf(label).browserProfile
+        const recovered = between(counters(), before)
+        Object.assign(seen, { recovered: second.body.result.via, recoveryConsents: recovered.consents, recoveryTickets: recovered.tickets, recoveryAccounts: accountsOf(label).accounts.length })
+        // A marker is left in the partition of that account by a page of the site alone: nothing of the host is asked for it.
+        if (managed) await markerIn(secondAccount, 'fixture-marker', 'left-by-second-identity')
+        if (readBetween) await service.siteAuth('status', {})
+        // It lapses again, by the same name. The next authorization names the same identity, or another one.
+        seen.step = 'learning of the second lapse'
+        f.state = 'revoked'
+        f.revoked = true
+        if (identity === 'another identity') f.subject = 'third'
+        const from = counters()
+        if (learned === 'the ticket reports it') {
+          const refused = await acquire('example.com.read')
+          seen.answer = refused.error?.code ?? 'issued'
+          // A lease that was issued is used, as the CLI uses it: a business request of it is counted.
+          if (!refused.error) { await cliCall(refused, 'example.com.read'); await post({ release: refused.id }) }
+        } else {
+          const refreshed = await service.siteAuth('status', {})
+          Object.assign(seen, { answer: refreshed.device.state, reported: refreshed.sites[0].accounts.length })
+        }
+        await sleep(150)
+        const left = accountsOf(label)
+        Object.assign(seen, between(counters(), from), { accounts: left.accounts.length, onSecond: managed ? left.browserProfile === secondAccount : null, tasks: service.tasks().length })
+        // A query the user makes now: one confirmation, an account of its own and a partition that never saw a marker; the drawer shows the identity the CLI carried. Both old partitions keep their markers.
+        seen.step = 'the query made afterwards'
+        const next = await acquire('example.com.read')
+        // A lease that was issued is used, as the CLI uses it.
+        seen.after = next.error?.code ?? (await cliCall(next, 'example.com.read').then(endedAs, error => error.code || String(error).slice(0, 60)))
+        await post({ release: next.id })
+        Object.assign(seen, { afterConsents: f.consents - from.consents, accountsAfter: accountsOf(label).accounts.length })
+        if (managed) {
+          const page = await visit(origin + '/')
+          Object.assign(seen, { shown: page.refused ? 'refused' : page.shown, samePartition: [firstPartition, partitionOf(secondAccount)].includes(page.session),
+            markerHere: page.page ? await page.page.executeJavaScript('localStorage.getItem("fixture-marker")') : null })
+          close(page.id)
+          seen.old = await markerIn(firstAccount, 'fixture-marker')
+          seen.second = await markerIn(secondAccount, 'fixture-marker')
+        }
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      delete seen.step
+      report.secondLapse.push(seen)
+    }
+    // The second lapse ends the query that learned of it: one ticket asked for and refused, none issued, no confirmation, no channel and no business request; or the settings page reports it, with the account gone already. Either way the recovery's account is gone. The query made afterwards is renewed by one confirmation and served in an account of its own; the old partitions keep their markers, and nothing of the later identity is in them.
+    const lapse = ([path, recovery, learned, identity, readBetween]) => {
+      const managed = path === 'a browser session', later = identity === 'another identity' ? 'third' : 'second'
+      return { path, recovery, learned, identity, ...(readBetween ? { readBetween } : {}),
+        first: 'device-user', firstState: 'revoked', firstAccounts: 0,
+        recovered: 'second', recoveryConsents: recovery === 'a confirmation' ? 1 : 0, recoveryTickets: 1, recoveryAccounts: managed ? 1 : 0,
+        ...(learned === 'the ticket reports it' ? { answer: 'HOST_BINDING_CHANGED' } : { answer: 'revoked', reported: 0 }),
+        consents: 0, asked: learned === 'the ticket reports it' ? 1 : 0, tickets: 0, channels: 0, business: 0, accounts: 0, onSecond: managed ? false : null, tasks: 0,
+        after: later, afterConsents: 1, accountsAfter: managed ? 1 : 0,
+        ...(managed ? { shown: later, samePartition: false, markerHere: null, old: ['device-user', 'left-by-first-identity'], second: ['anonymous', 'left-by-second-identity'] } : {}) }
+    }
+    // Every case, one line each, so that a failure says which case ended how.
+    assert.deepEqual(report.secondLapse, lapses.map(lapse), report.secondLapse.map(row => [row.path === 'a browser session' ? 'session' : 'audited',
+      row.recovery === 'a confirmation' ? 'confirmed' : 'outside', row.learned === 'the ticket reports it' ? 'ticket' : 'settings', row.identity === 'another identity' ? 'other' : 'same',
+      row.readBetween ? 'active read' : 'no read', row.error ? 'ERROR ' + row.error : JSON.stringify(Object.fromEntries(Object.entries(row)
+        .filter(([key]) => !['path', 'recovery', 'learned', 'identity', 'readBetween', 'error'].includes(key))))].join(' | ')).join('\n'))
+
+    // S02-R7: the device was disabled once and the host read it; it answers
+    // tickets again, and a query gets its channel, with no business request of
+    // it yet. Disabled again, another query's refused ticket reports it, or the
+    // settings page reads it. The channel delivered before is used before any
+    // read since, through the CLI, and finished as its caller finishes it: it
+    // sends nothing, the finish is refused and no task is left. For contrast:
+    // disabled once only, and a read of the valid state in between.
+    report.disabledAgain = []
+    const disables = [
+      ['a browser session', 'disabled before', 'the ticket reports it'], ['a browser session', 'disabled before', 'the settings page reads it'],
+      ['an audited background read', 'disabled before', 'the ticket reports it'],
+      // For contrast: disabled once only, and disabled again after the settings page read the valid state in between.
+      ['a browser session', 'not disabled before', 'the ticket reports it'], ['a browser session', 'disabled before, the valid state read in between', 'the ticket reports it'],
+    ]
+    for (const [path, before, learned] of disables) {
+      const seen = { path, before, learned }
+      try {
+        f = await start('r7-disabled-' + report.disabledAgain.length, { direct: true, audit: path !== 'a browser session' })
+        // Disabled once before, which the host reads; it answers tickets again since.
+        seen.step = 'the first disable'
+        f.state = before === 'not disabled before' ? 'active' : 'disabled'
+        f.disabled = before !== 'not disabled before'
+        seen.firstState = (await service.siteAuth('status', {})).device.state
+        f.state = 'active'
+        f.disabled = false
+        if (before.endsWith('in between')) await service.siteAuth('status', {})
+        // A query gets its channel. Of the site, the channel asked for the identity alone: no business request so far.
+        seen.step = 'the channel'
+        const delivering = counters()
+        const lease = await acquire('example.com.read')
+        seen.answer = lease.error?.code ?? 'issued'
+        const soFar = counters()
+        seen.identity = [counts.who - delivering.who, counts.api - delivering.api]
+        // Disabled again, or the first time. Another query's ticket reports it, or the settings page reads it.
+        seen.step = 'learning of it'
+        f.state = 'disabled'
+        f.disabled = true
+        seen.found = learned === 'the ticket reports it' ? (await acquire('example.com.read')).error?.code ?? 'issued' : (await service.siteAuth('status', {})).device.state
+        // The tasks the channel is still held in.
+        seen.held = service.tasks().length
+        // The channel delivered before, used as the CLI uses it and finished as its caller finishes it, with no read since.
+        seen.step = 'the channel delivered before'
+        seen.cli = await cliCall(lease, 'example.com.read').then(endedAs, error => error.code || String(error).slice(0, 60))
+        seen.finish = (await post({ finishDevice: lease.id })).error?.code ?? 'ok'
+        await post({ release: lease.id })
+        await sleep(200)
+        Object.assign(seen, between(counters(), soFar), { tasks: service.tasks().length, accounts: (await profile()).accounts.length })
+      } catch (error) { seen.error = why(error, seen) } finally { unhold() }
+      delete seen.step
+      report.disabledAgain.push(seen)
+    }
+    // The query that learned of it is refused by the issuer, or the settings page reports it. A channel of a browser session is closed with the account the lapse ended: no task holds it, the CLI's call cannot reach it and the finish names no task. An audited read has no account: its channel is kept until it is released, and the call and the finish are refused. Either way nothing is sent, and one ticket is asked for and refused by the query that learned of it.
+    const disable = ([path, before, learned]) => {
+      const [cli, finish, held] = path === 'a browser session' ? ['HOST_UNAVAILABLE', 'HOST_TASK_EXPIRED', 0] : ['HOST_BINDING_CHANGED', 'HOST_BINDING_CHANGED', 1]
+      return { path, before, learned, found: learned === 'the ticket reports it' ? 'HOST_DEVICE_DISABLED' : 'disabled', firstState: before === 'not disabled before' ? 'active' : 'disabled',
+        answer: 'issued', identity: [path === 'a browser session' ? 1 : 0, 0], held, cli, finish, consents: 0, asked: learned === 'the ticket reports it' ? 1 : 0, tickets: 0, channels: 0,
+        business: 0, tasks: 0, accounts: 0 }
+    }
+    assert.deepEqual(report.disabledAgain, disables.map(disable), report.disabledAgain.map(row => [row.path === 'a browser session' ? 'session' : 'audited', row.before,
+      row.learned === 'the ticket reports it' ? 'ticket' : 'settings', row.error ? 'ERROR ' + row.error : JSON.stringify(Object.fromEntries(Object.entries(row)
+        .filter(([key]) => !['path', 'before', 'learned', 'error'].includes(key))))].join(' | ')).join('\n'))
     // Eleven login pages more than before: the accounts the user adds at the end, one on each site; eight for the
     // accounts the S02-R4 blocks add; one for the account the S02-R5 block adds. The other manual sign-ins are made in
     // the pages themselves.

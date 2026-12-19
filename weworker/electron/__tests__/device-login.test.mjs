@@ -374,7 +374,9 @@ test('a shared session is rechecked through its own partition and only confirmed
       return { cookies: [{ name: 'login' }], names: ['login'], share: true, async verify() { return 'subject' } }
     },
   })
-  const device = deviceLogin(driver, { showMessageBox: async () => ({ response: 0 }) }, undefined, value => observed.push(value))
+  const device = deviceLogin(driver, { showMessageBox: async () => ({ response: 0 }) }, undefined, (state, asked, first) => {
+    if (first) observed.push(state)
+  })
   const signal = () => new AbortController().signal
   assert.equal(device.offers({}, { write: false, runner: 'background' }), true)
   const identity = await device.identity({ name: 'example.org' }, { write: false, runner: 'page', toolId: 'x' }, signal(), () => true)
@@ -394,4 +396,124 @@ test('a shared session is rechecked through its own partition and only confirmed
   delete driver.browserSession
   assert.equal(device.offers({}, { write: false, runner: 'background' }), false)
   assert.equal(await device.identity({ name: 'example.org' }, { write: false }, signal(), () => true), undefined)
+})
+
+// S02-R7: the host is told of a lapse once, however often the same state is
+// read again, and again as a lapse of its own once the authorization was proved
+// back in between. A confirmation the issuer accepted and a ticket it issued
+// prove that, and neither is accompanied by a state read: without them the
+// next lapse of the same name would pass as the one told already.
+
+test('S02-R7 a lapse is told once, and the same state is a lapse of its own once the authorization was proved back by a confirmation or by a ticket the issuer issued', async () => {
+  let state = 'revoked', refuse = 'HOST_DEVICE_REVOKED'
+  const told = []
+  const reader = {}
+  const driver = {
+    status: async () => state, fingerprint: async () => '0123456789abcdef', rule: () => ({}),
+    // A confirmation makes the authorization valid again. A recovery outside the application is the issuer answering a ticket, with no read at all.
+    authorize: async () => { state = 'active'; refuse = '' },
+    open: async () => { if (refuse) throw Object.assign(Error(), { code: refuse }); return async () => 'ok' },
+  }
+  driver.verifiesGrantOnOpen = true
+  const device = deviceLogin(driver, { showMessageBox: () => assert.fail() }, undefined, (value, asked, first) => told.push([value, first, asked]))
+  const query = () => device.bind({ name: 'example.org' }, { runner: 'background', write: false }, new AbortController().signal, () => true, {}, reader)
+  const set = (next, code) => { state = next; refuse = code }
+  const revoked = [['revoked', true, [reader]], ['revoked', false, [reader]]]
+  // The first lapse: the ticket the issuer refuses tells of it, for the query that asked; the read before the confirmation tells of it again as the same one.
+  assert.equal(await (await query())(), 'ok')
+  assert.deepEqual(told, revoked)
+  // Revoked again, and nothing was read since the confirmation.
+  set('revoked', 'HOST_DEVICE_REVOKED')
+  told.length = 0
+  assert.equal(await (await query())(), 'ok')
+  assert.deepEqual(told, revoked)
+  // Recovered outside the application: the issuer issues a ticket, and nothing is read.
+  set('active', '')
+  told.length = 0
+  assert.equal(await (await query())(), 'ok')
+  assert.deepEqual(told, [])
+  // Revoked once more, and nothing was read since that ticket.
+  set('revoked', 'HOST_DEVICE_REVOKED')
+  told.length = 0
+  assert.equal(await (await query())(), 'ok')
+  assert.deepEqual(told, revoked)
+  // A disabled device is a lapse the same way: its ticket refused, the query is refused and nothing is read.
+  set('disabled', 'HOST_DEVICE_DISABLED')
+  told.length = 0
+  await assert.rejects(query(), { code: 'HOST_DEVICE_DISABLED' })
+  assert.deepEqual(told, [['disabled', true, [reader]]])
+  // Told already, with nothing proved in between: the same lapse, and no operation is refused for it twice.
+  told.length = 0
+  await assert.rejects(query(), { code: 'HOST_DEVICE_DISABLED' })
+  assert.deepEqual(told, [['disabled', false, [reader]]])
+  // Recovered outside the application, then disabled once more: a lapse of its own.
+  set('active', '')
+  await query()
+  told.length = 0
+  set('disabled', 'HOST_DEVICE_DISABLED')
+  await assert.rejects(query(), { code: 'HOST_DEVICE_DISABLED' })
+  assert.deepEqual(told, [['disabled', true, [reader]]])
+})
+
+// S02-R7: only a success still current when it comes proves the authorization
+// back. A confirmation that is cancelled, a ticket that comes for a query that
+// ended meanwhile, a read that cannot be made and an answer that names no
+// state prove nothing: the lapse told already is not told as a new one, and no
+// operation that ended comes back.
+
+test('S02-R7 a cancelled confirmation, a late ticket, a read that cannot be made and an answer that names no state prove nothing', async () => {
+  const late = Promise.withResolvers(), opening = Promise.withResolvers(), confirming = Promise.withResolvers()
+  let state = 'revoked', refuse = '', offline = false, current = true
+  const told = []
+  const read = async () => { if (offline) throw Error('offline'); return state }
+  const driver = {
+    status: read, fingerprint: async () => '0123456789abcdef', rule: () => ({}),
+    // A confirmation that ends only when it is cancelled.
+    authorize: signal => new Promise((_, reject) => {
+      confirming.resolve()
+      signal.addEventListener('abort', () => reject(Object.assign(Error(), { code: 'HOST_DEVICE_CANCELLED' })), { once: true })
+    }),
+    // A ticket that waits, and comes once the query that asked for it ended.
+    open: async () => { opening.resolve(); if (refuse) throw Object.assign(Error(), { code: refuse }); await late.promise; return async () => 'ok' },
+  }
+  driver.verifiesGrantOnOpen = true
+  const device = deviceLogin(driver, { showMessageBox: () => assert.fail() }, undefined, (value, asked, first) => told.push([value, first]))
+  const query = () => device.bind({ name: 'example.org' }, { runner: 'background', write: false }, new AbortController().signal, () => current)
+  // The lapse is told.
+  assert.deepEqual([await device.status(), told], [{ state: 'revoked' }, [['revoked', true]]])
+  // A read that cannot be made proves nothing, and an answer that names no state the issuer reports proves nothing.
+  offline = true
+  assert.deepEqual(await device.status(), { state: 'unavailable' })
+  offline = false
+  driver.status = async () => 'fixture-unknown'
+  assert.deepEqual([await device.status(), told], [{ state: 'unavailable' }, [['revoked', true], ['unavailable', false]]])
+  driver.status = read
+  assert.deepEqual([await device.status(), told], [{ state: 'revoked' }, [['revoked', true], ['unavailable', false], ['revoked', false]]])
+  // Recovered outside the application. The ticket comes once the query that asked for it ended: it proves nothing.
+  state = 'active'
+  const asking = query()
+  await opening.promise
+  current = false
+  late.resolve()
+  await assert.rejects(asking, { code: 'HOST_BINDING_CHANGED' })
+  state = 'revoked'
+  assert.deepEqual([await device.status(), told.at(-1)], [{ state: 'revoked' }, ['revoked', false]])
+  // A confirmation that is cancelled proves nothing either. The query asked for its ticket, was refused, read the lapse and waited for the confirmation.
+  refuse = 'HOST_DEVICE_REVOKED'
+  current = true
+  const waiting = query()
+  await confirming.promise
+  device.cancel()
+  await assert.rejects(waiting, { code: 'HOST_DEVICE_CANCELLED' })
+  assert.deepEqual(told.slice(-2), [['revoked', false], ['revoked', false]])
+  assert.deepEqual([await device.status(), told.at(-1)], [{ state: 'revoked' }, ['revoked', false]])
+  // A confirmation the issuer accepts proves it: the same state is a lapse of its own.
+  driver.authorize = async () => { state = 'active'; refuse = '' }
+  driver.open = async () => { if (refuse) throw Object.assign(Error(), { code: refuse }); return async () => 'ok' }
+  assert.equal(await (await query())(), 'ok')
+  state = 'revoked'
+  refuse = 'HOST_DEVICE_REVOKED'
+  told.length = 0
+  assert.equal(await (await query())(), 'ok')
+  assert.deepEqual(told, [['revoked', true], ['revoked', false]])
 })

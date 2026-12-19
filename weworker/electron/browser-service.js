@@ -169,14 +169,9 @@ export async function createDesktopBrowserService({
   // and publish nothing, whatever is read afterwards. A read alone clears no
   // account; only a confirmed logout, a revocation or a disabled device ends them.
   let authorization = 0
-  // The authorization as it stood before the managed bindings were cleared
-  // last, for the read that cleared them to judge the operations that asked
-  // for it by.
-  let clearedFrom
-  // Only confirmed logout or revocation ends the device binding of a site, and
-  // it ends every one of them, selected or not.
+  // Only confirmed logout, a revocation or a disabled device ends the device
+  // binding of a site, and it ends every one of them, selected or not.
   const invalidateManaged = () => {
-    clearedFrom = authorization
     authorization++
     for (const site of siteEntries().values()) {
       const name = site.name
@@ -192,25 +187,34 @@ export async function createDesktopBrowserService({
     devicePending.clear()
   }
   const notValid = state => ['none', 'expired', 'revoked', 'disabled', 'missing', 'update'].includes(state)
-  // A read that says the authorization is not valid ends every operation that
-  // began with it before. The operations that asked for that read are told
-  // apart by what they hold and by what the read did. A read that cleared the
-  // managed bindings, a confirmed revocation or a disabled device, ends for
+  // Whether an operation that asked for a read of the authorization may go on
+  // from it as it stands after that read. It has to be valid still when the
+  // read answered: a binding that ended before is not renewed. And the read
+  // must not be the one that ended the managed bindings. Such a read ends for
   // good every operation that carries an account of a site: one that carried
-  // an account just cleared would otherwise write it again, bound to whoever
-  // authorizes next, and no later read of any state brings such an operation
-  // back. A request that carries nothing yet, a reconnect before its proof, and
+  // an account just cleared would write it again, bound to whoever authorizes
+  // next. A request that carries nothing yet, a reconnect before its proof, and
   // every operation after a read that cleared nothing, a first authorization,
   // an expiry or a state the user has to see to, goes on from the authorization
-  // as it stands after the read, the user confirming that renewal. Only an
-  // operation still valid when the read answered goes on: a binding that ended
-  // before is not renewed.
-  const device = deviceLogin(identity, electron?.dialog, openConsent, invalidateManaged, (state, asked, ended) => {
+  // as it stands after the read, the user confirming that renewal.
+  const renew = (began, before, first) => began.authorization === before && (!first || began.account === undefined)
+  // What the host concludes from a read of the authorization. It is told once
+  // for a read that is shared, with every operation that asked for that read,
+  // and with whether this is the first to tell of the lapse it reports. Such a
+  // read ends the managed bindings before anything else is decided; the same
+  // lapse told again ends nothing a second time, so an operation the user
+  // begins afterwards renews the authorization as it always did. What the
+  // operations that asked began with is taken before that, and each that may
+  // go on belongs to the authorization after this read. Any other operation
+  // that began before the read is over, whatever is read afterwards.
+  const authorizationRead = (state, asked, first) => {
     if (!notValid(state)) return
-    const before = ended ? clearedFrom : authorization
-    for (const began of asked) if (began && began.authorization === before && (!ended || began.account === undefined)) began.authorization = authorization + 1
+    const before = authorization
+    if (first) invalidateManaged()
+    for (const began of asked) if (began && renew(began, before, first)) began.authorization = authorization + 1
     authorization++
-  })
+  }
+  const device = deviceLogin(identity, electron?.dialog, openConsent, authorizationRead)
   // What an operation that uses the device authorization began with: the
   // authorization, the choices the user had made among the accounts of its
   // site, the site as the catalog listed it, and the account of the site it

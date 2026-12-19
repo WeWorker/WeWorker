@@ -3,24 +3,32 @@ import { fail } from './browser-session.js'
 // The deployment owns the credential. Only a scoped read function can cross
 // into a task, never CLI output, request headers or an authenticated profile.
 // What a read of the authorization said is reported as it was read, valid or
-// not, and whether it ended the managed accounts, a confirmed revocation or a
-// disabled device, together with the operations that asked for that read; what
-// the host concludes from any other read is its own.
-export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
+// not, and whether it is the first to tell of a lapse that ends the managed
+// accounts, a confirmed revocation or a disabled device, together with the
+// operations that asked for that read; what the host concludes from it is its own.
+// A ticket the issuer refuses for a revoked grant or on a disabled device says
+// that state as a read of it would.
+const refused = { HOST_DEVICE_REVOKED: 'revoked', HOST_DEVICE_DISABLED: 'disabled' }
+
+export function deviceLogin(driver, dialog, openConsent, onStatus) {
   if (!driver) return null
   const renewable = state => ['none', 'expired', 'revoked'].includes(state)
   const expired = code => code === 'HOST_DEVICE_EXPIRED' || code === 'HOST_DEVICE_REVOKED'
-  let revoked = ''
-  // Managed sessions end only on confirmed revocation or a disabled device.
-  // Whether this read was the one that ended them is told with it: the host
-  // decides what may go on after a read that did, and what may not.
-  const observe = state => {
-    if (revoked === state) return false
-    revoked = ['revoked', 'disabled'].includes(state) ? state : ''
-    if (!revoked) return false
-    onRevoked?.(state)
-    return true
+  const ends = state => state === 'revoked' || state === 'disabled'
+  // Managed sessions end on a confirmed revocation or a disabled device, once
+  // per lapse. A lapse told already is told again as one that ended them
+  // already, however often the same state is read, until it is over: then the
+  // same state is a lapse of its own. It is over once the issuer answers any
+  // other state, and once a consent it accepted or a ticket it issued shows
+  // the authorization back, which no state read accompanies. A read that
+  // cannot be made proves nothing.
+  let lapse = ''
+  const tell = (state, asked) => {
+    const first = ends(state) && lapse !== state
+    if (state !== 'unavailable') lapse = ends(state) ? state : ''
+    onStatus?.(state, asked, first)
   }
+  const proved = () => { lapse = '' }
   let checking
   let pending
   let controller
@@ -37,10 +45,9 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
       read.readers.add(reader)
       const state = await read
       const known = ['active', 'expired', 'none', 'revoked', 'disabled', 'missing', 'update'].includes(state) ? state : 'unavailable'
-      const ended = observe(known)
       if (!read.told) {
         read.told = true
-        onStatus?.(known, [...read.readers], ended)
+        tell(known, [...read.readers])
       }
       return { state: known }
     } catch { return { state: 'unavailable' } }
@@ -78,8 +85,8 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
         const drawer = openConsent?.(current)
         try {
           const state = knownState ?? await driver.status()
-          // A state read here and not through status() is observed and reported all the same: no operation of the host asked for that read.
-          if (knownState === undefined) onStatus?.(state, [], observe(state))
+          // A state read here and not through status() is told all the same: no operation of the host asked for that read.
+          if (knownState === undefined) tell(state, [])
           signal.throwIfAborted()
           if (state === 'active') return
           if (state === 'disabled') fail('HOST_DEVICE_DISABLED', '设备不可用。')
@@ -92,6 +99,8 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
             drawer.load(url, origins, fingerprint, state === 'revoked')
           })
           signal.throwIfAborted()
+          // The issuer accepted the consent of a connection still current.
+          proved()
         } catch (error) {
           if (signal.aborted) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
           throw error
@@ -142,6 +151,8 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
       }
       const credential = await open(signal, attempt)
       guard()
+      // The issuer issued a ticket to an operation still current.
+      proved()
       return credential
     }
     let credential
@@ -151,8 +162,8 @@ export function deviceLogin(driver, dialog, openConsent, onRevoked, onStatus) {
       && !attempt.renewed && !attempt.prompted
     try { credential = await acquire(!direct) } catch (error) {
       // Authorization may expire between status and ticket/identity lookup.
-      if (error.code === 'HOST_DEVICE_REVOKED') observe('revoked')
-      if (error.code === 'HOST_DEVICE_DISABLED') observe('disabled')
+      // A ticket refused for a lapse is told as a read of that state is, for the operation that asked.
+      if (refused[error.code]) tell(refused[error.code], [reader])
       if (!expired(error.code) || attempt.renewed || attempt.prompted) throw error
       attempt.renewed = true
       credential = await acquire()
