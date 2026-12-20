@@ -40,6 +40,7 @@ import { usesBackgroundExecution } from './conditional-execution.js';
 import { adapterHelperPatterns, adapterPrimaryHost, hostMatchesPattern } from './host-scope.js';
 import { watchAdapterState } from './adapter-state-watch.js';
 import { describeAdapterCatalog, readAdapterBundle, resolveAdapterCall } from './adapter-host.js';
+import { buildAdapterCatalog } from './adapter-catalog.js';
 import { reportMetric, buildUploadConfig, loadIdentityCache, saveIdentityCache } from "./metrics.js";
 import {
   assertAllowedOpenBrowserUrl,
@@ -83,6 +84,32 @@ const SAFE_ADAPTER_WRITE_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
 // 做一次声明式登录检查，只有服务端明确返回未登录时才提前打开登录页。
 const LOGIN_WATCHDOG_DELAY_MS = 2_500;
 const LOGIN_WATCHDOG_COOLDOWN_MS = 10 * 60_000;
+
+/**
+ * Adapter catalog scope of the `call_tool` request currently being served.
+ * Reading and hashing every Adapter package costs about half a second on Windows, and one
+ * request used to resolve the tool again for the watchdog, the execution and the host
+ * snapshot requests the extension makes. Everything in one request reuses one snapshot;
+ * the scope is released when the request settles, so it never outlives that call.
+ * Tolerant of a partial `this` because focused tests call these methods with fixtures.
+ */
+function currentCallScope(bridge) {
+  const scopes = bridge?._callCatalogs;
+  return Array.isArray(scopes) && scopes.length ? scopes[scopes.length - 1] : null;
+}
+
+/** Resolve a tool inside the call scope (memoized), or against a fresh catalog outside one. */
+function resolveToolInScope(bridge, toolName, scope = null) {
+  const active = scope || currentCallScope(bridge);
+  if (!active) return resolveAdapterCall(toolName);
+  if (!active.resolved.has(toolName)) active.resolved.set(toolName, resolveAdapterCall(toolName, { catalog: active.catalog }));
+  return active.resolved.get(toolName);
+}
+
+/** Catalog of the request being served, for host snapshot requests; null outside a call. */
+function currentCallCatalog(bridge) {
+  return currentCallScope(bridge)?.catalog || null;
+}
 const ADAPTER_ROOT_WRITABLE_FILES = new Set([
   'index.js',
   'manifest.json',
@@ -560,6 +587,17 @@ export class WebSocketBridge extends EventEmitter {
      */
     this._callTimings = new Map();
 
+    /**
+     * Adapter catalog snapshots of in-flight `call_tool` requests, newest last.
+     * Everything that resolves a tool during one request (the client request itself,
+     * the login watchdog, site-login manifest lookups, and the `adapter_catalog` /
+     * `adapter_bundle` requests the extension makes while the call is running) reuses
+     * that request's snapshot. The snapshot is dropped when the request settles, so it
+     * never outlives the call that produced it and no cross-call invalidation is needed.
+     * @type {Array<{catalog: object, resolved: Map<string, object|null>, release: () => void}>}
+     */
+    this._callCatalogs = [];
+
     /** @type {Set<import('ws').WebSocket>} 所有连接的客户端 */
     this._clients = new Set();
 
@@ -1014,15 +1052,34 @@ export class WebSocketBridge extends EventEmitter {
     }
   }
 
+  /**
+   * Open the Adapter catalog snapshot shared by one `call_tool` request.
+   * Every lookup inside the request reuses it; release() drops it.
+   */
+  _beginCallCatalogScope() {
+    const scope = { catalog: buildAdapterCatalog(), resolved: new Map(), release: null };
+    (this._callCatalogs ??= []).push(scope);
+    scope.release = () => {
+      const index = this._callCatalogs.indexOf(scope);
+      if (index >= 0) this._callCatalogs.splice(index, 1);
+    };
+    return scope;
+  }
+
   async _routeClientRequest(msg, ws) {
     try {
       if (ws._browserConnection) throw profileError('LOCAL_CLIENT_REQUIRED', 'Extension connections cannot submit client commands.');
-      // Toolkit and host HTTP without cookies never select a browser.
-      const command = msg.type === 'call_tool' ? resolveAdapterCall(msg.toolName)?.command : null;
-      if (command?.runtime === 'wewright' || (command?.runtime === 'http' && !command.http.cookies)) return await this._handleClientRequest(msg, ws);
-      // With no explicit/default selection, start the Bridge-owned browser before profile selection.
-      if (!msg.browserProfile && !this._profiles.state.defaultContextId) await this._ensureBrowser();
-      return await this._runInProfile(msg, ws, () => this._handleClientRequest(msg, ws));
+      const callScope = msg.type === 'call_tool' ? this._beginCallCatalogScope() : null;
+      try {
+        // Toolkit and host HTTP without cookies never select a browser.
+        const command = callScope ? resolveToolInScope(this, msg.toolName, callScope)?.command : null;
+        if (command?.runtime === 'wewright' || (command?.runtime === 'http' && !command.http.cookies)) return await this._handleClientRequest(msg, ws, callScope);
+        // With no explicit/default selection, start the Bridge-owned browser before profile selection.
+        if (!msg.browserProfile && !this._profiles.state.defaultContextId) await this._ensureBrowser();
+        return await this._runInProfile(msg, ws, () => this._handleClientRequest(msg, ws, callScope));
+      } finally {
+        callScope?.release();
+      }
     } catch (error) { this._reply(ws, { type: 'call_tool_error', id: msg.id, error: error.message, code: error.code }); }
   }
   async _routeWorkerRequest(msg, ws, fn) {
@@ -1092,7 +1149,7 @@ export class WebSocketBridge extends EventEmitter {
     process.stderr.write(`[${ts()}] ${tracePrefix}[Bridge]${entry.workTag || ''} 调用分段: ${toolName} — ${parts.join(' ')}\n`);
   }
 
-  async _handleClientRequest(msg, ws) {
+  async _handleClientRequest(msg, ws, callScope = null) {
     const traceID = msg.traceID || null;
     const tracePrefix = traceID ? `[${traceID}] ` : '';
 
@@ -1123,7 +1180,7 @@ export class WebSocketBridge extends EventEmitter {
       try {
         let prepared = false;
         const result = await this.callTool(toolName, args, traceID, msg.adapterSnapshot, { loginWaitMs: msg.loginWaitMs, workId: msg.workId,
-          onPrepared: () => { prepared = true; } });
+          onPrepared: () => { prepared = true; }, callScope });
         this._reply(ws, { type: 'call_tool_result', id, result, traceID, ...(prepared ? { execution: { phase: 'prepared' } } : {}) });
         process.stderr.write(`[${ts()}] ${tracePrefix}[Bridge]${workTag} 调用成功: ${toolName} (${callTiming ? Date.now() - callTiming.entry.receivedAt : '?'}ms)\n`);
         this._emitTraceEvent(msg.workId, traceID, toolName, 'done', {
@@ -1317,7 +1374,12 @@ export class WebSocketBridge extends EventEmitter {
    */
   _handleAdapterSnapshot(msg, ws) {
     try {
-      const result = msg.type === 'adapter_catalog' ? describeAdapterCatalog() : readAdapterBundle(msg.payload);
+      // The extension asks for the catalog and its package while a call is running.
+      // Reuse that call's snapshot instead of rebuilding the catalog for each request;
+      // outside a call (management views, tests) build a fresh one as before.
+      const catalog = currentCallCatalog(this);
+      const options = catalog ? { catalog } : {};
+      const result = msg.type === 'adapter_catalog' ? describeAdapterCatalog(options) : readAdapterBundle(msg.payload, options);
       ws.send(JSON.stringify({ type: `${msg.type}_result`, id: msg.id, ok: true, result }));
     } catch (error) {
       ws.send(JSON.stringify({ type: `${msg.type}_result`, id: msg.id, ok: false,
@@ -1923,7 +1985,7 @@ export class WebSocketBridge extends EventEmitter {
     this._scheduleLoginWatchdog(toolName, options);
     const workId = options.workId || null;
     const pinnedRoute = this._route?.getStore() || null;
-    const invoke = () => this._callToolInner(toolName, args, traceID, adapterSnapshot, workId, options.onPrepared);
+    const invoke = () => this._callToolInner(toolName, args, traceID, adapterSnapshot, workId, options.onPrepared, options.callScope ?? null);
     // Login may span an extension reconnect. Re-resolve the socket by the same
     // contextId for the safe post-login retry; never select another profile.
     const run = () => {
@@ -1938,7 +2000,7 @@ export class WebSocketBridge extends EventEmitter {
       // reinterpret them as login failures or replay an uncertain action.
       if (typeof err?.code === 'string' && err.code.startsWith('HOST_CLI_')) throw err;
       let selected = null;
-      try { selected = resolveAdapterCall(toolName); } catch { selected = null; }
+      try { selected = resolveToolInScope(this, toolName, options.callScope); } catch { selected = null; }
       if (!selected || selected.command.runtime !== 'extension') throw err;
       const loginWaitMs = Number.isFinite(Number(options.loginWaitMs))
         ? Math.max(0, Math.min(MAX_LOGIN_WAIT_MS, Number(options.loginWaitMs)))
@@ -1969,7 +2031,7 @@ export class WebSocketBridge extends EventEmitter {
   _scheduleLoginWatchdog(toolName, options = {}) {
     if (options.loginWatchdog === false) return;
     let selected = null;
-    try { selected = resolveAdapterCall(toolName); } catch { return; }
+    try { selected = resolveToolInScope(this, toolName, options.callScope); } catch { return; }
     const adapter = selected?.adapter;
     const auth = adapter?.auth || adapter?.manifest?.auth;
     if (!auth?.check) return;
@@ -1998,7 +2060,8 @@ export class WebSocketBridge extends EventEmitter {
 
   _siteManifest(site) {
     try {
-      return describeAdapterCatalog().adapters.find((entry) => entry.name === site) || null;
+      const catalog = currentCallCatalog(this);
+      return describeAdapterCatalog(catalog ? { catalog } : {}).adapters.find((entry) => entry.name === site) || null;
     } catch {
       return null;
     }
@@ -2194,7 +2257,7 @@ export class WebSocketBridge extends EventEmitter {
     }
   }
 
-  async _callToolInner(toolName, args, traceID = null, adapterSnapshot = null, workId = null, onPrepared = null) {
+  async _callToolInner(toolName, args, traceID = null, adapterSnapshot = null, workId = null, onPrepared = null, callScope = null) {
     if (isLegacyWecliHandlerName(toolName)) {
       throw new Error(`"${toolName}" is an internal handler name. Use the public WebCLI command name without "wecli_".`);
     }
@@ -2224,7 +2287,7 @@ export class WebSocketBridge extends EventEmitter {
     // }
 
     // 下载类任务耗时较长，按工具动态放宽超时，避免误判为失败
-    const selected = resolveAdapterCall(toolName);
+    const selected = resolveToolInScope(this, toolName, callScope);
     if (adapterSnapshot && (!selected || adapterSnapshot.name !== selected.snapshot.name
       || adapterSnapshot.digest !== selected.snapshot.digest || adapterSnapshot.profile !== selected.snapshot.profile)) {
       throw new Error('Adapter changed since this call started; refresh the catalog.');
@@ -2579,7 +2642,10 @@ export class WebSocketBridge extends EventEmitter {
    */
   async openBrowser(url) {
     let managed = [];
-    try { managed = describeAdapterCatalog().adapters; }
+    try {
+      const catalog = currentCallCatalog(this);
+      managed = describeAdapterCatalog(catalog ? { catalog } : {}).adapters;
+    }
     catch { /* The legacy allowlist remains available if the managed catalog cannot be read. */ }
     const allowedOrigins = buildAllowedOpenBrowserOrigins([...loadAdapterManifests(), ...managed]);
     const allowedUrl = assertAllowedOpenBrowserUrl(url, allowedOrigins);

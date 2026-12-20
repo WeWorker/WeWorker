@@ -1,4 +1,4 @@
-import { buildV2Bootstrap, v2InjectionFiles } from './v2-loader.js';
+import { batchInjectionSources, buildV2Bootstrap, v2InjectionFiles } from './v2-loader.js';
 
 export const MANAGED_RUNNER_PATH = 'offscreen/managed-runner.html';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -168,12 +168,21 @@ export function createManagedBackgroundRuntime({ bundle, request, exclusive, api
         active = call;
         // The host invocation id belongs to the extension, not Adapter code.
         const { hostCallId, ...adapterContext } = context;
-        await evaluate('(' + initializeRuntime.toString() + ')(' + JSON.stringify(token) + ',' + JSON.stringify(adapterContext) + ')');
-        await evaluate(buildV2Bootstrap(selected.manifest));
+        const initSource = '(' + initializeRuntime.toString() + ')(' + JSON.stringify(token) + ',' + JSON.stringify(adapterContext) + ')';
+        const bootstrapSource = buildV2Bootstrap(selected.manifest);
         const { internal, commands } = v2InjectionFiles(selected.manifest, Object.keys(selected.files));
-        for (const path of [...internal, ...commands]) {
+        const sources = [...internal, ...commands].map((path) => {
           if (typeof selected.files[path] !== 'string') throw new Error('Adapter background source is unavailable.');
-          await evaluate(selected.files[path]);
+          return selected.files[path];
+        });
+        // One CDP round-trip for the whole package when every part is a self-contained IIFE;
+        // packages with many command files otherwise pay one evaluate per file.
+        const batched = batchInjectionSources([initSource, bootstrapSource, ...sources]);
+        if (batched !== null) await evaluate(batched);
+        else {
+          await evaluate(initSource);
+          await evaluate(bootstrapSource);
+          for (const source of sources) await evaluate(source);
         }
         const result = await evaluate('window.__weworkerManagedInvoke(' + JSON.stringify(manifest.name + '.' + current.id) + ',' + JSON.stringify(args) + ')');
         if (!result?.ok) throw Object.assign(new Error(result?.error?.message || 'Adapter command failed.'), result?.error || {});

@@ -34,7 +34,10 @@ export function readAdapterBundle(payload, options = {}) {
   if (!/^[a-f0-9]{64}$/.test(payload?.digest || '') || typeof payload.profile !== 'string') {
     throw adapterError('INVALID_ADAPTER_SNAPSHOT', 'An explicit Adapter snapshot is required.');
   }
-  const catalog = buildAdapterCatalog(options);
+  // Hosts may pass a catalog they already built for the same read (resolveAdapterCall
+  // and describeAdapterCatalog do the same). The package itself is still re-read and
+  // digest-checked below, so a changed package still fails here.
+  const catalog = options.catalog ?? buildAdapterCatalog(options);
   const adapter = catalog.effective.find((entry) => entry.name === name);
   if (catalog.profile !== payload.profile || !adapter || adapter.digest !== payload.digest) {
     throw adapterError('STALE_ADAPTER_SNAPSHOT', 'Adapter selection changed; refresh its catalog before execution.');
