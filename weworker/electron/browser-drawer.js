@@ -52,7 +52,7 @@ export function drawerSites(sites) {
     // Reparse the original text so a typed :443 isn't lost on an HTTP site.
     return protocol === 'https:' ? url : drawerUrl(protocol + '//' + input)
   }
-  return { shortcuts: [...shortcuts], resolve }
+  return { shortcuts: [...shortcuts], hosts: [...protocols.keys()], resolve }
 }
 
 function boundsFor(win, bounds) {
@@ -235,6 +235,8 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     return entry
   }
   function command({ action, sessionId, id, value }) {
+    // Which sites the application knows, for a link of a conversation to be opened here. Nothing about sessions or accounts.
+    if (action === 'sites') return drawerSites(builtinSites()).hosts
     if (consent && id === consent.id) {
       if (action === 'close') return consent.controller.abort()
       if (action !== 'layout') invalid()

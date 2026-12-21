@@ -63,3 +63,46 @@ test('browser launch failure keeps the chat intact and reports a retryable error
   assert.equal(useDialogStore.getState().queue.length, 1)
   assert.match(useDialogStore.getState().queue[0].message, /浏览器/)
 })
+
+test('a link to a page of one of the application’s own sites opens in the built-in browser of the conversation', async t => {
+  const { onDrawerNavigation } = await import('../utils/drawer-request.js')
+  const opened = [], asked = [], requests = []
+  globalThis.window = { electronAPI: {
+    openExternal: async url => opened.push(url),
+    browserDrawer: async request => { asked.push(request); return ['todo.example.com'] },
+  } }
+  t.after(onDrawerNavigation(url => requests.push(url)))
+  for (const href of ['https://todo.example.com/inbox/all?page=2', 'https://example.org/docs', 'https://todo.example.com.evil.org/']) {
+    const event = linkEvent(href)
+    await handleChatLinkClick(event)
+    assert.equal(event.defaultPrevented, true)
+  }
+  assert.deepEqual(requests, ['https://todo.example.com/inbox/all?page=2'])
+  assert.deepEqual(opened, ['https://example.org/docs', 'https://todo.example.com.evil.org/'])
+  assert.deepEqual(asked, [{ action: 'sites' }, { action: 'sites' }, { action: 'sites' }])
+})
+
+test('links go to the default browser when the built-in browser cannot answer, and a request without a drawer is dropped', async t => {
+  const { onDrawerNavigation } = await import('../utils/drawer-request.js')
+  const opened = []
+  globalThis.window = { electronAPI: {
+    openExternal: async url => opened.push(url),
+    browserDrawer: async () => { throw new Error('当前浏览器模式不支持此操作。') },
+  } }
+  await handleChatLinkClick(linkEvent('https://todo.example.com/'))
+  assert.deepEqual(opened, ['https://todo.example.com/'])
+  assert.equal(useDialogStore.getState().queue.length, 0)
+
+  globalThis.window = { electronAPI: {
+    openExternal: async url => opened.push(url),
+    browserDrawer: async () => ['todo.example.com'],
+  } }
+  await handleChatLinkClick(linkEvent('https://todo.example.com/'))
+  assert.deepEqual(opened, ['https://todo.example.com/'], 'nothing is opened outside when no drawer listens')
+
+  let heard
+  const listen = onDrawerNavigation(url => { heard = url })
+  t.after(listen)
+  await handleChatLinkClick(linkEvent('https://todo.example.com/'))
+  assert.equal(heard, 'https://todo.example.com/')
+})

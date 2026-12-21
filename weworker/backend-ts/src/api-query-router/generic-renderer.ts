@@ -11,7 +11,7 @@
  * 渲染绝不抛错：任何异常都退化为「原样返回原始串」，最坏情况是用户看到一段 JSON。
  */
 
-import { detectMainArray, projectResult } from '../webcli-result-project.js'
+import { detectMainArray, isProtocolEnvelopeKey, projectResult } from '../webcli-result-project.js'
 import { DEFAULT_EMPTY_ANSWER, hasTitleHeading, renderFromSchema, type RenderSchemaContext } from './declarative-renderer.js'
 import type { RouterRenderSchema } from '../router-config/types.js'
 import { createLogger } from '../logger.js'
@@ -100,7 +100,7 @@ function unwrapEnvelope(value: unknown): unknown {
     const record = current as Record<string, unknown>
     const inner = record.result ?? record.data
     if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return current
-    if (!Object.keys(record).every((key) => ENVELOPE_KEYS.has(key))) return current
+    if (!Object.keys(record).every((key) => ENVELOPE_KEYS.has(key) || isProtocolEnvelopeKey(record, key))) return current
     current = inner
   }
   return current
@@ -237,7 +237,8 @@ function renderGenericBody(
       const schema = deps.lookupSchema?.(schemaId)
       if (schema) {
         const ctx: RenderSchemaContext = { now: deps.now ?? new Date() }
-        const rendered = renderFromSchema(schema, parsed, ctx)
+        // The schema describes the business payload, not the envelope around it.
+        const rendered = renderFromSchema(schema, unwrapEnvelope(parsed), ctx)
         if (rendered) return rendered
       } else {
         log.warn(`render schema not found: ${schemaId}`)

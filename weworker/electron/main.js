@@ -30,7 +30,7 @@ import {
 import { createTrayManager } from './tray-manager.js'
 import { BrowserControlClient } from './dedicated-browser.js'
 import electron from 'electron'
-import { desktopBrowserMode, saveDesktopBrowserMode, startDesktopBrowser } from './browser-service.js'
+import { desktopBrowserMode, deviceBrowserSelected, saveDesktopBrowserMode, startDesktopBrowser } from './browser-service.js'
 import { createBrowserDrawer } from './browser-drawer.js'
 import { embeddedOnly, sanitizeSiteAuthRequest, siteAuthNotification } from './site-auth-ipc.js'
 import { packagedMetricsEnvironment } from './metrics-environment.js'
@@ -723,6 +723,8 @@ const startup = app.whenReady().then(async () => {
     openConsent: controller => browserDrawer.authorize(controller),
     electron, userFilesDir, repoRoot: path.resolve(__dirname, '../..'), mode: () => browserMode,
     notify: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('site-auth:event', event) },
+    // Only a launch that selects shared website sessions turns them on.
+    deviceBrowser: deviceBrowserSelected({ packaged: app.isPackaged, mode: browserMode }),
   })
   pythonManager.desktopBrowserEnv = desktopBrowser.backendEnv
   webwrightManager.browserModeEnv = desktopBrowser.explorationEnv

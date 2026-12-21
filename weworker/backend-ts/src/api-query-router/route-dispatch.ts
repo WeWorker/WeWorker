@@ -26,6 +26,7 @@
  * 一切失败都**不抛给调用方**：`createGuardedDispatch` 抛 `RouteDispatchError`，由路由执行层
  * 捕获并 `return false`（= 落回 LLM）。这是红线「不确定即落回」在执行期的落点。
  */
+import { isProtocolEnvelopeKey } from '../webcli-result-project.js'
 
 // 空数组的判定已下移到渲染层（见文件头），本模块不再需要结果形状探测。
 
@@ -103,8 +104,10 @@ export function classifyDispatchPayload(raw: string): { kind: RouteDispatchFailu
   const parsed = tryParseJson(text)
   if (parsed !== undefined && parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
     const record = parsed as Record<string, unknown>
-    // WebCLI 可用 { result, trace_id } 包装非对象结果；包装内的错误不能被当作答案。
-    if (Object.keys(record).every((key) => key === 'result' || key === 'trace_id') && 'result' in record) {
+    // WebCLI 可用 { result, trace_id } 包装非对象结果，桌面内嵌的调用再包一层协议信封；包装内的错误不能被当作答案。
+    const wrapped = Object.keys(record).every((key) => key === 'result' || key === 'trace_id'
+      || (record.ok === true && (key === 'ok' || isProtocolEnvelopeKey(record, key))))
+    if (wrapped && 'result' in record) {
       return classifyDispatchPayload(typeof record.result === 'string' ? record.result : JSON.stringify(record.result))
     }
     // CLI 错误信封，以及部分 API 在 HTTP 200 下返回的业务错误码，都不是查询结果。

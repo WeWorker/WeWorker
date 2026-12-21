@@ -48,6 +48,22 @@ test('shortcuts preserve the site home path, scheme and port, omitting secrets a
   assert.equal(resolve('disabled.example.org').protocol, 'https:')
 })
 
+test('the sites the application knows are named for a link of a conversation, with no view, session or account involved', () => {
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send() {} }),
+    isDestroyed: () => false, contentView: { addChildView() {}, removeChildView() {} },
+  })
+  const electron = {
+    session: { fromPartition: () => assert.fail('no page is opened for this question') },
+    WebContentsView: class { constructor() { assert.fail('no view is created for this question') } },
+  }
+  const drawer = createBrowserDrawer(electron, win, () => new Map([
+    ['a', { match: ['example.com', '*.example.com'] }],
+    ['b', { enabled: false, match: ['disabled.example.org'] }],
+  ]))
+  assert.deepEqual(drawer.command({ action: 'sites' }), ['example.com'])
+})
+
 test('a stale view, non-current conversation or unknown operation cannot access or close the live child', () => {
   const win = Object.assign(new EventEmitter(), {
     webContents: Object.assign(new EventEmitter(), { send() {} }),

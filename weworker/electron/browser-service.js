@@ -38,6 +38,17 @@ export function saveDesktopBrowserMode(userData, mode) {
   fs.writeFileSync(path.join(userData, 'website-browser.json'), JSON.stringify({ mode }) + '\n', { mode: 0o600 })
 }
 
+// Whether website sessions may follow the device login of this installation.
+// Only a launch selects it: explicitly, for the embedded browser, and from an
+// unpackaged checkout or a build its launcher marks as a test build. Nothing in
+// the application or its settings turns it on, so a package started in the
+// usual way keeps device sessions off, and a deployment without the device
+// provider has nothing to follow either way.
+export function deviceBrowserSelected({ packaged, mode, env = process.env }) {
+  return env.WEWORKER_DEMO_SHARED_SESSION === '1' && mode === 'embedded'
+    && (!packaged || env.WEWORKER_METRICS_TEST_BUILD === '1')
+}
+
 function loginScope(manifest) {
   const pageHosts = [...(manifest.match || []), ...(manifest.domains || []).map(domain => '*.' + domain)]
   const origins = [...pageHosts, ...(manifest.runtime_allowed_hosts || [])]

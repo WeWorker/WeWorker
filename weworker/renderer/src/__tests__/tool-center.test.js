@@ -79,6 +79,35 @@ test('the drawer distinguishes shared login, a paused view and temporary browsin
   assert.equal(publish, null)
 })
 
+test('a link of a chat answer opens the drawer on that page, also from a collapsed drawer, and asks only once', async t => {
+  const Drawer = (await vite.ssrLoadModule('/src/components/site-login/BrowserDrawerButton.jsx')).default
+  const { requestDrawerNavigation } = await vite.ssrLoadModule('/src/utils/drawer-request.js')
+  const requests = []
+  window.electronAPI = {
+    browserDrawer: async request => { requests.push(request); return true },
+    onBrowserDrawerState: () => () => {},
+  }
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} }
+  globalThis.MutationObserver = window.MutationObserver
+  t.after(() => {
+    delete globalThis.ResizeObserver
+    delete globalThis.MutationObserver
+  })
+  await mount(t, () => React.createElement('div', { className: 'workspace-toolbar' },
+    React.createElement(Drawer, { sessionId: 'one' })))
+  assert.equal(document.querySelector('aside[aria-label="内置浏览器"]'), null)
+  await act(async () => requestDrawerNavigation('https://example.org/inbox'))
+  assert.ok(document.querySelector('aside[aria-label="内置浏览器"]'))
+  await act(async () => requestDrawerNavigation('https://example.org/other'))
+  await click(document.querySelector('[aria-label="收起内置浏览器"]'))
+  assert.equal(document.querySelector('aside[aria-label="内置浏览器"]'), null)
+  await act(async () => requestDrawerNavigation('https://example.org/third'))
+  assert.ok(document.querySelector('aside[aria-label="内置浏览器"]'), 'the drawer expands again for the new page')
+  const pages = () => requests.filter(request => ['open', 'navigate'].includes(request.action))
+    .map(request => [request.action, request.sessionId, request.value])
+  assert.deepEqual(pages(), [['open', 'one', undefined], ['navigate', 'one', 'https://example.org/inbox'],
+    ['navigate', 'one', 'https://example.org/other'], ['navigate', 'one', 'https://example.org/third']])
+})
 async function mount(t, Component, props = {}) {
   const root = createRoot(document.getElementById('test'))
   const render = next => act(async () => root.render(React.createElement(Component, next)))

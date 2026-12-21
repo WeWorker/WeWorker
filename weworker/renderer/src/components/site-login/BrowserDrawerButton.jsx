@@ -2,6 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, ChevronRight, Globe, Maximize2, Minimize2, RotateCw, Square, X } from 'lucide-react'
 import Tooltip from '../Tooltip.jsx'
+import { onDrawerNavigation } from '../../utils/drawer-request.js'
 import './browser-drawer.css'
 
 function Tool({ label, children, ...props }) {
@@ -101,7 +102,7 @@ function ConsentPage({ entry, api }) {
     </aside>, document.body)
 }
 
-function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
+function BrowserDrawer({ sessionId, expanded, button, collapse, close, request, onNavigated }) {
   const [id] = useState(() => crypto.randomUUID())
   const [state, setState] = useState({})
   const [draft, setDraft] = useState(null)
@@ -136,6 +137,11 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
   useLayoutEffect(() => {
     if (expanded) field.current?.focus()
   }, [expanded])
+  // A link of a chat answer opens here as if its address had been entered; the host decides which account the page may use.
+  useLayoutEffect(() => {
+    if (!request || !expanded) return
+    void command('navigate', request).then(onNavigated)
+  }, [command, request, expanded, onNavigated])
   if (!expanded) return null
   const go = value => {
     if (!value) return field.current.focus()
@@ -197,7 +203,13 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close }) {
 
 export default function BrowserDrawerButton({ sessionId }) {
   const [mode, setMode] = useState('closed')
+  const [request, setRequest] = useState(null)
   const button = useRef(null)
+  const navigated = useCallback(() => setRequest(null), [])
+  useLayoutEffect(() => onDrawerNavigation(url => {
+    setRequest(url)
+    setMode('expanded')
+  }), [])
   if (!window.electronAPI?.browserDrawer || !window.electronAPI?.onBrowserDrawerState) return null
   const expanded = mode === 'expanded'
   const dismiss = next => {
@@ -214,6 +226,7 @@ export default function BrowserDrawerButton({ sessionId }) {
       </button>
     </Tooltip>
     {mode !== 'closed' && <BrowserDrawer button={button} sessionId={sessionId} expanded={expanded}
+      request={request} onNavigated={navigated}
       collapse={() => dismiss('collapsed')} close={() => dismiss('closed')} />}
   </>
 }

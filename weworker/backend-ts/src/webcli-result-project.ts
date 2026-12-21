@@ -152,6 +152,12 @@ export function buildCompactSummary(input: any, cap = DEFAULT_COMPACT_SUMMARY_CA
 }
 
 // Desktop WebCLI returns a protocol envelope around the business payload.
+// The version tag belongs to that envelope as much as its `ok` does; a field of
+// the same name with any other value is business data.
+export function isProtocolEnvelopeKey(record: Record<string, unknown>, key: string): boolean {
+  return key === 'schemaVersion' && record.schemaVersion === 1
+}
+
 // Keep the stored response intact and unwrap only a successful known format.
 export function projectionPayload(value: any) {
   if (value?.schemaVersion !== 1 || value.ok !== true || !Object.hasOwn(value, 'result')) return value
