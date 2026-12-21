@@ -19,6 +19,50 @@ test('manual navigation accepts HTTP, HTTPS, intranet host names, IP literals an
   assert.equal(resolve('[::1]:8080').href, 'http://[::1]:8080/')
 })
 
+test('a link of a conversation naming a site the application reaches over HTTPS opens that site at its HTTPS address, while a typed address keeps its scheme', () => {
+  const { resolve, link } = drawerSites(new Map([
+    ['a', { match: ['example.com'], homepage_url: 'https://example.com/start' }],
+    ['b', { match: ['intranet.example'], homepage_url: 'http://intranet.example:8000/start' }],
+    ['c', { match: ['sso.example'], auth: { login_url: 'https://idp.example.org/login' } }],
+  ]))
+  assert.equal(link('http://example.com/inbox?page=2#all').href, 'https://example.com/inbox?page=2#all')
+  assert.equal(link('HTTP://EXAMPLE.com/inbox').href, 'https://example.com/inbox')
+  assert.equal(link('example.com/inbox').href, 'https://example.com/inbox')
+  assert.equal(link('http://example.com:8080/x').href, 'http://example.com:8080/x')
+  assert.equal(link('http://other.example/x').href, 'http://other.example/x')
+  assert.equal(link('https://example.com/x').href, 'https://example.com/x')
+  assert.equal(link('https://intranet.example/x').href, 'https://intranet.example/x')
+  assert.equal(link('http://sso.example/inbox').href, 'https://sso.example/inbox')
+  assert.equal(resolve('http://example.com/inbox').href, 'http://example.com/inbox')
+  assert.equal(resolve('http://sso.example/inbox').href, 'http://sso.example/inbox')
+})
+
+test('the link of a conversation goes through the same binding as a typed address, at the address of its site', () => {
+  const views = []
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send() {}, getZoomFactor: () => 1 }),
+    isDestroyed: () => false, getContentSize: () => [800, 600],
+    contentView: { addChildView: view => views.push(view), removeChildView() {} },
+  })
+  const electron = {
+    session: { fromPartition: () => ({ setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      webRequest: { onBeforeRequest() {} } }) },
+    WebContentsView: class {
+      webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, close() {}, setWindowOpenHandler() {},
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false }, loadURL(url) { this.loaded = url; return Promise.resolve() } })
+      setVisible() {}
+    },
+  }
+  const drawer = createBrowserDrawer(electron, win, () => new Map([['a', { match: ['example.com'], homepage_url: 'https://example.com/start', auth: { login_url: 'https://example.com/login' } }]]))
+  drawer.select('one')
+  const id = randomUUID()
+  drawer.command({ id, sessionId: 'one', action: 'open' })
+  assert.equal(drawer.command({ id, sessionId: 'one', action: 'link', value: 'http://example.com/inbox' }), true)
+  assert.equal(views[0].webContents.loaded, 'https://example.com/inbox')
+  assert.equal(drawer.command({ id, sessionId: 'one', action: 'navigate', value: 'http://example.com/typed' }), true)
+  assert.equal(views[0].webContents.loaded, 'http://example.com/typed')
+})
+
 test('non-web protocols, credentials and malformed addresses are still rejected', () => {
   const { resolve } = drawerSites(new Map())
   for (const value of ['javascript:alert(1)', 'javascript:123', 'data:,blocked', 'file:///blocked', 'ftp://example.com',
@@ -38,11 +82,17 @@ test('shortcuts preserve the site home path, scheme and port, omitting secrets a
     ['e', { domains: ['service.example'], homepage_url: 'https://docs.example/project',
       auth: { login_url: 'https://service.example/login?hidden' } }],
     ['f', { match: ['*.example.org'], homepage_url: 'file:///blocked' }],
+    ['g', { match: ['plain.example'], auth: { login_url: 'http://login.example.org/' } }],
+    ['h', { match: ['port.example:8000'], auth: { login_url: 'https://auth.example.org/login' } }],
   ]))
-  assert.deepEqual(shortcuts, ['http://example.com:8000/start', 'http://example.org/', 'https://example.net/path', 'https://service.example/'])
-  assert.equal(resolve('example.org:8080/docs').href, 'http://example.org:8080/docs')
-  assert.equal(resolve('example.org:443/docs').href, 'http://example.org:443/docs')
+  // b signs in on an HTTPS host of its own and declares no homepage, so it is reached over HTTPS; g signs in over HTTP and h names a port, so both keep their first host as written.
+  assert.deepEqual(shortcuts, ['http://example.com:8000/start', 'https://example.org/', 'https://example.net/path', 'https://service.example/',
+    'http://plain.example/', 'http://port.example:8000/'])
+  assert.equal(resolve('example.org:8080/docs').href, 'https://example.org:8080/docs')
+  assert.equal(resolve('example.org:443/docs').href, 'https://example.org/docs')
   assert.equal(resolve('example.com/path').href, 'http://example.com/path')
+  assert.equal(resolve('plain.example/path').href, 'http://plain.example/path')
+  assert.equal(resolve('port.example:8000/path').href, 'http://port.example:8000/path')
   assert.equal(resolve('https://example.org/').protocol, 'https:')
   assert.equal(resolve('http://example.net/').protocol, 'http:')
   assert.equal(resolve('disabled.example.org').protocol, 'https:')

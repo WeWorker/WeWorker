@@ -34,8 +34,10 @@ export function drawerSites(sites) {
     // A manifest homepage can point at the adapter's project documentation.
     const home = siteUrl(site.homepage_url)
     const login = siteUrl(site.auth?.login_url)
+    // A site that declares no homepage and signs in on an HTTPS host of its own is reached over HTTPS as well; one with an HTTP sign-in, or none, keeps its first host as written.
+    const secure = login?.protocol === 'https:' && !first.port ? siteUrl('https://' + first.host + first.pathname) : first
     const target = home && hosts.some(host => host.hostname === home.hostname) ? home
-      : login?.hostname === first.hostname ? new URL(login.origin) : first
+      : login?.hostname === first.hostname ? new URL(login.origin) : secure
     shortcuts.add(target.origin + target.pathname)
     for (const host of hosts) protocols.set(host.hostname, target.protocol)
   }
@@ -52,7 +54,13 @@ export function drawerSites(sites) {
     // Reparse the original text so a typed :443 isn't lost on an HTTP site.
     return protocol === 'https:' ? url : drawerUrl(protocol + '//' + input)
   }
-  return { shortcuts: [...shortcuts], hosts: [...protocols.keys()], resolve }
+  // A link of a conversation names a site of the application. An http address of one the application reaches over HTTPS carries none of its login, so it is opened as the site is; what a person types keeps the scheme it was given.
+  function link(value) {
+    const url = resolve(value)
+    if (url.protocol === 'http:' && !url.port && protocols.get(url.hostname) === 'https:') return drawerUrl('https://' + url.host + url.pathname + url.search + url.hash)
+    return url
+  }
+  return { shortcuts: [...shortcuts], hosts: [...protocols.keys()], resolve, link }
 }
 
 function boundsFor(win, bounds) {
@@ -261,9 +269,10 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
       case 'layout':
         entry.bounds = value
         return layout()
+      case 'link':
       case 'navigate': {
         let url
-        try { url = entry.sites.resolve(value) } catch { return entry.error(blocked) }
+        try { url = (action === 'link' ? entry.sites.link : entry.sites.resolve)(value) } catch { return entry.error(blocked) }
         const load = () => {
           entry.address = url.origin + url.pathname
           entry.pendingUrl = url.href

@@ -103,10 +103,10 @@ test('a link of a chat answer opens the drawer on that page, also from a collaps
   assert.equal(document.querySelector('aside[aria-label="内置浏览器"]'), null)
   await act(async () => requestDrawerNavigation('https://example.org/third'))
   assert.ok(document.querySelector('aside[aria-label="内置浏览器"]'), 'the drawer expands again for the new page')
-  const pages = () => requests.filter(request => ['open', 'navigate'].includes(request.action))
+  const pages = () => requests.filter(request => ['open', 'link'].includes(request.action))
     .map(request => [request.action, request.sessionId, request.value])
-  assert.deepEqual(pages(), [['open', 'one', undefined], ['navigate', 'one', 'https://example.org/inbox'],
-    ['navigate', 'one', 'https://example.org/other'], ['navigate', 'one', 'https://example.org/third']])
+  assert.deepEqual(pages(), [['open', 'one', undefined], ['link', 'one', 'https://example.org/inbox'],
+    ['link', 'one', 'https://example.org/other'], ['link', 'one', 'https://example.org/third']])
 })
 async function mount(t, Component, props = {}) {
   const root = createRoot(document.getElementById('test'))

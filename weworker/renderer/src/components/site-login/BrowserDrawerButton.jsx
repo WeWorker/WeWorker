@@ -137,10 +137,10 @@ function BrowserDrawer({ sessionId, expanded, button, collapse, close, request, 
   useLayoutEffect(() => {
     if (expanded) field.current?.focus()
   }, [expanded])
-  // A link of a chat answer opens here as if its address had been entered; the host decides which account the page may use.
+  // A link of a chat answer opens here at the address of its site, as if that address had been entered; the host decides which account the page may use.
   useLayoutEffect(() => {
     if (!request || !expanded) return
-    void command('navigate', request).then(onNavigated)
+    void command('link', request).then(onNavigated)
   }, [command, request, expanded, onNavigated])
   if (!expanded) return null
   const go = value => {
