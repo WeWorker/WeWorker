@@ -4,8 +4,17 @@ import { v2CommandDef } from './v2-loader.js';
 export function createHostAdapterClient(request) {
   const managedNames = new Set();
   let pending = null;
+  // The host rebuilds its catalog by reading and hashing every package, so the extension
+  // keeps the last good answer in memory. invalidate() runs when the host reports an
+  // Adapter state change, when the Bridge connection changes, and on an explicit refresh.
+  // A stale snapshot fails closed: every call pins the digest it was given, and the host
+  // rejects a bundle whose package no longer matches that digest.
+  let cached = null;
+  let epoch = 0;
   async function catalog() {
+    if (cached) return cached;
     if (pending) return pending;
+    const startedEpoch = epoch;
     pending = (async () => {
       try {
         const response = await request({ type: 'adapter_catalog' }, 10000);
@@ -15,10 +24,16 @@ export function createHostAdapterClient(request) {
         return result;
       } catch { return null; }
     })();
-    try { return await pending; } finally { pending = null; }
+    try {
+      const result = await pending;
+      // An unavailable catalog is an inspection error, not an answer: keep retrying it.
+      if (result && result.available !== false && startedEpoch === epoch) cached = result;
+      return result;
+    } finally { pending = null; }
   }
   return {
     catalog,
+    invalidate() { cached = null; epoch += 1; },
     async manifest(name) {
       const result = await catalog();
       if (result?.available === false) return { managed: true, manifest: null };

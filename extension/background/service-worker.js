@@ -2660,6 +2660,8 @@ async function connectToNativeHost() {
       bridgeCapabilities = Array.isArray(msg.capabilities) ? msg.capabilities : [];
       lastNativeAckAt = Date.now();
       clearNativeHeartbeatAckTimer();
+      // A new Bridge connection may be a different host or profile: drop the cached catalog.
+      invalidateHostAdapterCatalog();
       return;
     }
     // ③ 扩展内部耗时观测的起点（结果/错误回传时在 sendToNative 里结算）。
@@ -2672,6 +2674,7 @@ async function connectToNativeHost() {
     cancelAllPageWorkflows();
     bridgeCapabilities = [];
     clearNativeHeartbeatAckTimer();
+    invalidateHostAdapterCatalog();
     const closeDetail = event?.reason || (event?.code ? `WebSocket close code ${event.code}` : 'WebSocket 已关闭');
     lastBridgeDisconnectReason = `Bridge 连接已断开：${closeDetail}`;
     failPendingBridgeRequests(lastBridgeDisconnectReason);
@@ -2773,6 +2776,9 @@ async function handleNativeMessageInternal(msg) {
 
   if (msg.type === 'adapter_state_changed') {
     try {
+      // The host's revision changed: the cached catalog (and everything derived from it,
+      // including the refresh fingerprint below) must come from a fresh read.
+      invalidateHostAdapterCatalog();
       const { registry, refreshedTabs } = await refreshAdapterState(msg);
       chrome.runtime.sendMessage({ ...msg, registry, refreshedTabs }, () => void chrome.runtime.lastError);
     } catch (error) {
@@ -3592,6 +3598,7 @@ async function handleNativeMessageInternal(msg) {
       .catch(() => {})
       .finally(() => chrome.runtime.reload());
   } else if (msg.type === "refresh_registry") {
+    invalidateHostAdapterCatalog();
     doRefreshRegistry()
       .then(r => console.log(`[WebMCP] Registry refreshed via CLI: ${r.count} adapters`))
       .catch(err => console.error(`[WebMCP] Registry refresh failed: ${err.message}`));
@@ -7293,6 +7300,11 @@ let hostAdapterClient;
 function getHostAdapterClient() {
   return hostAdapterClient ||= createHostAdapterClient((message, timeout) => bridgeCapabilities.includes('adapter_catalog_v1')
     ? requestBridge(message, timeout) : Promise.resolve(null));
+}
+
+/** Drop the extension's in-memory Adapter catalog (host state change, reconnect, refresh). */
+function invalidateHostAdapterCatalog() {
+  hostAdapterClient?.invalidate?.();
 }
 
 let hostAdapterRuntime;

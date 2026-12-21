@@ -81,6 +81,41 @@ export function buildV2Bootstrap(manifest) {
 `;
 }
 
+const LEADING_TRIVIA = /^(?:\s+|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/;
+
+/**
+ * A source is safe to concatenate only when running it as its own script means the
+ * same thing: a single expression statement (the IIFE shape every v2 internal/command
+ * file must have) with no statement-level directive. A 'use strict' prologue in a later
+ * file would become a plain string literal once concatenated, and a declaration would
+ * hoist across files that used to be separate scripts.
+ */
+function isSelfContainedSource(source) {
+  let body = source;
+  for (;;) {
+    const stripped = body.replace(LEADING_TRIVIA, '');
+    if (stripped === body) break;
+    body = stripped;
+  }
+  if (!body) return false;
+  if (/^(?:'use strict'|"use strict")/.test(body)) return false;
+  return /^[(!+~]/.test(body) || /^;\s*[(!+~]/.test(body);
+}
+
+/**
+ * 把一次注入的多个脚本合并成一段源码，供离屏文档一次求值。
+ * 任一段无法证明与「单独求值」等价时返回 null，调用方退回逐文件注入。
+ */
+export function batchInjectionSources(sources) {
+  if (!Array.isArray(sources) || !sources.length) return '';
+  const parts = [];
+  for (const source of sources) {
+    if (typeof source !== 'string' || !isSelfContainedSource(source)) return null;
+    parts.push(source);
+  }
+  return parts.join('\n;\n');
+}
+
 /**
  * 依序返回需要注入的包内相对路径。
  * @param {object} manifest v2 manifest

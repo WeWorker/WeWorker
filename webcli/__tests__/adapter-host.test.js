@@ -82,9 +82,13 @@ describe('host catalog and execution snapshots', () => {
     const before = (await client.manifest('demo')).manifest;
     const pinned = await client.bundle(before);
     install('1.1.0', 'second');
+    // Every bundle is re-verified by the host, so a stale snapshot already fails closed.
     await expect(client.bundle(before)).rejects.toThrow(/unavailable/);
     expect(pinned.files['extension/commands/list.js']).toBe('first');
+    // The host announces the change; until then the extension keeps its snapshot.
+    client.invalidate();
     const after = (await client.manifest('demo')).manifest;
+    expect(after.version).toBe('1.1.0');
     expect((await client.bundle(after)).files['extension/commands/list.js']).toBe('second');
     expect(() => readAdapterBundle({ name: 'demo', digest: after._hostSnapshot.digest, profile: 'custom' })).toThrow(/selection changed/);
   });
@@ -113,13 +117,17 @@ describe('host catalog and execution snapshots', () => {
     const legacy = [{ id: 'demo', version: '0.1.0' }, { id: 'other' }];
     expect((await client.merge(legacy)).find((item) => item.id === 'demo').version).toBe('1.0.0');
     selectAdapter('demo', 'disabled');
+    // The host tears the selection down and announces it; the client drops its snapshot.
+    client.invalidate();
     expect(() => resolveAdapterCall('demo.list')).toThrow(/unavailable/);
     await expect(client.tool('demo.list')).rejects.toThrow(/unavailable/);
     expect((await client.merge(legacy)).map((item) => item.id)).toEqual(['other']);
     selectAdapter('demo', 'user');
     writeFileSync(join(installed.executionRoot, 'extension/commands/list.js'), 'tampered');
+    client.invalidate();
     expect((await client.merge(legacy)).map((item) => item.id)).toEqual(['other']);
     offline = true;
+    client.invalidate();
     expect((await client.merge(legacy)).map((item) => item.id)).toEqual(['other']);
   });
 
