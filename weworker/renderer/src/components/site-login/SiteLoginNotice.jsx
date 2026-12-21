@@ -21,6 +21,53 @@ function noticeKey(site, contextId) {
   return `${contextId || 'default'}:${site || ''}`
 }
 
+function qrUrl(event) {
+  return loginImageUrl(event.qr?.image, event.qr?.imageVersion)
+}
+
+// Each image version gets a fresh load state. A refresh reply can arrive
+// before the matching login event, and neither guarantees the image has loaded.
+function QrPreview({ src, name, refreshing, awaitingQr, refreshError }) {
+  const [imageState, setImageState] = useState('loading')
+  const [timedOut, setTimedOut] = useState(false)
+  const waiting = !refreshing && !refreshError && (awaitingQr || imageState === 'loading')
+  useEffect(() => {
+    setTimedOut(false)
+    if (!waiting) return
+    const timer = setTimeout(() => setTimedOut(true), 20_000)
+    return () => clearTimeout(timer)
+  }, [waiting])
+  const loading = Boolean(refreshing) || (waiting && !timedOut)
+  const failed = !loading && !refreshError && (timedOut || imageState === 'error')
+  return (
+    <div className="site-login-notice__image-wrap" aria-busy={loading}>
+      {src && (
+        <img src={src} alt={`${name} 登录二维码`} className="site-login-notice__image is-qr"
+          hidden={loading || failed || imageState !== 'ready'}
+          onLoad={() => setImageState('ready')} onError={() => setImageState('error')} />
+      )}
+      {loading && (
+        <div className="site-login-notice__image-loading">
+          <span className="site-login-notice__spinner" aria-hidden="true" />
+          <span>正在获取二维码…</span>
+        </div>
+      )}
+      {failed && <p role="alert" className="site-login-notice__error">未能获取二维码，请重试或点击「显示浏览器」。</p>}
+    </div>
+  )
+}
+
+function LoginPreview({ notice }) {
+  const { event, name, site, refreshing, awaitingQr, refreshError } = notice
+  if (event.qr?.available || refreshing || awaitingQr) {
+    const src = qrUrl(event)
+    return <QrPreview key={src} src={src} name={name || site} refreshing={refreshing}
+      awaitingQr={awaitingQr} refreshError={refreshError} />
+  }
+  const src = loginImageUrl(event.screenshot, event.screenshotVersion)
+  return src && <img src={src} alt={`${name || site} 登录页`} className="site-login-notice__image" />
+}
+
 /** Login progress from WeWorker's login flow, one card per website and browser profile. */
 export default function SiteLoginNotice() {
   const [notices, setNotices] = useState([])
@@ -45,7 +92,8 @@ export default function SiteLoginNotice() {
       setNotices((current) => {
         const previous = current.find(entry => entry.key === key)
         const refreshing = event.status === 'waiting_user' && previous?.refreshing
-        const next = { key, site: event.site, name: event.name, event, view, refreshing }
+        const awaitingQr = event.status === 'waiting_user' && previous?.awaitingQr && !qrUrl(event)
+        const next = { key, site: event.site, name: event.name, event, view, refreshing, awaitingQr }
         return [next, ...current.filter(entry => entry.key !== key)].slice(0, 3)
       })
       clearTimeout(timers.current.get(key))
@@ -70,14 +118,17 @@ export default function SiteLoginNotice() {
     if (action === 'refresh_qr') {
       const request = Symbol('refresh_qr')
       setNotices(current => current.map(entry => entry === notice
-        ? { ...entry, refreshing: request, refreshError: '' } : entry))
+        ? { ...entry, refreshing: request, awaitingQr: false, refreshError: '' } : entry))
       const result = await control('refresh_qr', scoped)
       const refreshError = result?.refreshed ? ''
         : result?.reason === 'NO_WAITING_LOGIN' ? '本次登录已结束，请重新发起登录。'
           : result?.reason === 'QR_UNCHANGED' ? '二维码未变化，可在浏览器中查看登录页。'
             : '未能获取新二维码，请重试或点击「显示浏览器」。'
-      setNotices(current => current.map(entry => entry.refreshing === request
-        ? { ...entry, refreshing: false, refreshError } : entry))
+      setNotices(current => current.map(entry => {
+        if (entry.refreshing !== request) return entry
+        const awaitingQr = !refreshError && (!qrUrl(entry.event) || qrUrl(entry.event) === qrUrl(event))
+        return { ...entry, refreshing: false, awaitingQr, refreshError }
+      }))
     }
     if ((action === 'update_password' || action === 'enable_autologin') && event.autologinMode !== 'off') {
       setDialog({ site, name, contextId: event.contextId, autologinMode: event.autologinMode })
@@ -94,11 +145,6 @@ export default function SiteLoginNotice() {
         {notices.map((notice) => {
           const Icon = noticeIcon(notice.event, notice.view.tone)
           const tone = notice.event.status === 'waiting_user' ? 'pending' : notice.view.tone
-          const loginImage = notice.event.qr?.image || notice.event.screenshot
-          const loginImageVersion = notice.event.qr?.image ? notice.event.qr.imageVersion : notice.event.screenshotVersion
-          const loginImageAlt = notice.event.qr?.image
-            ? `${notice.name || notice.site} 登录二维码`
-            : `${notice.name || notice.site} 登录页`
           return (
             <div key={notice.key} role="status" className="weworker-dialog site-login-notice">
               <header>
@@ -109,13 +155,7 @@ export default function SiteLoginNotice() {
                 </button>
               </header>
               {notice.view.text && <p>{notice.view.text}</p>}
-              {loginImage && (
-                <img
-                  src={loginImageUrl(loginImage, loginImageVersion)}
-                  alt={loginImageAlt}
-                  className={`site-login-notice__image${notice.event.qr?.image ? ' is-qr' : ''}`}
-                />
-              )}
+              {notice.event.status === 'waiting_user' && <LoginPreview notice={notice} />}
               {notice.refreshError && <p role="alert" className="site-login-notice__error">{notice.refreshError}</p>}
               {notice.view.actions.length > 0 && (
                 <footer>
