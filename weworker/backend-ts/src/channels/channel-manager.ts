@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { resolveWorkModelSettings } from '../conversation-models.js'
-import type { Settings } from '../config.js'
+import { type Settings } from '../config.js'
 import type { ChannelPermissionMode } from './channel-permissions.js'
 import * as store from '../works-store.js'
 import { streamChat } from '../agent.js'
@@ -8,6 +9,10 @@ import type { MemoryScope } from '../memory/memory-types.js'
 import type { ChannelProfileChatOptions } from './channel-profile.js'
 import { createChannelUserMedia, type UserMediaSink } from '../user-media.js'
 import { createTurnTimingLedger } from '../turn-timing.js'
+import { beginDesktopTurn, clearDesktopDisplay, discardDesktopTurn } from '../desktop-webcli-context.js'
+import { getEnabledAdapterIdSet } from '../enabled-adapters.js'
+import { stripChannelActionColumns } from './channel-text.js'
+import { looksLikeContextFollowUp, tryContextualQuickReply } from '../contextual-quick-reply.js'
 import { historyBeforeLastUser, lastUserMessageText, tryRoutedTurn } from '../routed-turn.js'
 
 const log = createLogger('channel-manager')
@@ -129,11 +134,19 @@ export async function runChannelChat(
   const currentUserText = lastUserMessageText(messages)
   const turnWorkId = messages[messages.length - 1]?.work_id ?? ''
   if (turnWorkId) settings = resolveWorkModelSettings(turnWorkId, settings)
+  const turnId = randomUUID()
+  // 渠道与桌面共用 WebCLI 多轮关联：仅在开关打开、非专属 Bot、非访客问答时采集展示，
+  // 让「查看第二条」这类追问也能直连详情；专属 Bot 有自己的站点边界，不能接入。
+  const contextualEnabled = settings.webcli_route_enabled === true
+    && !opts?.dedicatedAgent && opts?.channelPermissionMode !== 'qa_only'
+    && !!currentUserText && !!turnWorkId
+  if (contextualEnabled) beginDesktopTurn(turnWorkId, turnId)
   const routed = opts?.dedicatedAgent || !currentUserText || !turnWorkId
     ? null
     : await tryRoutedTurn({
         message: currentUserText,
         workId: turnWorkId,
+        ...(contextualEnabled ? { turnId, webcliContext: { enabled: true, signal: opts?.abortController?.signal } } : {}),
         chatStartTime,
         persist: false,
         channelPermissionMode: opts?.channelPermissionMode,
@@ -142,11 +155,38 @@ export async function runChannelChat(
         log: (m: string) => log.info(m),
       })
   if (routed?.handled) {
+    if (contextualEnabled) discardDesktopTurn(turnWorkId, turnId)
     const routedTiming: store.ContentBlock | null = routed.timing ? { type: 'timing', ...routed.timing } : null
     log.info(
       `runChannelChat routed — tool=${routed.timing?.routeTool ?? '?'} total=${((routed.timing?.totalMs ?? 0) / 1000).toFixed(2)}s`,
     )
-    return { text: routed.text, images, toolCalls, timing: routedTiming }
+    return { text: stripChannelActionColumns(routed.text), images, toolCalls, timing: routedTiming }
+  }
+  if (contextualEnabled) {
+    if (looksLikeContextFollowUp(currentUserText)) {
+      const quickAnswer: { text?: string; timing?: Record<string, unknown> } = {}
+      const quick = await tryContextualQuickReply({
+        message: currentUserText,
+        workId: turnWorkId,
+        turnId,
+        chatStartTime,
+        send: () => {},
+        signal: opts?.abortController?.signal,
+        enabledAdapterIds: getEnabledAdapterIdSet(),
+        persistAssistantMessage: (_workId, text, timing) => { quickAnswer.text = text; quickAnswer.timing = timing },
+      }).catch(() => ({ handled: false }))
+      if (quick.handled && quickAnswer.text) {
+        discardDesktopTurn(turnWorkId, turnId)
+        const quickTiming: store.ContentBlock | null = quickAnswer.timing
+          ? { type: 'timing', ...quickAnswer.timing } as store.ContentBlock
+          : null
+        log.info(`runChannelChat contextual — tool=${String(quickAnswer.timing?.routeTool ?? '?')} total=${((Number(quickAnswer.timing?.totalMs ?? 0)) / 1000).toFixed(2)}s`)
+        return { text: stripChannelActionColumns(quickAnswer.text), images, toolCalls, timing: quickTiming }
+      }
+    }
+    // 未直答的回合交给模型：新回答可能带新的列表，旧展示关联不再可信。
+    clearDesktopDisplay(turnWorkId)
+    discardDesktopTurn(turnWorkId, turnId)
   }
 
   for await (const event of streamChat(messages, settings, opts?.abortController, {

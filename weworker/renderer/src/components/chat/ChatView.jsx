@@ -509,6 +509,18 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
     if (id) { setInputText(''); setAttachments([]) }
   }
 
+  /** 表格 action 列按钮：把消息按普通用户消息入队，不直接调用工具、不动输入框草稿。 */
+  const handleQuickAction = (action) => {
+    if (!action || action.type !== 'send' || !action.text) return
+    queue.enqueue({
+      text: action.text,
+      files: [],
+      thinkingEffort: 'off',
+      permissionMode: readChatPermissionMode({ permissionScope, defaultPermissionMode }),
+      scenarioHint: null,
+    })
+  }
+
   const handleShellCommand = async (command, originalText = '') => {
     const trimmed = String(command || '').trim()
     if (!trimmed || useWorksStore.getState().streamingWorkIds.has(workId) || useWorksStore.getState().contextCompactionStatuses[workId] === 'compacting') return { status: 'failed', accepted: false }
@@ -771,7 +783,7 @@ export default function ChatView({ workId, embedded = false, renderEmpty, onTurn
             )}
           </div>
         ) : (renderEmpty ? renderEmpty(handleFillInput) : <WelcomeScreen onFillInput={handleFillInput} />)
-      ) : <MessageList historyPrefix={historyPrefix} messages={messages} streaming={isStreamingHere} compactionStatus={contextCompactionStatus} workId={workId} onChoice={handleChoice} onSelectModeChange={setMessageSelectMode} onShellCommand={handleShellCommand} />}
+      ) : <MessageList historyPrefix={historyPrefix} messages={messages} streaming={isStreamingHere} compactionStatus={contextCompactionStatus} workId={workId} onChoice={handleChoice} onSelectModeChange={setMessageSelectMode} onShellCommand={handleShellCommand} onQuickAction={handleQuickAction} />}
 
       {/* Health check panel — between messages and input */}
       {isHealthCheck && messages.length > 0 && (

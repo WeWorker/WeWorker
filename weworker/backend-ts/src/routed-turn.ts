@@ -85,8 +85,8 @@ export interface RoutedTurnInput {
    */
   channelPermissionMode?: ChannelPermissionMode
   /**
-   * 仅普通桌面聊天传入：把本回合的确定性直调接入 WebCLI 多轮关联（采集快照供后续追问）。
-   * 渠道、定时任务不传，行为与之前逐字一致。
+   * 把本回合的确定性直调接入 WebCLI 多轮关联（采集快照供后续追问）。
+   * 普通桌面聊天与 IM 渠道传入；定时任务、专属 Bot 与访客问答不传，行为与之前一致。
    */
   webcliContext?: { enabled: boolean; signal?: AbortSignal }
 }
@@ -152,7 +152,7 @@ export async function tryRoutedTurn(input: RoutedTurnInput): Promise<RoutedTurnR
 
   let handled = false
   try {
-    // 桌面多轮关联：派发仍走同一 Runner，只是附带 --new-context/--context 并旁路接收回执。
+    // 多轮关联：派发仍走同一 Runner，只是附带 --new-context/--context 并旁路接收回执。
     const trackedDispatch = input.webcliContext?.enabled
       ? createDesktopTrackedDispatch(input.workId, turnId, input.webcliContext.signal)
       : undefined
@@ -200,7 +200,7 @@ export async function tryRoutedTurn(input: RoutedTurnInput): Promise<RoutedTurnR
   }
   appendWorkLog(input.workId, 'route_end', { handled: true }, turnId)
   complete('handled', 'route_answered', visible)
-  // 桌面多轮：已交付的正文与回执核对后登记展示，供后续追问直答（失败仅少命中，不报错）。
+  // 多轮：已交付的正文与回执核对后登记展示，供后续追问直答（失败仅少命中，不报错）。
   if (input.webcliContext?.enabled && text.trim()) {
     const registered = await commitDeliveredDisplay(input.workId, turnId, text, { signal: input.webcliContext.signal }).catch(() => false)
     if (!registered) clearDesktopDisplay(input.workId)

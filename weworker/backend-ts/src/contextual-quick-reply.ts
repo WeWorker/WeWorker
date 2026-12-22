@@ -1,5 +1,5 @@
 /**
- * 普通桌面聊天的 WebCLI 多轮快捷直答（openspec: add-desktop-contextual-quick-replies）。
+ * 普通桌面聊天与 IM 渠道的 WebCLI 多轮快捷直答（openspec: add-desktop-contextual-quick-replies）。
  *
  * 位置：现有确定性路由（含本地批准路由）都没答出之后、文本 Agent 之前。
  * 只接管一次能可靠绑定的单对象只读调用；其余一切带上下文交还原 Agent 链路。
@@ -15,6 +15,8 @@ import { rehydratePointer } from './webcli-result-cache.js'
 import { renderGeneric } from './api-query-router/generic-renderer.js'
 import { isUnrenderableAnswer, classifyDispatchPayload } from './api-query-router/route-dispatch.js'
 import { getCatalog, isReadOnlyTool } from './api-query-router/tool-catalog.js'
+import { loadRouterConfig } from './router-config/index.js'
+import type { RouterRenderSchema } from './router-config/types.js'
 import {
   clearDesktopDisplay,
   commitDeliveredDisplay,
@@ -121,6 +123,53 @@ function eligibleQuickReplyTool(toolName: string, enabledAdapterIds: ReadonlySet
     return { ok: false }
   }
   return { ok: true, validate: args => isRecord(args) && Object.keys(args).every(key => Object.hasOwn(tool.parameters.properties as object, key)) && validator.safeParse(args).success }
+}
+
+/**
+ * 详情直答沿用与确定性路由相同的声明式渲染：工具在 patterns/routes/aliases/shortcuts
+ * 声明了 `render.schemaId` 时带上 schema，避免详情对象被通用渲染成截断的 JSON。
+ */
+function lookupToolRender(tool: string): {
+  schemaId?: string
+  lookupSchema?: (schemaId: string) => RouterRenderSchema | undefined
+} {
+  try {
+    const { bundle } = loadRouterConfig()
+    let schemaId: string | undefined
+    const pattern = bundle.patterns?.configs?.[tool]
+    if (pattern?.render?.type === 'schema' && pattern.render.schemaId) schemaId = pattern.render.schemaId
+    if (!schemaId) {
+      for (const entry of [
+        ...(bundle.routes?.routes ?? []),
+        ...(bundle.aliases?.aliases ?? []),
+        ...(bundle.shortcuts?.shortcuts ?? []),
+      ]) {
+        if (entry?.tool === tool && entry.render?.type === 'schema' && entry.render.schemaId) {
+          schemaId = entry.render.schemaId
+          break
+        }
+      }
+    }
+    if (!schemaId) return {}
+    const schemas = bundle.renderers?.schemas ?? {}
+    return { schemaId, lookupSchema: id => schemas[id] }
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 渠道入口的低成本预筛：只有带序号/指代/「详情」等追问信号的句子才值得启动
+ * `webcli route --context`（每次子进程与可能的决策模型都有预算）。漏判会落回 LLM，
+ * 不会影响显式 ID 句子——那些在确定性路由阶段已经答完，走不到这里。
+ */
+export function looksLikeContextFollowUp(message: string): boolean {
+  const text = String(message ?? '').trim()
+  if (!text) return false
+  const cue = /第\s*(?:[一二两三四五六七八九十]+|\d+)\s*(?:[、,，和及]\s*第?\s*(?:[一二两三四五六七八九十]+|\d+)\s*)*(?:条|项)|(?:这|那|当前这|上一)(?:一)?(?:个|条|次|篇|张|项|份|些)|(?<!其)它|当前展示的|上面|前面|刚才|全部|所有|详情/
+  if (!cue.test(text)) return false
+  return /^(?:请|帮我|麻烦)?(?:查看|看|打开|同意|审批同意|处理|修改|编辑|删除|取消|提交|下载|回复|联系|收藏|购买|预订)/.test(text)
+    || /详情[。！!？?]?$/.test(text)
 }
 
 export async function tryContextualQuickReply(input: QuickReplyInput): Promise<QuickReplyOutcome> {
@@ -257,7 +306,15 @@ export async function tryContextualQuickReply(input: QuickReplyInput): Promise<Q
   }
 
   let text = ''
-  try { text = renderGeneric(renderRaw) } catch { /* hand the successful result to Agent */ }
+  try {
+    const render = lookupToolRender(step.tool)
+    text = renderGeneric(
+      renderRaw,
+      undefined,
+      render.schemaId ? { schemaId: render.schemaId } : undefined,
+      render.lookupSchema ? { lookupSchema: render.lookupSchema } : undefined,
+    )
+  } catch { /* hand the successful result to Agent */ }
   if (!text || isUnrenderableAnswer(text) || now() - startedAt >= TOTAL_BUDGET_MS) {
     // 已取得可信结果但渲染不出：交给 Agent 复用，不默认重查。
     appendWorkLog(input.workId, 'route_diagnostic', { phase: 'contextual_render_failed', fallback: 'llm_with_result' }, input.turnId)

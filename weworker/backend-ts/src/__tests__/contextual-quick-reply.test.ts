@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { tryContextualQuickReply } from '../contextual-quick-reply.js'
+import { looksLikeContextFollowUp, tryContextualQuickReply } from '../contextual-quick-reply.js'
 
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -78,6 +78,15 @@ beforeEach(() => {
 })
 
 describe('contextual quick reply', () => {
+  it('prefilters channel follow-up candidates without starting a subprocess for ordinary questions', () => {
+    for (const text of ['查看第二条', '查看第二条详情', '帮我查看第2条', '第二条详情', '查看所有', '同意第一条', '查看详情']) {
+      expect(looksLikeContextFollowUp(text), text).toBe(true)
+    }
+    for (const text of ['解释一下这个问题', '我的示例列表', '帮我查询示例列表', '']) {
+      expect(looksLikeContextFollowUp(text), text).toBe(false)
+    }
+  })
+
   it('executes exactly one bound read call and answers without any agent', async () => {
     const send = vi.fn()
     const persist = vi.fn()

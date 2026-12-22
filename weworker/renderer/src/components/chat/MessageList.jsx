@@ -106,7 +106,7 @@ function MessageHistoryNavigator({ entries, activeIndex, onJump }) {
   )
 }
 
-export default function MessageList({ messages, streaming, compactionStatus, workId, onChoice, onSelectModeChange, onShellCommand, historyPrefix }) {
+export default function MessageList({ messages, streaming, compactionStatus, workId, onChoice, onSelectModeChange, onShellCommand, onQuickAction, historyPrefix }) {
   const bottomRef = useRef(null)
   const containerRef = useRef(null)
   const messageRefs = useRef([])
@@ -430,6 +430,7 @@ export default function MessageList({ messages, streaming, compactionStatus, wor
               onDelete={() => handleDeleteSingle(i)}
               onChoice={onChoice}
               onShellCommand={onShellCommand}
+              onQuickAction={onQuickAction}
             />
           </div>
         )
