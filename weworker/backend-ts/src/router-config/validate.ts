@@ -708,11 +708,32 @@ function checkRenderSchema(raw: unknown, label: string, errors: string[], allowS
           errors.push(`${cLabel} must be an object`)
           return
         }
-        if (!['text', 'number', 'date', 'status', 'link'].includes(String(column.type))) {
-          errors.push(`${cLabel}.type must be one of text|number|date|status|link`)
+        if (!['text', 'number', 'date', 'status', 'link', 'action'].includes(String(column.type))) {
+          errors.push(`${cLabel}.type must be one of text|number|date|status|link|action`)
         }
         checkString(column.key, `${cLabel}.key`, errors)
         checkString(column.title, `${cLabel}.title`, errors)
+        checkString(column.label, `${cLabel}.label`, errors)
+        checkString(column.message, `${cLabel}.message`, errors)
+        if (column.maxChars !== undefined && (
+          typeof column.maxChars !== 'number' || !Number.isFinite(column.maxChars) || column.maxChars <= 0
+        )) {
+          errors.push(`${cLabel}.maxChars must be a positive finite number`)
+        }
+        if (column.action !== undefined && column.action !== 'send') {
+          errors.push(`${cLabel}.action must be "send"`)
+        }
+        if (column.type === 'action') {
+          if (typeof column.label !== 'string' || !column.label.trim()) {
+            errors.push(`${cLabel}.label is required when ${cLabel}.type is "action"`)
+          }
+          if (typeof column.message !== 'string' || !column.message.trim()) {
+            errors.push(`${cLabel}.message is required when ${cLabel}.type is "action"`)
+          }
+          if (column.action !== 'send') {
+            errors.push(`${cLabel}.action must be "send" when ${cLabel}.type is "action"`)
+          }
+        }
       })
     }
   }

@@ -16,9 +16,13 @@
  *   1. key 是 schemaId（自定义、全局唯一），值是 schema；
  *   2. `columns[].key` **必须来自该 adapter 自己的列声明**（`extension/internal/opencli.js` 里的
  *      `columns`）——声明了工具不返回的列会渲染出空列，结构自检会拦下；
- *   3. 列类型只支持 `text | number | date | status | link`；
+ *   3. 列类型支持 `text | number | date | status | link | action`；`maxChars` 可放宽单列字数
+ *      （缺省 80，上限 2000）；
+ *      `action` 列需写 `action: "send"`、`label`、`message`（`{key}` 替换为该行字段），
+ *      渲染成按钮后点击只是把 message 作为用户消息发回聊天，最终仍由路由与权限决定能否执行；
  *   4. `maxRows` 超出即截断并追加「仅显示前 N」尾注；`emptyMessage` 是空结果时的文案；
- *   5. 需要分节用 `sections`（**最多一层**，不允许再嵌套）。
+ *   5. 需要分节用 `sections`（**最多一层**，不允许再嵌套）；
+ *   6. `dataSource` 指向单个对象时按单行渲染，且该节不追加「（1 条）」计数（详情页场景）。
  *
  * 【一条完整成功示例】
  *   "toutiao-hot-list": {

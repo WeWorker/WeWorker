@@ -2,9 +2,14 @@
  * 声明式渲染器（详见 docs/intelligent_routing_design.md §3.2「渲染能力边界」）。
  *
  * 配置即渲染：`renderers.json` 的 schema 描述「取哪个数组、显示哪几列、每列怎么格式化、
- * 最多几行」。支持 `text` / `number` / `date` / `status` / `link` 五类列、分节、行数截断
- * 与「仅显示前 N 条」尾注；**不支持**任意脚本、跨行计算、条件分支渲染——需要这些的工具
- * 应走通用渲染或落回 LLM，不允许在渲染层写代码。
+ * 最多几行」。支持 `text` / `number` / `date` / `status` / `link` / `action` 六类列、分节、
+ * 行数截断与「仅显示前 N 条」尾注；`dataSource` 指向单个对象时按单行渲染（详情页场景），
+ * 且单行对象不追加「（1 条）」计数后缀。**不支持**任意脚本、跨行计算、条件分支渲染——需要
+ * 这些的工具应走通用渲染或落回 LLM，不允许在渲染层写代码。
+ *
+ * `action` 列输出 `weworker-action://send?text=…` 链接，桌面 Renderer 会把它渲染成按钮，
+ * 点击后只是把 `text` 作为一条普通用户消息发回聊天，**不直接调用工具**；因此动作本身仍要
+ * 经过路由、只读准入与权限校验，不能借渲染层绕过写操作确认。
  *
  * 本模块是纯函数：输入（schema, 原始返回值, 当前时间），输出 markdown 或 null（不适用）。
  * 返回 null 时调用方回退到通用渲染，绝不因为「schema 不匹配」抛错或输出半成品。
@@ -14,6 +19,8 @@ import type { RouterRenderColumn, RouterRenderSchema } from '../router-config/ty
 
 const DEFAULT_MAX_ROWS = 50
 const CELL_MAX_CHARS = 80
+/** action 列发回聊天的消息上限，与 Renderer 侧 chatActionFromHref 的接收上限保持一致。 */
+const ACTION_TEXT_MAX_CHARS = 2000
 /** 超过这个长度的 href 归入「埋点 URL」处理，见 `compactHref`。 */
 const LINK_HREF_MAX_CHARS = 200
 /**
@@ -50,11 +57,16 @@ export function getFieldValue(source: unknown, path: string): unknown {
   return cursor
 }
 
-/** 主数组定位：显式 dataSource 优先；否则按「裸数组 / 首个对象数组字段」探测。 */
+/**
+ * 主数组定位：显式 dataSource 优先；否则按「裸数组 / 首个对象数组字段」探测。
+ * 显式路径指向单个对象时按单行处理，供详情类 schema 复用同一套列渲染。
+ */
 export function locateRows(source: unknown, dataSource?: string): unknown[] | null {
   if (dataSource) {
     const value = getFieldValue(source, dataSource)
-    return Array.isArray(value) ? value : null
+    if (Array.isArray(value)) return value
+    if (value && typeof value === 'object') return [value]
+    return null
   }
   if (Array.isArray(source)) return source
   if (!source || typeof source !== 'object') return null
@@ -86,7 +98,7 @@ export function formatDate(value: unknown, withTime: boolean): string {
   return `${base} ${pad2(Number(match[4]))}:${match[5]}`
 }
 
-function escapeCell(value: unknown): string {
+function escapeCell(value: unknown, maxChars = CELL_MAX_CHARS): string {
   let text: string
   if (value == null || value === '') text = ''
   else if (typeof value === 'object') {
@@ -96,7 +108,19 @@ function escapeCell(value: unknown): string {
       text = String(value)
     }
   } else text = String(value)
-  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').slice(0, CELL_MAX_CHARS)
+  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').slice(0, maxChars)
+}
+
+/** 单列字符上限；配置缺省或非法时保持旧的 80 字，上限 2000 防止塞进整段长文。 */
+function columnMaxChars(column: RouterRenderColumn): number {
+  const raw = Number(column.maxChars)
+  if (!Number.isFinite(raw) || raw <= 0) return CELL_MAX_CHARS
+  return Math.min(Math.trunc(raw), 2000)
+}
+
+/** markdown 链接目标里的 ! ' ( ) * 会让括号/强调破坏解析，连同 `%` 一起保持可还原编码。 */
+function encodeActionText(text: string): string {
+  return encodeURIComponent(text).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
 }
 
 /**
@@ -134,30 +158,42 @@ export function hasTitleHeading(body: string, title: string | undefined): boolea
 /** 单元格取值：列类型决定展示形态；链接列输出 markdown 链接。 */
 export function renderCell(column: RouterRenderColumn, row: unknown): string {
   const raw = getFieldValue(row, column.key)
+  const maxChars = columnMaxChars(column)
   switch (column.type) {
     case 'date':
-      return escapeCell(formatDate(raw, false))
+      return escapeCell(formatDate(raw, false), maxChars)
     case 'number': {
       if (raw == null || raw === '') return ''
       const num = Number(raw)
-      return Number.isFinite(num) ? String(num) : escapeCell(raw)
+      return Number.isFinite(num) ? String(num) : escapeCell(raw, maxChars)
     }
     case 'status': {
       if (raw == null || raw === '') return ''
-      const text = escapeCell(raw)
+      const text = escapeCell(raw, maxChars)
       return `\`${text}\``
     }
     case 'link': {
       if (raw == null || raw === '') return ''
       const url = String(raw)
-      if (!/^https?:\/\//i.test(url)) return escapeCell(url)
+      if (!/^https?:\/\//i.test(url)) return escapeCell(url, maxChars)
       const href = compactHref(url)
-      const label = escapeCell(getFieldValue(row, `${column.key}_label`) ?? href)
+      const label = escapeCell(getFieldValue(row, `${column.key}_label`) ?? href, maxChars)
       return `[${label}](${href})`
+    }
+    case 'action': {
+      if (raw == null || raw === '') return ''
+      const message = String(column.message ?? '')
+        .replaceAll(`{${column.key}}`, () => String(raw))
+        .trim()
+        .slice(0, ACTION_TEXT_MAX_CHARS)
+      if (!message) return ''
+      const label = escapeCell(column.label ?? column.title ?? '查看', maxChars)
+      if (!label) return ''
+      return `[${label}](weworker-action://send?text=${encodeActionText(message)})`
     }
     case 'text':
     default:
-      return escapeCell(raw)
+      return escapeCell(raw, maxChars)
   }
 }
 
@@ -224,7 +260,11 @@ function renderSection(
     ? renderTable(rows, section)
     : (section.emptyMessage ?? DEFAULT_SECTION_EMPTY_ANSWER)
   if (!body) return null
-  const heading = section.title ? `### ${section.title}${rows.length ? `（${rows.length} 条）` : ''}\n\n` : ''
+  // 详情对象按单行渲染时，「（1 条）」是噪声；数组来源仍保留计数，提示截断风险。
+  const located = section.dataSource ? getFieldValue(source, section.dataSource) : undefined
+  const singleObject = !!located && typeof located === 'object' && !Array.isArray(located)
+  const count = rows.length && !singleObject ? `（${rows.length} 条）` : ''
+  const heading = section.title ? `### ${section.title}${count}\n\n` : ''
   return `${heading}${body}`
 }
 

@@ -1,5 +1,5 @@
 /**
- * 普通桌面聊天的 WebCLI 多轮关联（进程内、按 work/turn 隔离）。
+ * 普通桌面聊天与 IM 渠道的 WebCLI 多轮关联（进程内、按 work/turn 隔离）。
  *
  * 三条硬边界（见 openspec/changes/add-desktop-contextual-quick-replies）：
  * 1. 回执不是证据：只有 `WEBCLI_CONTEXT` 回执 + 实际交付正文里可核对的编号/身份才登记；
@@ -268,8 +268,8 @@ export function discardDesktopTurn(workId: string, turnId: string): void {
 }
 
 /**
- * 桌面直调的关联派发器：同一 Runner，附带 --new-context/--context 并旁路接收回执。
- * 仅普通桌面聊天使用；返回签名与 RouteDispatchFn 兼容。
+ * 直调关联派发器：同一 Runner，附带 --new-context/--context 并旁路接收回执。
+ * 普通桌面聊天与 IM 渠道共用；返回签名与 RouteDispatchFn 兼容。
  */
 export function createDesktopTrackedDispatch(workId: string, turnId: string, signal?: AbortSignal): (tool: string, argsJson: string, callerWorkId: string) => Promise<string> {
   return async (tool, argsJson, callerWorkId) => runWebcliCallEx(tool, argsJson, callerWorkId, {

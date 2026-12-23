@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import ToolCallBlock from './ToolCallBlock.jsx'
 import ToolExecutionGroup from './ToolExecutionGroup.jsx'
@@ -12,6 +12,7 @@ import { isPlanManagementTool } from '../../utils/todowrite-state.js'
 import { normalizeUserChoiceBlock } from '../../utils/user-choice.js'
 import { localFileUrl } from '../../utils/local-file-url.js'
 import { handleChatLinkClick } from '../../utils/chat-links.js'
+import { chatActionFromHref, chatActionUrlTransform } from '../../utils/chat-action-links.js'
 import { isTabTableBlock, preChildText, remarkCodeFilenames } from '../../utils/code-block.js'
 import ChatCodeBlock from './ChatCodeBlock.jsx'
 import { isShellLanguage, remarkChatMarkdown } from '../../utils/chat-markdown.js'
@@ -37,7 +38,7 @@ const BUBBLE_ASSISTANT = {
   boxShadow: 'none',
 }
 
-export default function MessageItem({ message, workId, streaming, compacting = false, selectMode, isSelected, onToggleSelect, onEnterSelectMode, onDelete, onChoice, onShellCommand, plan, planSnapshot, planSentinelRef, hideEmbeddedPlan, hideLivePlan = false, planExpanded, onPlanExpandedChange, planStepDetails, onPlanStepDetailsChange, suppressPlanTools, compactAssistant = false }) {
+export default function MessageItem({ message, workId, streaming, compacting = false, selectMode, isSelected, onToggleSelect, onEnterSelectMode, onDelete, onChoice, onShellCommand, onQuickAction, plan, planSnapshot, planSentinelRef, hideEmbeddedPlan, hideLivePlan = false, planExpanded, onPlanExpandedChange, planStepDetails, onPlanStepDetailsChange, suppressPlanTools, compactAssistant = false }) {
   const isUser = message.role === 'user'
   const showStreaming = streaming && !compacting
   const hasVisibleUserContent = isUser && !!message.content?.length
@@ -209,6 +210,7 @@ export default function MessageItem({ message, workId, streaming, compacting = f
               isUser,
               onChoice,
               onShellCommand,
+              onQuickAction: !isUser && !selectMode ? onQuickAction : undefined,
               livePlan: !isUser && plan ? plan : null,
               planSnapshot: !isUser ? planSnapshot : null,
               hideLivePlan: !isUser && hideLivePlan,
@@ -285,7 +287,7 @@ function PlanEmbed({ plan, hidePanel, sentinelRef, planExpanded, onPlanExpandedC
   )
 }
 
-function renderMessageContent(content, { isUser, onChoice, onShellCommand, livePlan, planSnapshot, hideLivePlan = false, streaming, suppressPlanTools, planSentinelRef, hideEmbeddedPlan, planExpanded, onPlanExpandedChange, planStepDetails, onPlanStepDetailsChange }) {
+function renderMessageContent(content, { isUser, onChoice, onShellCommand, onQuickAction, livePlan, planSnapshot, hideLivePlan = false, streaming, suppressPlanTools, planSentinelRef, hideEmbeddedPlan, planExpanded, onPlanExpandedChange, planStepDetails, onPlanStepDetailsChange }) {
   if (isUser) {
     return content.map((block, index) => (
       <ContentBlock key={block.id ?? index} block={block} isUser={isUser} onChoice={onChoice} onShellCommand={onShellCommand} />
@@ -387,6 +389,7 @@ function renderMessageContent(content, { isUser, onChoice, onShellCommand, liveP
         isUser={false}
         onChoice={onChoice}
         onShellCommand={onShellCommand}
+        onQuickAction={onQuickAction}
         suppressPlanTools={suppressPlanTools}
         hideEmbeddedPlan={hideEmbeddedPlan}
         planSentinelRef={null}
@@ -483,27 +486,49 @@ function TabTableCode({ text }) {
   return <code>{nodes}</code>
 }
 
-function MarkdownBody({ text, onShellCommand }) {
+function MarkdownBody({ text, onShellCommand, onQuickAction }) {
   if (!text) return null
   return (
     <div className="markdown chat-markdown message-text-selectable" style={{ color: 'inherit' }}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCodeFilenames, remarkChatMarkdown]} components={{
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkCodeFilenames, remarkChatMarkdown]}
+        urlTransform={(url) => chatActionUrlTransform(url, defaultUrlTransform)}
+        components={{
         blockquote: ({ node, children, 'data-callout': callout, ...props }) => (
           <blockquote data-callout={callout} {...props}>
             {callout && <strong className="chat-markdown__callout-title">{callout === 'warning' ? '注意' : '提示'}</strong>}
             {children}
           </blockquote>
         ),
-        a: ({ href, title, children }) => (
-          <a
-            href={href}
-            title={title}
-            target={href?.startsWith('#') ? undefined : '_blank'}
-            rel="noopener noreferrer"
-            onClick={handleChatLinkClick}
-            onAuxClick={handleChatLinkClick}
-          >{children}</a>
-        ),
+        a: ({ href, title, children }) => {
+          const action = chatActionFromHref(href)
+          if (action) {
+            return (
+              <button
+                type="button"
+                className="chat-markdown__action"
+                title={title}
+                disabled={!onQuickAction}
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (!onQuickAction) return
+                  onQuickAction(action)
+                }}
+              >{children}</button>
+            )
+          }
+          return (
+            <a
+              href={href}
+              title={title}
+              target={href?.startsWith('#') ? undefined : '_blank'}
+              rel="noopener noreferrer"
+              onClick={handleChatLinkClick}
+              onAuxClick={handleChatLinkClick}
+            >{children}</a>
+          )
+        },
         img: ({ src, alt }) => src?.startsWith('data:') ? null : <img src={src} alt={alt} style={{ maxWidth: '100%' }} />,
         table: ({ children, ...props }) => (
           <div className="markdown-table-scroll">
@@ -550,7 +575,7 @@ function MarkdownBody({ text, onShellCommand }) {
   )
 }
 
-function ContentBlock({ block, isUser, onChoice, onShellCommand, suppressPlanTools, streaming = false }) {
+function ContentBlock({ block, isUser, onChoice, onShellCommand, onQuickAction, suppressPlanTools, streaming = false }) {
   if (block.type === 'text') {
     if (isUser) {
       return (
@@ -565,7 +590,7 @@ function ContentBlock({ block, isUser, onChoice, onShellCommand, suppressPlanToo
 
     const displayText = String(block.text || '').trim()
     if (!displayText) return null
-    return <MarkdownBody text={displayText} onShellCommand={onShellCommand} />
+    return <MarkdownBody text={displayText} onShellCommand={onShellCommand} onQuickAction={onQuickAction} />
   }
   if (block.type === 'file_attachment') return <FileAttachmentBlock block={block} />
   if (block.type === 'user_choice') {

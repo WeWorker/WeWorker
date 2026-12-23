@@ -222,19 +222,28 @@ export type PlansFile = { plans?: PlanEntry[] }
 
 // ── 声明式渲染 ──────────────────────────────────────────────────────────────
 export type RouterRenderColumn = {
-  type: 'text' | 'number' | 'date' | 'status' | 'link'
+  type: 'text' | 'number' | 'date' | 'status' | 'link' | 'action'
   key: string
   title?: string
+  /** 单元格最大字符数（缺省 80）；详情类长文本列可显式放宽。 */
+  maxChars?: number
+  /** action 列：按钮文案。 */
+  label?: string
+  /** action 列：动作类型；目前仅支持 `send`（把 message 作为一条用户消息发回聊天）。 */
+  action?: 'send'
+  /** action 列：发回聊天的消息模板，`{key}` 替换为当前行该字段的值。 */
+  message?: string
 }
 
 /**
  * 声明式渲染 schema。**能力边界（必须明确）**：支持 `text` / `number` / `date` / `status` /
- * `link` 五类列、分节、行数截断与「仅显示前 N」尾注；**不支持**任意脚本、跨行计算、条件分支渲染
- * ——需要这些的工具应走通用渲染或落回 LLM，不允许在渲染层写代码。
+ * `link` / `action` 六类列、分节、行数截断与「仅显示前 N」尾注；**不支持**任意脚本、跨行计算、
+ * 条件分支渲染——需要这些的工具应走通用渲染或落回 LLM，不允许在渲染层写代码。
+ * `action` 列只产出「把一段固定模板发回聊天」的按钮，不直接调用工具，最终仍受路由与权限约束。
  */
 export type RouterRenderSchema = {
   title?: string
-  /** 从工具返回值取主数组的路径（`a.b[0].c` 形式）；缺省自动探测 */
+  /** 从工具返回值取主数组的路径（`a.b[0].c` 形式）；指向单个对象时按单行渲染；缺省自动探测 */
   dataSource?: string
   columns?: RouterRenderColumn[]
   /** 超过则截断并追加「仅显示前 N」尾注 */

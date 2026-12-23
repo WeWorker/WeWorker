@@ -35,6 +35,10 @@ import * as store from '../works-store.js'
 import { createLogger } from '../logger.js'
 import { createTurnTimingLedger } from '../turn-timing.js'
 import { historyBeforeLastUser, tryRoutedTurn } from '../routed-turn.js'
+import { beginDesktopTurn, clearDesktopDisplay, discardDesktopTurn } from '../desktop-webcli-context.js'
+import { getEnabledAdapterIdSet } from '../enabled-adapters.js'
+import { stripChannelActionColumns } from './channel-text.js'
+import { looksLikeContextFollowUp, tryContextualQuickReply } from '../contextual-quick-reply.js'
 import { createWecomOwnerPairing, WECOM_PAIRING_HINT } from './wecom-owner-pairing.js'
 import { chatTurns } from '../chat-turn-lifecycle.js'
 import { trackBackgroundChatRun } from '../background-chat-progress.js'
@@ -1032,6 +1036,15 @@ export class WecomChannel implements Channel {
     // ——它有自己的站点/技能边界，路由可能换成别的站点作答。
     const screenshotUrl = !this._profile.dedicatedAgentId &&
       wm.messages.at(-1)?.content.every(block => block.type === 'text') ? requestedScreenshot(text) : undefined
+    // 渠道与桌面共用 WebCLI 多轮关联：仅在开关打开、非专属 Bot、非访客问答时采集展示，
+    // 让「查看第二条」这类追问也能直连详情；专属 Bot 有自己的站点边界，不能接入。
+    const turnId = randomUUID()
+    const contextualEnabled = settings.webcli_route_enabled === true
+      && !this._profile.dedicatedAgentId && !screenshotUrl && channelPermissionMode !== 'qa_only'
+      && !turn.attachments?.length
+    if (contextualEnabled) beginDesktopTurn(work.id, turnId)
+    const directStartTime = Date.now()
+    let directHandled = false
     let routed: Awaited<ReturnType<typeof tryRoutedTurn>> | null = null
     try {
       routed = this._profile.dedicatedAgentId || screenshotUrl
@@ -1039,7 +1052,8 @@ export class WecomChannel implements Channel {
         : await tryRoutedTurn({
             message: text,
             workId: work.id,
-            chatStartTime: Date.now(),
+            ...(contextualEnabled ? { turnId, webcliContext: { enabled: true, signal: turn.abortController.signal } } : {}),
+            chatStartTime: directStartTime,
             persist: false,
             channelPermissionMode,
             // 追问闸门（闸门①b）需要「本轮之前」的历史。
@@ -1047,16 +1061,45 @@ export class WecomChannel implements Channel {
             log: (m: string) => log.info(m),
           })
       if (routed?.handled) {
-        fullText = routed.text
-        displayText = routed.text
-        assistantContent.push({ type: 'text', text: routed.text })
+        directHandled = true
+        const answer = stripChannelActionColumns(routed.text)
+        fullText = answer
+        displayText = answer
+        assistantContent.push({ type: 'text', text: answer })
         // 路由的 timing 自带 routeTool；不再叠加模型计时。
         if (routed.timing) assistantContent.push({ type: 'timing', ...routed.timing })
         log.info(`routed turn — tool=${routed.timing?.routeTool ?? '?'} total=${((routed.timing?.totalMs ?? 0) / 1000).toFixed(2)}s`)
+        if (contextualEnabled) discardDesktopTurn(work.id, turnId)
+      } else if (contextualEnabled) {
+        if (looksLikeContextFollowUp(text)) {
+          const quickAnswer: { text?: string; timing?: Record<string, unknown> } = {}
+          const quick = await tryContextualQuickReply({
+            message: text,
+            workId: work.id,
+            turnId,
+            chatStartTime: directStartTime,
+            send: () => {},
+            signal: turn.abortController.signal,
+            enabledAdapterIds: getEnabledAdapterIdSet(),
+            persistAssistantMessage: (_workId, answer, timing) => { quickAnswer.text = answer; quickAnswer.timing = timing },
+          }).catch(() => ({ handled: false }))
+          if (quick.handled && quickAnswer.text) {
+            directHandled = true
+            const answer = stripChannelActionColumns(quickAnswer.text)
+            fullText = answer
+            displayText = answer
+            assistantContent.push({ type: 'text', text: answer })
+            if (quickAnswer.timing) assistantContent.push({ type: 'timing', ...quickAnswer.timing } as store.ContentBlock)
+            log.info(`contextual direct — tool=${String(quickAnswer.timing?.routeTool ?? '?')} total=${((Number(quickAnswer.timing?.totalMs ?? 0)) / 1000).toFixed(2)}s`)
+          }
+        }
+        discardDesktopTurn(work.id, turnId)
+        // 未直答的回合交给模型：新回答可能带新的列表，旧展示关联不再可信。
+        if (!directHandled) clearDesktopDisplay(work.id)
       }
 
       const profileOptions = this._profile.chatOptions(userId)
-      for await (const event of routed?.handled || turn.abortController.signal.aborted ? noModelEvents() : screenshotUrl ? screenshotTurn(screenshotUrl, turn.abortController.signal, { mode: channelPermissionMode }) : streamChat(wm.messages, settings, turn.abortController, {
+      for await (const event of directHandled || turn.abortController.signal.aborted ? noModelEvents() : screenshotUrl ? screenshotTurn(screenshotUrl, turn.abortController.signal, { mode: channelPermissionMode }) : streamChat(wm.messages, settings, turn.abortController, {
         ...profileOptions,
         directRoute: routed?.directRoute ?? { status: 'skipped', reason: 'dedicated_agent' },
         // send_image_to_user / send_file_to_user answer this chat, not the last bot user.
@@ -1224,7 +1267,7 @@ export class WecomChannel implements Channel {
     // Persist assistant response (tool calls interleaved with text for desktop view)
     if (assistantContent.length > 0) {
       // 路由回合的 timing 已带 routeTool，用它自己的口径；再叠一条模型计时会把来源抹掉。
-      if (!routed?.handled) {
+      if (!directHandled) {
         assistantContent.push({ type: 'timing', totalMs: snapshot.totalMs, llmMs: snapshot.llmMs, execMs: snapshot.execMs, remainingModelMs: turnTiming.remainingModelMs(), steps: stepIndex })
       }
       store.appendMessage(work.id, 'assistant', assistantContent)
