@@ -172,13 +172,15 @@ jobs:
         if: matrix.target == 'windows'
         shell: pwsh
         run: |
+          . (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/windows-package-resources.ps1')
           $version = (Get-Content -Raw 'weworker/package.json' | ConvertFrom-Json).version
           $dist = Join-Path $env:GITHUB_WORKSPACE 'weworker/dist-app'
           $installer = Join-Path $dist "WeWorker-$version-win-x64.exe"
           foreach ($file in @($installer, "$installer.blockmap", (Join-Path $dist 'latest.yml'))) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing Windows artifact: $file" }
           }
-          $resources = Join-Path $dist 'win-unpacked/resources'
+          $windowsPackage = Resolve-WeWorkerWindowsRuntime -WinUnpacked (Join-Path $dist 'win-unpacked') -ExpectedVersion $version
+          $resources = $windowsPackage.ResourcesPath
           $runtime = Get-Content -Raw (Join-Path $resources 'webwright/webwright-runtime.json') | ConvertFrom-Json
           if ($runtime.platform -ne 'win32' -or $runtime.arch -ne 'x64' -or $runtime.mode -ne 'embedded') {
             throw "Unexpected embedded runtime: $($runtime | ConvertTo-Json -Compress)"
