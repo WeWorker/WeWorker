@@ -40,6 +40,10 @@ $script:remaining = @(
   [pscustomobject]@{ ProcessId = 104; ExecutablePath = 'C:\Example\WeWorker-other\WeWorker.exe' },
   [pscustomobject]@{ ProcessId = 105; ExecutablePath = 'C:\Other\Webwright.exe' },
   [pscustomobject]@{ ProcessId = 106; ExecutablePath = $null },
+  [pscustomobject]@{ ProcessId = 108; ExecutablePath = 'C:\Example\WeWorker\versions\1.2.3\WeWorker.exe' },
+  [pscustomobject]@{ ProcessId = 109; ExecutablePath = 'C:\Example\WeWorker\versions\1.2.3-beta.1\resources\runtime\node.exe' },
+  [pscustomobject]@{ ProcessId = 110; ExecutablePath = 'C:\Example\WeWorker\versions\.staging-test\WeWorker.exe' },
+  [pscustomobject]@{ ProcessId = 111; ExecutablePath = 'C:\Example\WeWorker\versions\1.2.3\other.exe' },
   [pscustomobject]@{ ProcessId = 107; ExecutablePath = 'C:\Example\WeWorker\Uninstall WeWorker.exe' }
 )
 $script:stopped = @()
@@ -52,7 +56,7 @@ Stop-WeWorkerInstallation -InstallDirectory 'C:\Example\WeWorker' -TimeoutSecond
 `)
   assert.equal(result.status, 0, result.stderr)
   const data = JSON.parse(result.stdout)
-  assert.deepEqual(data.stopped, [101, 102, 103])
+  assert.deepEqual(data.stopped, [101, 102, 103, 108, 109])
   assert.ok(data.queries >= 2)
 })
 
@@ -116,8 +120,9 @@ test('real processes from the installation exit while another installation stays
   }
 })
 
-const makensis = process.platform === 'win32' && path.join(process.env.LOCALAPPDATA,
-  'electron-builder/Cache/nsis/nsis-3.0.4.1/makensis.exe')
+const makensis = process.platform === 'win32' && path.join(
+  process.env.ELECTRON_BUILDER_CACHE || path.join(process.env.LOCALAPPDATA, 'electron-builder/Cache'),
+  'nsis/nsis-3.0.4.1/makensis.exe')
 
 test('shutdown hook compiles in both installer and uninstaller sections', { skip: !makensis || !fs.existsSync(makensis) }, () => {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'weworker-installer-compile-'))

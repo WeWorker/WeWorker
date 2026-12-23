@@ -238,12 +238,18 @@ function Invoke-PreinstalledUpdateSwitch {
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { throw 'Another update activation is in progress.' }
+        if (Test-SwitchUpdateMarker $Transaction 'cancel' $ActivationToken) { return 2 }
         Write-SwitchUpdateMarker $Transaction 'helper-ready' $ActivationToken
         $signaled = $true
-        if (!$original.WaitForExit(60000)) {
-            Write-SwitchUpdateMarker $Transaction 'result' 'parent-timeout'
-            return 2
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!$original.WaitForExit(200)) {
+            if (Test-SwitchUpdateMarker $Transaction 'cancel' $ActivationToken) { return 2 }
+            if ($timer.ElapsedMilliseconds -ge 60000) {
+                Write-SwitchUpdateMarker $Transaction 'result' 'parent-timeout'
+                return 2
+            }
         }
+        if (Test-SwitchUpdateMarker $Transaction 'cancel' $ActivationToken) { return 2 }
         if (!(Test-SwitchUpdateMarker $Transaction 'commit' $ActivationToken)) {
             Write-SwitchUpdateMarker $Transaction 'result' 'not-committed'
             return 2

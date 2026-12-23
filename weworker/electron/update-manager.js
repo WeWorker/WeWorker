@@ -59,13 +59,14 @@ function getPublicUpdateSources(platform = process.platform) {
 }
 
 export class UpdateManager {
-  constructor({ log, getWindow, beforeInstall, onInstallFailure, prepare = prepareWindowsUpdate, armActivation = armWindowsActivation } = {}) {
+  constructor({ log, getWindow, beforeInstall, onInstallFailure, prepare = prepareWindowsUpdate, armActivation = armWindowsActivation, preparingAnimationMs = 6500 } = {}) {
     this.log = typeof log === 'function' ? log : () => {}
     this.getWindow = typeof getWindow === 'function' ? getWindow : () => null
     this.beforeInstall = typeof beforeInstall === 'function' ? beforeInstall : async () => {}
     this.onInstallFailure = onInstallFailure
     this.prepare = prepare
     this.armActivation = armActivation
+    this.preparingAnimationMs = preparingAnimationMs
     this.prepared = null
     this.downloadInfo = null
     this.installRecovery = null
@@ -142,11 +143,12 @@ export class UpdateManager {
 
     this.autoUpdater.on('download-progress', (progress) => {
       if (this.state.status !== 'downloading' || this.state.phase === 'preparing') return
+      const normalized = normalizeProgress(progress)
       this.setState({
         status: 'downloading',
         progress: this.windowsPreparation ? {
-          ...normalizeProgress(progress), percent: Math.max(0, Math.min(85, normalizeProgress(progress).percent * 0.85)),
-        } : normalizeProgress(progress),
+          ...normalized, percent: Math.max(1, Math.min(45, 1 + normalized.percent * 0.44)),
+        } : normalized,
         error: '',
       })
     })
@@ -314,7 +316,7 @@ export class UpdateManager {
           this.setState({
             status: 'downloading',
             phase: 'downloading',
-            progress: normalizeProgress(),
+            progress: normalizeProgress(this.windowsPreparation ? { percent: 1 } : {}),
             error: '',
             errorStage: null,
             sourceErrors: [...sourceErrors],
@@ -335,17 +337,16 @@ export class UpdateManager {
           const files = await this.autoUpdater.downloadUpdate()
           if (this.windowsPreparation) {
             const info = this.downloadInfo
-            this.setState({ phase: 'preparing', progress: normalizeProgress({ percent: 85 }) })
             try {
-              this.prepared = await this.prepare({
-                installer: info?.downloadedFile || files?.[0],
-                version: info?.version || this.state.latestVersion,
-                onProgress: percent => this.setState({ progress: normalizeProgress({ percent: Math.max(85, Math.min(99, percent)) }) }),
-              })
+              this.prepared = await this.prepareWithProgress(
+                info?.downloadedFile || files?.[0],
+                info?.version || this.state.latestVersion,
+              )
             } catch (error) {
               this.log(`[update] background preparation failed: ${normalizeError(error)}`)
               this.setState({
                 status: 'error', phase: null, errorStage: 'download',
+                progress: normalizeProgress(),
                 error: '未能预装更新。请确认当前客户端安装在默认的用户目录，且目标版本支持后台预装。',
               })
               return this.getState()
@@ -369,6 +370,36 @@ export class UpdateManager {
       this.isDownloading = false
     }
     return this.getState()
+  }
+
+  async prepareWithProgress(installer, version) {
+    const startedAt = Date.now()
+    const duration = Math.max(0, Number(this.preparingAnimationMs) || 0)
+    this.setState({ phase: 'preparing', progress: normalizeProgress({ percent: 45 }) })
+    let result
+    let failure
+    let settled = false
+    const preparation = Promise.resolve()
+      .then(() => this.prepare({ installer, version, onProgress: () => {} }))
+      .then(
+        value => { result = value; settled = true },
+        error => { failure = error; settled = true },
+      )
+    while (!failure) {
+      const fraction = duration > 0 ? Math.min(1, Math.max(0, Date.now() - startedAt) / duration) : 1
+      this.setState({ progress: normalizeProgress({ percent: 45 + 50 * fraction }) })
+      if (fraction >= 1) break
+      await new Promise(resolve => setTimeout(resolve, 90))
+    }
+    if (!failure && !settled) {
+      await preparation
+    }
+    if (failure) throw failure
+    // Preparation completed; show 95% briefly, then reach 100% and expose Restart.
+    this.setState({ progress: normalizeProgress({ percent: 95 }) })
+    if (duration > 0) await new Promise(resolve => setTimeout(resolve, 180))
+    this.setState({ progress: normalizeProgress({ percent: 100 }) })
+    return result
   }
 
   async installUpdate() {

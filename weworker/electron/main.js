@@ -20,6 +20,7 @@ import {
 import { registerIpcHandlers } from './ipc-handlers.js'
 import { UpdateManager } from './update-manager.js'
 import { confirmHealthyUpdate, getUpdateBootConfirmation } from './update-boot-confirmation.js'
+import versionLayout from './version-layout.cjs'
 import {
   createBackgroundController,
   createPreferenceStore,
@@ -40,6 +41,17 @@ const isDev = !app.isPackaged
 const devRendererUrl = process.env.WEWORKER_RENDERER_DEV_URL || process.env.WEWORKER_DEV_SERVER_URL || 'http://localhost:5173'
 // Each platform's window artwork must also be included in the packaged app.
 const appIconPath = path.join(__dirname, process.platform === 'darwin' ? 'assets/app-icon-mac.png' : process.platform === 'win32' ? '../asset/icon.ico' : '../asset/logo.png')
+
+// Let the Windows launcher close its startup splash as soon as the real UI
+// has loaded. The marker path is provided by our launcher, not by the renderer.
+function notifyLauncherUiReady() {
+  const marker = process.env.WEWORKER_UI_READY_FILE
+  if (!marker) return
+  try {
+    fs.mkdirSync(path.dirname(marker), { recursive: true })
+    fs.writeFileSync(marker, String(process.pid), 'utf8')
+  } catch { /* The launcher has its own timeout. */ }
+}
 
 // ── Load metrics env (~/.webcli/metrics.env) ─────────────────────────────────
 // 从固定路径读取埋点上报配置（KEY=VALUE），注入 process.env。
@@ -374,7 +386,7 @@ function applyLaunchAtLogin() {
     preferences,
     isPackaged: app.isPackaged,
     platform: process.platform,
-    execPath: process.execPath,
+    execPath: app.isPackaged ? versionLayout.resolveLauncher(process.execPath) : process.execPath,
     disabled: disableLoginItemIntegration,
     log,
   })
@@ -568,6 +580,7 @@ async function createWindow({ show = true, waitForRenderer = false } = {}) {
       nodeIntegration: false,
     },
   })
+  mainWindow.webContents.once('did-finish-load', notifyLauncherUiReady)
 
   mainWindow.webContents.on('context-menu', (_event, params) => {
     if (!params.isEditable) return

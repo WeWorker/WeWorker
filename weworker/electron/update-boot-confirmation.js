@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import versionLayout from './version-layout.cjs'
 
 const ARGUMENT = '--weworker-update-token='
 const TOKEN = /^[0-9a-f]{32}$/
@@ -25,11 +26,21 @@ export function getUpdateBootConfirmation({
   if (!TOKEN.test(token)) return null
 
   const installedDir = path.join(localAppData, 'Programs', 'WeWorker')
-  const expectedExe = path.join(installedDir, 'WeWorker.exe')
-  if (!samePath(execPath, expectedExe)) return null
-  const root = path.join(localAppData, 'weworker-updater')
+  const runtimeForToken = () => {
+    const runtime = versionLayout.classifyRuntime(installedDir, execPath)
+    if (!runtime) return null
+    if (runtime.mode === 'legacy') return { runtime, nativeSwitch: false }
+    if (runtime.pointer.pendingToken === token) return { runtime, nativeSwitch: true }
+    // A bridge package can be started by the old, flat-layout switcher.
+    return runtime.pointer.pendingToken == null && runtime.pointer.previousVersion == null
+      ? { runtime, nativeSwitch: false } : null
+  }
+  let candidate
+  try { candidate = runtimeForToken() } catch { return null }
+  if (!candidate) return null
+  const root = candidate.nativeSwitch ? path.join(installedDir, 'updater') : path.join(localAppData, 'weworker-updater')
   const transaction = path.join(root, `activate-${token}`)
-  const protocol = path.join(installedDir, 'resources', 'windows-update', 'protocol.json')
+  const protocol = path.join(candidate.runtime.runtimeDir, 'resources', 'windows-update', 'protocol.json')
   const matchesToken = (name) => {
     const file = path.join(transaction, name)
     return isLocalPath(file, false) && fs.statSync(file).size === token.length
@@ -37,7 +48,9 @@ export function getUpdateBootConfirmation({
   }
   const validate = () => {
     try {
-      return isLocalPath(expectedExe, false) && isLocalPath(root, true) && isLocalPath(transaction, true)
+      const current = runtimeForToken()
+      return current?.nativeSwitch === candidate.nativeSwitch && current.runtime.runtimeDir === candidate.runtime.runtimeDir
+        && isLocalPath(execPath, false) && isLocalPath(root, true) && isLocalPath(transaction, true)
         && matchesToken('helper-ready') && matchesToken('commit')
         && isLocalPath(protocol, false) && fs.statSync(protocol).size <= 512
         && JSON.parse(fs.readFileSync(protocol, 'utf8')).version === 1
