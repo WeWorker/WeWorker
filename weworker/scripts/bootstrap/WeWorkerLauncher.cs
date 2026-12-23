@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -50,6 +51,7 @@ internal static class WeWorkerLauncher
         private readonly Font percentFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
         private readonly Font badgeFont = new Font("Microsoft YaHei UI", 18F, FontStyle.Bold);
         private Icon appIcon;
+        private Image splashImage;
         private double progress = 5;
         private bool completing = false;
 
@@ -65,6 +67,7 @@ internal static class WeWorkerLauncher
             BackColor = Color.FromArgb(247, 249, 255);
             DoubleBuffered = true;
             ResizeRedraw = true;
+            splashImage = LoadSplashImage();
             try
             {
                 appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -91,6 +94,7 @@ internal static class WeWorkerLauncher
                 percentFont.Dispose();
                 badgeFont.Dispose();
                 if (appIcon != null) appIcon.Dispose();
+                if (splashImage != null) splashImage.Dispose();
                 closedSignal.Set();
             };
             MouseDown += delegate(object sender, MouseEventArgs e)
@@ -105,6 +109,20 @@ internal static class WeWorkerLauncher
                     catch { }
                 }
             };
+        }
+
+        private static Image LoadSplashImage()
+        {
+            try
+            {
+                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("WeWorkerSplash.png"))
+                {
+                    if (stream == null) return null;
+                    using (var image = Image.FromStream(stream))
+                        return new Bitmap(image);
+                }
+            }
+            catch { return null; }
         }
 
         private static GraphicsPath RoundedRect(RectangleF rect, float radius)
@@ -144,7 +162,28 @@ internal static class WeWorkerLauncher
                 g.DrawPath(border, borderPath);
             var iconRect = new Rectangle(34, 36, 46, 46);
             bool drewIcon = false;
-            if (appIcon != null)
+            if (splashImage != null)
+            {
+                var previousInterpolation = g.InterpolationMode;
+                var previousPixelOffset = g.PixelOffsetMode;
+                var previousCompositing = g.CompositingQuality;
+                try
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    g.DrawImage(splashImage, iconRect);
+                    drewIcon = true;
+                }
+                catch { drewIcon = false; }
+                finally
+                {
+                    g.InterpolationMode = previousInterpolation;
+                    g.PixelOffsetMode = previousPixelOffset;
+                    g.CompositingQuality = previousCompositing;
+                }
+            }
+            if (!drewIcon && appIcon != null)
             {
                 try { g.DrawIcon(appIcon, iconRect); drewIcon = true; }
                 catch { drewIcon = false; }

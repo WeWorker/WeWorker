@@ -22,6 +22,18 @@ test('Windows afterPack emits the legacy bridge layout without copying the full 
   assert.doesNotMatch(source, /cpSync\([^\n]+recursive:\s*true/)
 })
 
+test('launcher embeds a 256px splash icon instead of only the small associated icon', () => {
+  const icon = fs.readFileSync(path.join(appRoot, 'asset/icon-256.png'))
+  assert.equal(icon.readUInt32BE(16), 256)
+  assert.equal(icon.readUInt32BE(20), 256)
+  assert.equal(icon.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  assert.match(source, /asset['"], ['"]icon-256\.png/)
+  assert.match(source, /\/resource:.*WeWorkerSplash\.png/)
+  const launcher = fs.readFileSync(path.join(appRoot, 'scripts/bootstrap/WeWorkerLauncher.cs'), 'utf8')
+  assert.match(launcher, /GetManifestResourceStream\("WeWorkerSplash\.png"\)/)
+  assert.match(launcher, /InterpolationMode\.HighQualityBicubic/)
+})
+
 test('installer shutdown includes versioned runtime processes', () => {
   assert.match(stopSource, /versionsPrefix/)
   assert.match(stopSource, /StartsWith\(\$versionsPrefix, \[StringComparison\]::OrdinalIgnoreCase\)/)

@@ -37,12 +37,16 @@ function installVersionedBootstrap(appOutDir, version, projectDir = null) {
   if (!csc) throw new Error('Windows C# compiler is required to build the version bootstrap')
   // In normal electron-builder output projectDir is provided by the caller; the
   // icon is passed explicitly there so the small launcher retains product identity.
+  // The splash uses a 256px PNG resource instead of the 32px associated-icon
+  // frame, avoiding blur when the launcher is rendered at higher DPI.
   const icon = projectDir ? path.join(projectDir, 'asset', 'icon.ico') : null
+  const splashIcon = projectDir ? path.join(projectDir, 'asset', 'icon-256.png') : null
   const resourcesPath = path.join(versionRoot, 'resources')
   const result = spawnSync(csc, [
     '/nologo', '/target:winexe', '/langversion:5', '/codepage:65001', '/optimize+',
     '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
     ...(icon && fs.existsSync(icon) ? [`/win32icon:${icon}`] : []),
+    ...(splashIcon && fs.existsSync(splashIcon) ? [`/resource:${splashIcon},WeWorkerSplash.png`] : []),
     `/out:${launcher}`, ...sources,
   ], { stdio: 'inherit' })
   if (result.error) throw result.error
