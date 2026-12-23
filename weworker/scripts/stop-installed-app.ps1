@@ -12,7 +12,8 @@ function Stop-WeWorkerInstallation {
         throw 'An installation directory is required; refusing a drive root.'
     }
     $appPath = [IO.Path]::Combine($installRoot, 'WeWorker.exe')
-    $runtimePrefix = [IO.Path]::Combine($installRoot, 'resources') + '\'
+    $resourcesPrefix = [IO.Path]::Combine($installRoot, 'resources') + '\'
+    $versionsPrefix = [IO.Path]::Combine($installRoot, 'versions') + '\'
 
     function Get-InstalledProcesses {
         # Query failure must abort setup rather than imply that files are free.
@@ -20,7 +21,9 @@ function Stop-WeWorkerInstallation {
             $executable = $_.ExecutablePath
             $executable -and (
                 $executable.Equals($appPath, [StringComparison]::OrdinalIgnoreCase) -or
-                $executable.StartsWith($runtimePrefix, [StringComparison]::OrdinalIgnoreCase)
+                $executable.StartsWith($resourcesPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+                ($executable.StartsWith($versionsPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+                    $executable.Substring($versionsPrefix.Length) -match '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\\(?:WeWorker\.exe$|resources\\)')
             )
         }
     }

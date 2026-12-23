@@ -10,7 +10,7 @@ const source = fs.readFileSync(new URL('../update-manager.js', import.meta.url),
   .replace(/^import .*\r?\n/gm, '')
   .replace('export class UpdateManager', 'class UpdateManager')
 
-function setup({ check, download, beforeInstall, onInstallFailure, prepare, arm, platform = 'win32' } = {}) {
+function setup({ check, download, beforeInstall, onInstallFailure, prepare, arm, platform = 'win32', preparingAnimationMs = 0 } = {}) {
   const calls = { checks: [], downloads: [], installs: [], states: [] }
   const autoUpdater = new EventEmitter()
   autoUpdater.quitAndInstall = (...args) => calls.installs.push(args)
@@ -48,6 +48,7 @@ function setup({ check, download, beforeInstall, onInstallFailure, prepare, arm,
     path,
     process: { platform, arch: 'x64' },
     updater: { autoUpdater },
+    setTimeout, clearTimeout, setInterval, clearInterval,
     prepareWindowsUpdate: prepare || (async ({ version }) => ({ version })),
     armWindowsActivation: arm || (async () => ({ commit: async () => calls.installs.push(['commit']), cancel: async () => {} })),
     normalizeUpdateSettings,
@@ -61,7 +62,7 @@ function setup({ check, download, beforeInstall, onInstallFailure, prepare, arm,
     },
     deploymentConfigModule: { normalizeDeploymentConfig: value => value },
   })
-  const manager = new UpdateManager({ beforeInstall, onInstallFailure, getWindow: () => ({
+  const manager = new UpdateManager({ beforeInstall, onInstallFailure, preparingAnimationMs, getWindow: () => ({
     isDestroyed: () => false,
     webContents: { send: (_, state) => calls.states.push(state.status) },
   }) })
@@ -143,7 +144,7 @@ test('download is opt-in, progress is not readiness, and checks cannot displace 
   const download = manager.downloadUpdate()
   autoUpdater.emit('download-progress', { percent: 100 })
   assert.equal((await manager.installUpdate()).status, 'downloading')
-  assert.equal(manager.getState().progress.percent, 85)
+  assert.equal(manager.getState().progress.percent, 45)
   await manager.downloadUpdate()
   assert.deepEqual(calls.downloads, ['mirror'])
   finish()
@@ -220,7 +221,7 @@ test('installer errors restore services once before enabling another restart', a
 
 test('Windows withholds 100 percent and restart until extraction and validation finish', async () => {
   let ready
-  const { manager, calls } = setup({ prepare: ({ installer, version, onProgress }) => {
+  const { manager, calls } = setup({ preparingAnimationMs: 0, prepare: ({ installer, version, onProgress }) => {
     assert.equal(installer, 'fixture.exe')
     onProgress(100)
     return new Promise(resolve => { ready = () => resolve({ version }) })
@@ -229,12 +230,48 @@ test('Windows withholds 100 percent and restart until extraction and validation 
   const download = manager.downloadUpdate()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(manager.getState().phase, 'preparing')
-  assert.equal(manager.getState().progress.percent, 99)
+  assert.equal(manager.getState().progress.percent, 95)
   await manager.installUpdate()
   assert.deepEqual(calls.installs, [])
   ready()
   assert.equal((await download).status, 'downloaded')
   assert.equal(manager.getState().progress.percent, 100)
+})
+
+test('Windows download counts to 45 and preparation animates toward 95 before restart', async () => {
+  let release
+  const { manager, autoUpdater, calls } = setup({
+    preparingAnimationMs: 300,
+    download: async () => {
+      autoUpdater.emit('download-progress', { percent: 50 })
+      assert.equal(manager.getState().progress.percent, 23)
+      autoUpdater.emit('download-progress', { percent: 100 })
+      assert.equal(manager.getState().progress.percent, 45)
+      assert.equal(manager.getState().status, 'downloading')
+    },
+    prepare: ({ onProgress }) => {
+      onProgress(89)
+      onProgress(98)
+      return new Promise(resolve => { release = () => resolve({ version: '1.0.1' }) })
+    },
+  })
+  await manager.checkForUpdates()
+  const result = manager.downloadUpdate()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  let state = manager.getState()
+  assert.equal(state.phase, 'preparing')
+  assert.equal(state.status, 'downloading')
+  assert.ok(state.progress.percent >= 45 && state.progress.percent < 95, `expected preparing progress, got ${state.progress.percent}`)
+  const first = state.progress.percent
+  await new Promise(resolve => setTimeout(resolve, 100))
+  state = manager.getState()
+  assert.ok(state.progress.percent > first && state.progress.percent < 95, `expected progress to advance, got ${state.progress.percent}`)
+  await manager.installUpdate()
+  assert.deepEqual(calls.installs, [])
+  release()
+  const final = await result
+  assert.equal(final.status, 'downloaded')
+  assert.equal(final.progress.percent, 100)
 })
 
 test('an incompatible Windows target never offers restart or runs the installer', async () => {

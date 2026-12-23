@@ -71,14 +71,16 @@ button.weworker-update-pill:enabled:hover { background: var(--accent-hover); }
 button.weworker-update-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .weworker-update-pill.is-downloading {
   color: var(--text-primary);
-  background: var(--bg-tertiary);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-tertiary));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .weworker-update-pill__fill {
   position: absolute;
   inset: 0 auto 0 0;
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 42%, transparent);
   border-bottom: 3px solid var(--accent);
+  transition: width 0.12s linear;
 }
 
 .weworker-update-pill__value { position: relative; }
