@@ -5,7 +5,7 @@ import React, { act } from 'react'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('the shared dialog actions still control the scoped QR login', async (t) => {
+async function mountNotice(t) {
   const dom = new JSDOM('<div id="root"></div>')
   const previous = new Map()
   for (const [key, value] of Object.entries({
@@ -46,6 +46,11 @@ test('the shared dialog actions still control the scoped QR login', async (t) =>
   const event = { ...scope, name: '示例站点', status: 'waiting_user', qr: { available: true, image: 'fixture.png', imageVersion: 1 } }
   root = createRoot(document.getElementById('root'))
   await act(async () => root.render(React.createElement(SiteLoginNotice)))
+  return { calls, event, scope, onEvent, finishRefresh: result => finishRefresh(result) }
+}
+
+test('the shared dialog actions still control the scoped QR login', async (t) => {
+  const { calls, event, scope, onEvent, finishRefresh } = await mountNotice(t)
   await act(async () => onEvent(event))
   const card = document.querySelector('.weworker-dialog.site-login-notice')
   const buttons = [...card.querySelectorAll('footer button[data-app-button="action"]')]
@@ -99,4 +104,36 @@ test('the shared dialog actions still control the scoped QR login', async (t) =>
   await act(async () => buttons[2].click())
   assert.deepEqual(calls, [...Array(4).fill(['refresh_qr', scope]), ['show_login', scope], ['cancel', scope]])
   assert.equal(document.querySelector('.site-login-notice'), null)
+})
+
+test('QR login keeps loading without showing the page preview while the QR is pending', async t => {
+  const { event, onEvent } = await mountNotice(t)
+  const send = patch => act(async () => onEvent({ ...event, ...patch }))
+  await send({ qr: { available: true }, screenshot: 'fixture-page.jpg', screenshotVersion: 1 })
+  const card = document.querySelector('.site-login-notice')
+  const image = () => card.querySelector('img')
+  const loading = () => Boolean(card.querySelector('.site-login-notice__spinner'))
+  const loaded = () => act(async () => image().dispatchEvent(new window.Event('load')))
+  assert.equal(image(), null)
+  assert.equal(loading(), true)
+
+  await send({ screenshot: 'fixture-page.jpg', screenshotVersion: 1 })
+  await loaded()
+  assert.equal(image().hidden, false)
+  assert.equal(loading(), false)
+
+  // A later server update has detected the QR but has not extracted its image
+  // yet. Keep the loading state; do not fall back to the full login page.
+  await send({ qr: { available: true }, screenshot: 'fixture-page.jpg', screenshotVersion: 2 })
+  assert.equal(image(), null)
+  assert.equal(loading(), true)
+  assert.equal(card.querySelector('.site-login-notice__image-wrap').getAttribute('aria-busy'), 'true')
+
+  await send({ qr: { available: true, image: 'fixture.png', imageVersion: 2 }, screenshotVersion: 2 })
+  assert.equal(loading(), true)
+  await loaded()
+  assert.equal(loading(), false)
+  assert.equal(image().hidden, false)
+  assert.match(image().getAttribute('src'), /[?&]v=2$/)
+  assert.equal(image().getAttribute('alt'), '示例站点 登录二维码')
 })
