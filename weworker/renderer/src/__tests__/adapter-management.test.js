@@ -15,6 +15,8 @@ before(async () => {
   globalThis.window = dom.window
   globalThis.document = dom.window.document
   globalThis.ShadowRoot = dom.window.ShadowRoot
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  dom.window.HTMLDialogElement.prototype.close = function () { this.open = false }
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   ;({ createRoot } = await import('react-dom/client'))
   vite = await createServer({
@@ -98,6 +100,66 @@ test('reads the backend startup check, polls while checking, applies the shown v
   assert.equal(lastNotice().message, '已将 Example 更新至 1.1.0')
   await act(() => delay(1250))
   assert.equal(reads, 2)
+})
+
+const localUpdate = { ...item, status: 'source-change', sourceChange: {
+  service: 'https://example.org/hub', uploader: 'fixture-publisher', revision: 3,
+  localDigest: 'a'.repeat(64), sha256: 'sha256:' + 'b'.repeat(64),
+} }
+
+test('local source change shows the exact target and cancellation never starts an update', async t => {
+  const calls = stubFetch(t, () => snapshot('ready', localUpdate))
+  siteStore.setState({ sites: [site] })
+  await mount(t, AdapterManagement)
+  assert.equal(button('更新'), undefined)
+  for (const action of ['cancel', 'escape']) {
+    await act(async () => button('切换来源并更新').click())
+    const dialog = document.querySelector('dialog[open]')
+    assert.match(dialog.textContent, /Example.*example\.com.*1\.0\.0 → 1\.1\.0.*本地安装.*AdapterHub.*example\.org\/hub.*fixture-publisher/)
+    assert.match(dialog.textContent, /覆盖.*本地修改.*备份/)
+    assert.equal(document.activeElement, button('取消'))
+    await act(async () => {
+      if (action === 'escape') dialog.dispatchEvent(new window.Event('cancel', { cancelable: true }))
+      else button('取消').click()
+    })
+    assert.equal(document.querySelector('dialog'), null)
+    assert.deepEqual(calls.map(c => c.method), ['GET'])
+  }
+})
+
+test('only explicit confirmation posts the reviewed source change once and refreshes the site', async t => {
+  const calls = stubFetch(t, ({ path }) => {
+    if (path === '/adapter-updates') return snapshot('ready', localUpdate)
+    if (path === `/adapter-updates/${site.id}/apply`) return snapshot('ready', { ...item, currentVersion: '1.1.0', status: 'current' })
+    if (path === '/sites') return Response.json([{ ...site, version: '1.1.0' }])
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  siteStore.setState({ sites: [site] })
+  await mount(t, AdapterManagement)
+  await act(async () => button('切换来源并更新').click())
+  assert.equal(calls.length, 1)
+  const confirm = button('确认更新')
+  await act(async () => { confirm.click(); confirm.click() })
+  assert.deepEqual(calls.slice(1).map(c => [c.method, c.path, c.body]), [
+    ['POST', `/adapter-updates/${site.id}/apply`, { version: '1.1.0', sourceChange: { ...localUpdate.sourceChange, confirmed: true } }],
+    ['GET', '/sites', undefined],
+  ])
+  assert.equal(button('切换来源并更新'), undefined)
+  assert.equal(document.querySelector('dialog'), null)
+  assert.match(document.body.textContent, /已是最新版本/)
+  assert.equal(lastNotice().type, 'success')
+})
+
+test('a stale review is discarded and a rejection does not retry the download', async t => {
+  const calls = stubFetch(t, ({ path }) => path === '/adapter-updates' ? snapshot('ready', localUpdate)
+    : Response.json({ detail: '本地安装文件已变化' }, { status: 409 }))
+  siteStore.setState({ sites: [site] })
+  await mount(t, AdapterManagement)
+  await act(async () => button('切换来源并更新').click())
+  await act(async () => button('确认更新').click())
+  assert.equal(button('确认更新'), undefined)
+  assert.equal(lastNotice().message, '本地安装文件已变化')
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'POST', 'GET'])
 })
 
 test('reports check failures through a toast and toggles Adapter state', async t => {

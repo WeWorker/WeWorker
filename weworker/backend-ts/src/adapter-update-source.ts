@@ -146,6 +146,8 @@ export function createAdapterUpdateSource(endpoint = profile.endpoint, request =
 
   return {
     service,
+    // A source switch must not establish trust via a silent HTTPS downgrade.
+    canSwitchSource: () => activeService === service || activeService?.startsWith('https://') === true,
     catalogPage,
     // The desktop release index omits unpublished entries. Only a complete catalog
     // traversal can supply the names used for the publish affordance.

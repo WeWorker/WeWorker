@@ -34,7 +34,7 @@ function feed(pkg = files('1.1.0'), official = true) {
   const release = async () => ({ version: '1.1.0', official, uploader: official ? '官方' : 'example-user',
     sha256: 'sha256:' + createHash('sha256').update(await bytes).digest('hex') })
   const catalog = vi.fn(async () => [{ name: id, version: '1.1.0', official, hasPublishedPackage: true, release: await release() }])
-  return { service, index: vi.fn(async () => new Map([[id, await release()]])), catalog,
+  return { service, canSwitchSource: () => true, index: vi.fn(async () => new Map([[id, await release()]])), catalog,
     catalogPage: vi.fn(async (page: number) => ({ items: await catalog(), page, hasMore: false })),
     detail: vi.fn(async (name: string) => ({ name, commands: [] })),
     download: vi.fn(async () => bytes) }
@@ -144,6 +144,121 @@ it('accepts permission changes when updating an installed package from Hub', asy
   await expect(updater.installFromHub(id, '1.1.0')).resolves.toEqual({ name: id, version: '1.1.0' })
   expect(readDesktopAdapterCatalogInputs().state.installations[id]?.grants).toContain('host:example.org')
   expect(describeDesktopAdapters().adapters.find(adapter => adapter.id === id)?.uploader).toBe('官方')
+})
+
+it.each([true, false])('switches a reviewed local copy to Hub and preserves enabled=%s', async enabled => {
+  const local = installAdapter({ files: files('1.0.0'), origin: { kind: 'local' } })
+  if (!enabled) toggleDesktopAdapter(id)
+  const source = feed(undefined, false)
+  const onInstalled = vi.fn()
+  const updater = createAdapterUpdates({ source, onInstalled })
+  await updater.startCheck()
+  const item = updater.snapshot().items[id]
+  expect(item).toMatchObject({ status: 'source-change', currentVersion: '1.0.0', latestVersion: '1.1.0',
+    sourceChange: { service, uploader: 'example-user', localDigest: local.digest } })
+  expect(await updater.listHub()).toMatchObject([{ action: null, unavailableReason: expect.stringContaining('已安装 Adapter') }])
+  await expect(updater.installFromHub(id, '1.1.0')).rejects.toThrow('不可安装')
+  const approval = { ...item.sourceChange, confirmed: true }
+  for (const invalid of [undefined, true, item.sourceChange, { ...approval, confirmed: 'true' },
+    { ...approval, service: 'https://other.example.org' }, { ...approval, uploader: 'someone-else' },
+    { ...approval, sha256: 'wrong' }, { ...approval, localDigest: 'wrong' }, { ...approval, revision: -1 }]) {
+    await expect(updater.apply(id, '1.1.0', invalid)).rejects.toThrow('确认切换')
+  }
+  expect(source.download).not.toHaveBeenCalled()
+  const result = await updater.apply(id, '1.1.0', approval)
+  expect(result.items[id]).toEqual({ currentVersion: '1.1.0', latestVersion: '1.1.0', status: 'current' })
+  expect(readDesktopAdapterCatalogInputs().state.installations[id]?.origin).toEqual(origin)
+  expect(describeDesktopAdapters().adapters[0]).toMatchObject({ uploader: 'example-user', managed: { enabled } })
+  await expect(updater.apply(id, '1.1.0', approval)).rejects.toThrow()
+  expect(source.download).toHaveBeenCalledOnce()
+  expect(onInstalled).toHaveBeenCalledOnce()
+  const newer = feed(files('1.2.0'), false)
+  const next = createAdapterUpdates({ source: { ...newer, index: async () => {
+    const release = (await newer.index()).get(id)!
+    return new Map([[id, { ...release, version: '1.2.0' }]])
+  } } })
+  await next.startCheck()
+  expect(next.snapshot().items[id].status).toBe('available')
+  expect((await next.apply(id, '1.2.0')).items[id].status).toBe('current')
+})
+
+it('blocks stale reviews before download and protects edits made during download', async () => {
+  const local = installAdapter({ files: files('1.0.0'), origin: { kind: 'local' } })
+  const source = feed()
+  const updater = createAdapterUpdates({ source })
+  await updater.startCheck()
+  const approval = () => ({ ...updater.snapshot().items[id].sourceChange, confirmed: true })
+  const stale = approval()
+  toggleDesktopAdapter(id)
+  await expect(updater.apply(id, '1.1.0', stale)).rejects.toThrow('确认切换')
+  expect(source.download).not.toHaveBeenCalled()
+  const target = path.join(root, 'user', id, 'extension/commands/list.js')
+  const download = source.download.getMockImplementation()!
+  source.download.mockImplementation(async () => { fs.writeFileSync(target, '// edited'); return download() })
+  const current = approval()
+  await expect(updater.apply(id, '1.1.0', current)).rejects.toThrow('安装文件已变化')
+  await expect(updater.apply(id, '1.1.0', current)).rejects.toThrow('安装文件已变化')
+  expect(source.download).toHaveBeenCalledOnce()
+  expect(fs.readFileSync(target, 'utf8')).toBe('// edited')
+  expect(readDesktopAdapterCatalogInputs().state.installations[id]?.digest).toBe(local.digest)
+})
+
+it('refuses a source switch if the reviewed release or selection changes while downloading', async () => {
+  installAdapter({ files: files('1.0.0'), origin: { kind: 'local' } })
+  const source = feed()
+  const updater = createAdapterUpdates({ source })
+  await updater.startCheck()
+  const approval = { ...updater.snapshot().items[id].sourceChange, confirmed: true }
+  const download = source.download.getMockImplementation()!
+  source.download.mockImplementation(async () => {
+    source.index.mockImplementationOnce(feed(undefined, false).index)
+    await updater.startCheck()
+    return download()
+  })
+  await expect(updater.apply(id, '1.1.0', approval)).rejects.toThrow('状态已变化')
+  expect(readDesktopAdapterCatalogInputs().state.installations[id]?.origin?.kind).toBe('local')
+})
+
+it.each(['permissions', 'checksum'])('keeps the original source on a failed %s check', async failure => {
+  const local = installAdapter({ files: files('1.0.0'), origin: { kind: 'local' } })
+  const source = feed(files('1.1.0', ['example.com', 'example.org']))
+  if (failure === 'checksum') source.download.mockResolvedValue(Buffer.from('invalid'))
+  const updater = createAdapterUpdates({ source })
+  await updater.startCheck()
+  const approval = { ...updater.snapshot().items[id].sourceChange, confirmed: true }
+  const result = updater.apply(id, '1.1.0', approval)
+  if (failure === 'permissions') await expect(result).rejects.toMatchObject({ code: 'ADAPTER_PERMISSION_CHANGE' })
+  else await expect(result).rejects.toThrow('校验失败')
+  expect(readDesktopAdapterCatalogInputs().state.installations[id]).toMatchObject({ digest: local.digest, origin: { kind: 'local' } })
+  expect(updater.updateTransfer()).toBeNull()
+})
+
+it('does not switch equal, newer, other-Hub or development installs', async () => {
+  const source = feed()
+  const updater = createAdapterUpdates({ source })
+  await updater.startCheck()
+  for (const [version, from] of [['1.1.0', { kind: 'local' }], ['2.0.0', { kind: 'local' }],
+    ['1.0.0', { kind: 'hub', service: 'https://other.example.org' }], ['1.0.0', { kind: 'development' }]] as const) {
+    installAdapter({ files: files(version), origin: from, allowSourceChange: true, allowDowngrade: true })
+    expect(updater.snapshot().items[id].sourceChange).toBeUndefined()
+    await expect(updater.apply(id, '1.1.0', { confirmed: true })).rejects.toThrow()
+  }
+  expect(source.download).not.toHaveBeenCalled()
+})
+
+it('offers a local switch with catalog fallback only on a configured transport', async () => {
+  installAdapter({ files: files('1.0.0'), origin: { kind: 'local' } })
+  const request = vi.fn<typeof fetch>(async url => {
+    if (String(url).startsWith('https:') || String(url).includes('/index?')) throw new Error('unavailable')
+    return Response.json({ page: 1, pageSize: 100, total: 1, items: [{ name: id, version: '1.1.0',
+      installable: true, artifact: { sha256: 'sha256:' + 'a'.repeat(64) } }] })
+  })
+  for (const protocol of ['https', 'http']) {
+    const source = createAdapterUpdateSource(`${protocol}://example.com/hub`, request)
+    const updater = createAdapterUpdates({ source })
+    await updater.startCheck()
+    expect(updater.snapshot().items[id].status).toBe(protocol === 'http' ? 'source-change' : 'unsupported')
+  }
 })
 
 it('does not replace local sources or downgrade a newer installed version', async () => {

@@ -2045,7 +2045,7 @@ app.post('/adapter-updates/check', async (_req, res) => {
 
 app.post('/adapter-updates/:id/apply', async (req, res) => {
   try {
-    res.json(await adapterUpdates.apply(req.params.id, req.body?.version))
+    res.json(await adapterUpdates.apply(req.params.id, req.body?.version, req.body?.sourceChange))
   } catch (error) {
     res.status(409).json({ detail: adapterUpdateErrorMessage(error) })
   }

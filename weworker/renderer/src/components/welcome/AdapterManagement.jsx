@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { applyAdapterUpdate, checkAdapterUpdates, fetchAdapterUpdateProgress, fetchAdapterUpdates, installedAdapterVersion } from '../../api/adapter-updates-api.js'
 import { showNotification, updateNotification, useNotificationsStore } from '../../store/notifications.js'
 import { useSitesStore } from '../../store/sites.js'
@@ -12,10 +12,43 @@ import './adapter-hub.css'
 
 const statusLabels = {
   available: '有可用更新',
+  'source-change': '本地安装',
   current: '已是最新版本',
   'local-newer': '本地版本较新',
   unlisted: '更新目录未收录',
   unsupported: '不支持在线更新',
+}
+
+function SourceChangeDialog({ review, onCancel, onConfirm }) {
+  const { id, name, item } = review
+  const titleId = useId()
+  const dialog = useRef(null)
+  useLayoutEffect(() => {
+    const element = dialog.current
+    element.showModal()
+    element.querySelector('button').focus()
+    return () => element.close()
+  }, [])
+
+  return (
+    <dialog ref={dialog} className="weworker-dialog adapter-hub-publisher" aria-labelledby={titleId}
+      onCancel={event => { event.preventDefault(); onCancel() }}>
+      <header className="adapter-hub-publisher__header"><h2 id={titleId}>切换来源并更新？</h2></header>
+      <div className="adapter-hub-publisher__body">
+        <dl className="adapter-hub-publisher__metadata">
+          <dt>Adapter</dt><dd><strong>{name}</strong>{id !== name && `（${id}）`}</dd>
+          <dt>版本</dt><dd>{item.currentVersion} → {item.latestVersion}</dd>
+          <dt>更新来源</dt><dd>本地安装 → AdapterHub（{item.sourceChange.service}）</dd>
+          <dt>发布者</dt><dd><bdi>{item.sourceChange.uploader || '未知'}</bdi></dd>
+        </dl>
+        <p>更新将覆盖本地安装的版本，不会合并本地修改。请先备份需要保留的内容，并确认信任此来源和发布者。之后可从此 AdapterHub 在线更新。</p>
+      </div>
+      <footer>
+        <button type="button" data-app-button="action" className="weworker-dialog__button" onClick={onCancel}>取消</button>
+        <button type="button" data-app-button="action" className="weworker-dialog__button is-primary" onClick={onConfirm}>确认更新</button>
+      </footer>
+    </dialog>
+  )
 }
 
 export default function AdapterManagement() {
@@ -31,6 +64,7 @@ export default function AdapterManagement() {
   const [transfer, setTransfer] = useState(null)
   const [selectedSite, setSelectedSite] = useState(null)
   const [publishSource, setPublishSource] = useState(null)
+  const [review, setReview] = useState(null)
   const [query, setQuery] = useState('')
   const runningOperation = useRef(false)
   const reportedToggleError = useRef(null)
@@ -74,7 +108,7 @@ export default function AdapterManagement() {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [updatingId])
 
-  const run = async (action, id, version) => {
+  const run = async (action, id, version, sourceChange) => {
     if (runningOperation.current || !snapshot || snapshot.status === 'checking') return
     runningOperation.current = true
     setOperation({ action, id })
@@ -90,12 +124,13 @@ export default function AdapterManagement() {
         if (next.status === 'error') throw new Error('检测失败，请稍后重试。')
         updateNotification(notice, '已检测最新版本', { type: 'success' })
       } else {
-        setSnapshot(await applyAdapterUpdate(id, version))
+        setSnapshot(await applyAdapterUpdate(id, version, sourceChange))
         setTransfer({ name: id, status: 'complete' })
         await refreshSites()
         updateNotification(notice, `已将 ${name} 更新至 ${version}`, { type: 'success' })
       }
     } catch (cause) {
+      if (sourceChange) setSnapshot(null)
       updateNotification(notice, cause.message || '操作失败，请稍后重试。', { type: 'error', duration: 8000 })
     } finally {
       runningOperation.current = false
@@ -146,6 +181,10 @@ export default function AdapterManagement() {
       </div>
       {publishSource && <AdapterHubPublisher source={publishSource} onClose={() => setPublishSource(null)}
         onPublished={() => setSnapshot(null)} />}
+      {review && <SourceChangeDialog review={review} onCancel={() => setReview(null)} onConfirm={() => {
+        setReview(null)
+        void run('apply', review.id, review.item.latestVersion, { ...review.item.sourceChange, confirmed: true })
+      }} />}
       {visibleIds.length > 0 ? (
         <div className="tool-package-card-grid" role="list" aria-label="已安装的 Adapter">
           {visibleIds.map(id => {
@@ -153,6 +192,7 @@ export default function AdapterManagement() {
             const name = site?.name || id
             const item = Object.hasOwn(items, id) ? items[id] : null
             const available = snapshot?.status === 'ready' && item?.status === 'available' && item.latestVersion
+            const canSwitch = snapshot?.status === 'ready' && item?.status === 'source-change' && item.latestVersion && item.sourceChange
             const canPublish = snapshot?.status === 'ready' && site && item?.hubMissing === true
             return (
               <article key={id} role="listitem" className="tool-package-entry tool-package-entry--adapter" onClick={() => setSelectedSite(site || { id, name, version: item?.currentVersion })} onKeyDown={event => {
@@ -169,18 +209,20 @@ export default function AdapterManagement() {
                   <AdapterTransferButton job={transfer ?? { status: 'downloading' }} entry={{ name }} activeLabel="更新中…" minimumWaitingProgress={50} />
                 ) : <button
                   type="button"
-                  className={`tool-package-card-action${available || canPublish ? ' is-update' : ''}`}
-                  disabled={unavailable || (available && togglingIds.includes(id))}
-                  aria-haspopup={canPublish ? 'dialog' : undefined}
-                   aria-label={canPublish ? `上传 ${name}` : available ? `更新 ${name} 至 ${item.latestVersion}` : `检测 ${name} 最新版本`}
+                  className={`tool-package-card-action${available || canPublish || canSwitch ? ' is-update' : ''}`}
+                  disabled={unavailable || ((available || canSwitch) && togglingIds.includes(id))}
+                  aria-haspopup={canPublish || canSwitch ? 'dialog' : undefined}
+                  aria-label={canPublish ? `上传 ${name}` : canSwitch ? `切换来源并更新 ${name} 至 ${item.latestVersion}`
+                    : available ? `更新 ${name} 至 ${item.latestVersion}` : `检测 ${name} 最新版本`}
                   onClick={event => {
-                     event.stopPropagation()
-                     if (canPublish) setPublishSource({ id })
-                     else if (available) void run('apply', id, item.latestVersion)
-                     else void run('check', id)
-                   }}
+                    event.stopPropagation()
+                    if (canPublish) setPublishSource({ id })
+                    else if (canSwitch) setReview({ id, name, item })
+                    else if (available) void run('apply', id, item.latestVersion)
+                    else void run('check', id)
+                  }}
                 >
-                  {operation?.id === id ? '检测中…' : canPublish ? '上传' : available ? '更新' : '检测'}
+                  {operation?.id === id ? '检测中…' : canPublish ? '上传' : canSwitch ? '切换来源并更新' : available ? '更新' : '检测'}
                 </button>}
                 <div className="tool-package-entry__footer">
                   <div className="adapter-management__versions">
