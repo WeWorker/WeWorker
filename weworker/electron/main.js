@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, session, Tray } from 'electron'
-import { createHubPassport, readPackagedHubPassportProfile, readSessionPackage } from './hub-passport.js'
+import { createHubPassport, publishForRenderer, readPackagedHubPassportProfile, readSessionPackage } from './hub-passport.js'
 import { createHubPublishConfirmation } from './hub-publish-confirmation.js'
 import path from 'path'
 import fs from 'fs'
@@ -309,7 +309,7 @@ if (hubLoginProfile) {
       refresh: async () => { await backend('/adapter-updates/check', {}) },
     })
   }
-  ipcMain.handle('adapter-hub:passport-publish', (event, id) => trustedPublisher(event).run(id))
+  ipcMain.handle('adapter-hub:passport-publish', (event, id) => publishForRenderer(trustedPublisher(event), id))
   ipcMain.handle('adapter-hub:publish-confirmation-response', confirmation.respond)
   ipcMain.handle('adapter-hub:passport-cancel', (event, id) => trustedPublisher(event).cancel(id))
   ipcMain.handle('adapter-hub:passport-status', event => trustedPublisher(event).status())

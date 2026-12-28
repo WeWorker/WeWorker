@@ -18,11 +18,13 @@ export interface AdapterPublishPackage {
   sha256: string
 }
 
-function prepare({ manifest, commands, files: validated }: ReturnType<typeof validatePackageFiles>): AdapterPublishPackage {
+function prepare({ manifest, commands, files: validated }: ReturnType<typeof validatePackageFiles>, archive?: Buffer): AdapterPublishPackage {
   if (!isAdapterId(manifest.name) || !isUpdateVersion(manifest.version)) {
     throw new Error('Adapter 名称或版本无效。')
   }
-  const bytes = encodeAdapterHubArchive(validated)
+  // Hub compares the archive SHA-256, not the digest of its extracted files.
+  // Only wrapped directories and installed packages need a new archive.
+  const bytes = archive ?? encodeAdapterHubArchive(validated)
   if (bytes.length > ADAPTER_PUBLISH_PACKAGE_LIMIT) throw new Error('Adapter 上传包不得超过 32 MiB。')
   return {
     bytes,
@@ -38,8 +40,9 @@ export async function prepareAdapterPublishPackage(bytes: Buffer): Promise<Adapt
   if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > ADAPTER_PUBLISH_PACKAGE_LIMIT) {
     throw new Error('请选择不超过 32 MiB 的 Adapter ZIP 包。')
   }
-  const files = await readAdapterUpdateArchive(bytes)
-  if (files.has('manifest.json')) return prepare(validatePackageFiles(files))
+  const snapshot = Buffer.from(bytes)
+  const files = await readAdapterUpdateArchive(snapshot)
+  if (files.has('manifest.json')) return prepare(validatePackageFiles(files), snapshot)
 
   // ZIPs made by compressing an Adapter directory typically contain one wrapping folder.
   const first = files.keys().next().value
