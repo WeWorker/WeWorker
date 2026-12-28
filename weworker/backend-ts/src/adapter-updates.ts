@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 import { buildDesktopAdapterCatalog, describeDesktopAdapters, readDesktopAdapterCatalogInputs } from '../../../webcli/adapter-desktop.js'
 import type { DesktopAdapter, DesktopAdapterCatalog, DesktopAdapterPaths, DesktopAdapterState } from '../../../webcli/adapter-desktop.js'
 import { compareAdapterVersions, installAdapter } from '../../../webcli/adapter-install-store.js'
-import { validatePackageFiles } from '../../../webcli/adapter-package-files.js'
+import { readPackageDirectory, validatePackageFiles } from '../../../webcli/adapter-package-files.js'
 import { createAdapterUpdateSource, isAdapterId, isUpdateVersion, readAdapterUpdateArchive } from './adapter-update-source.js'
 import type { DownloadProgress, Release } from './adapter-update-source.js'
 
@@ -11,11 +12,27 @@ const HUB_QUEUE_LIMIT = 100
 type HubJob = { phase: 'queued' | 'preparing' | 'downloading' | 'verifying' | 'extracting' | 'writing'; progress?: DownloadProgress; totalBytes?: number }
 type HubResult = { name: string; version: string }
 
-type Item = { currentVersion: string; latestVersion?: string; unavailableReason?: string; hubMissing?: true; status: 'available' | 'current' | 'local-newer' | 'unlisted' | 'unsupported' }
+type SourceChange = { service: string; uploader?: string; revision: number; localDigest: string; sha256: string }
+type Item = { currentVersion: string; latestVersion?: string; unavailableReason?: string; hubMissing?: true; sourceChange?: SourceChange; status: 'available' | 'source-change' | 'current' | 'local-newer' | 'unlisted' | 'unsupported' }
 type Status = 'idle' | 'checking' | 'ready' | 'error'
 type Commit = { name: string; profile: string; previousRevision: number; revision: number; hubInstall?: boolean }
 
 class AdapterUpdateError extends Error {}
+
+function matchesReview(review: SourceChange | undefined, approval: unknown) {
+  if (!review || !approval || typeof approval !== 'object') return false
+  const input = approval as Record<string, unknown>
+  return input.confirmed === true && input.service === review.service && input.uploader === review.uploader
+    && input.revision === review.revision && input.localDigest === review.localDigest && input.sha256 === review.sha256
+}
+
+// The runtime uses a pinned snapshot. Check the editable installation mirror too.
+function checkLocalCopy(paths: DesktopAdapterPaths, id: string, digest: string) {
+  try {
+    if (readPackageDirectory(join(paths.userDir, id)).digest === digest) return
+  } catch { /* Missing or invalid local files must not be overwritten. */ }
+  throw new AdapterUpdateError('本地安装文件已变化，请先备份并核对本地版本。')
+}
 
 export function createAdapterUpdates({
   source = createAdapterUpdateSource(),
@@ -83,6 +100,14 @@ export function createAdapterUpdates({
     const installed = state.installations[adapter.id]
     // Never replace a separate installed copy just because the built-in is selected.
     if (!digest || (!enabled && !canEnable)) return unsupported
+    if (kind === 'user' && installed?.origin?.kind === 'local' && installed.digest === digest && installed.version === version
+      && !state.development[adapter.id] && !adapter.managed.diagnostics.length && remote && isAdapterId(adapter.id)
+      && (!builtinIds.has(adapter.id) || remote.official) && source.canSwitchSource()
+      && compareAdapterVersions(remote.version, version) > 0) {
+      return { currentVersion: version, latestVersion: remote.version, status: 'source-change', sourceChange: {
+        service: source.service, uploader: remote.uploader, revision: state.revision, localDigest: digest, sha256: remote.sha256,
+      } }
+    }
     if (kind === 'builtin' ? Boolean(installed) : kind !== 'user' || installed?.origin?.kind !== 'hub'
       || installed.origin.service !== source.service || installed.digest !== digest || installed.version !== version) return unsupported
     if (!remote || (builtinIds.has(adapter.id) && !remote.official)) return { currentVersion: version, status: 'unlisted' }
@@ -153,15 +178,24 @@ export function createAdapterUpdates({
     return files
   }
 
-  async function applyRelease(id: string, version: unknown, catalogRelease?: Release) {
+  async function applyRelease(id: string, version: unknown, sourceChange?: unknown) {
     if (!isUpdateVersion(version)) throw new AdapterUpdateError('更新版本无效。')
     if (activeUpdate) throw new AdapterUpdateError('已有 Adapter 正在更新，请稍后重试。')
-    if (!catalogRelease && status !== 'ready') throw new AdapterUpdateError('请先检测 Adapter 最新版本。')
+    if (status !== 'ready') throw new AdapterUpdateError('请先检测 Adapter 最新版本。')
     const before = inventory()
     const adapter = before.adapters.find((entry) => entry.id === id)
-    const release = catalogRelease ?? releases.get(id)
+    const release = releases.get(id)
     const item = adapter && classify(adapter, before.state, before.builtinIds, release)
-    if (item?.status !== 'available' || release?.version !== version) {
+    if (!item || release?.version !== version) {
+      throw new AdapterUpdateError('该版本当前不可更新，请重新检测。')
+    }
+    const switching = item.status === 'source-change'
+    if (switching) {
+      if (!item.sourceChange || !matchesReview(item.sourceChange, sourceChange)) {
+        throw new AdapterUpdateError('请重新检测并确认切换至 AdapterHub。')
+      }
+      checkLocalCopy(before.paths, id, item.sourceChange.localDigest)
+    } else if (item.status !== 'available' || sourceChange !== undefined) {
       throw new AdapterUpdateError('该版本当前不可更新，请重新检测。')
     }
     const job: HubJob = { phase: 'downloading', totalBytes: release.size }
@@ -172,13 +206,17 @@ export function createAdapterUpdates({
       await new Promise<void>(resolve => setImmediate(resolve))
       const after = inventory()
       const current = after.adapters.find((entry) => entry.id === id)
-      const latest = catalogRelease ?? releases.get(id)
-      if ((!catalogRelease && status !== 'ready') || latest?.sha256 !== release.sha256 || latest.version !== version
+      const latest = releases.get(id)
+      const next = current && classify(current, after.state, after.builtinIds, latest)
+      if (status !== 'ready' || latest?.sha256 !== release.sha256 || latest.version !== version
         || latest.official !== release.official || after.revision !== before.revision || !current
-        || current.managed.digest !== adapter?.managed.digest || classify(current, after.state, after.builtinIds, latest)?.status !== 'available') {
+        || current.managed.digest !== adapter?.managed.digest || next?.status !== item.status
+        || (switching && !matchesReview(next.sourceChange, sourceChange))) {
         throw new AdapterUpdateError('Adapter 状态已变化，请重新检测后再试。')
       }
-      const installed = installAdapter({ files, origin: { kind: 'hub', service: source.service }, preserveDisabled: true, allowPermissionChange: true, uploader: release.uploader,
+      if (item.sourceChange) checkLocalCopy(after.paths, id, item.sourceChange.localDigest)
+      const installed = installAdapter({ files, origin: { kind: 'hub', service: source.service }, preserveDisabled: true,
+        allowSourceChange: switching, allowPermissionChange: !switching, uploader: release.uploader,
         expectedStateRevision: before.revision, expectedSourceDigest: adapter?.managed.enabled ? adapter.managed.digest : null,
       }, { paths: before.paths })
       onInstalled({ name: id, profile: before.paths.profile, previousRevision: before.revision, revision: installed.revision })
@@ -195,13 +233,15 @@ export function createAdapterUpdates({
       const installed = Object.hasOwn(state.installations, name) ? state.installations[name] : undefined
       const installedVersion = adapter?.managed.version || installed?.version
       let action: 'install' | 'update' | null = null
+      const status = adapter && release && classify(adapter, state, builtinIds, release)?.status
       if (release) {
-        if (adapter && classify(adapter, state, builtinIds, release)?.status === 'available') action = 'update'
+        if (status === 'available') action = 'update'
         else if (!candidateIds.has(name) && !installed && !Object.hasOwn(state.selections, name)) action = 'install'
       }
       const localIsNewer = isUpdateVersion(installedVersion) && compareAdapterVersions(installedVersion, version) > 0
       const unavailableReason = action || installedVersion === version ? undefined
         : localIsNewer ? '本地版本更新，无需降级'
+        : status === 'source-change' ? '请到「已安装 Adapter」切换来源并更新'
         : blockedReason ?? '现有 Adapter 的来源或状态不支持在线替换'
       return { name, version, official, displayName, description, installedVersion, action, unavailableReason, totalBytes: release?.size }
     })
@@ -272,7 +312,7 @@ export function createAdapterUpdates({
     })
   }
 
-  return { snapshot, startCheck, updateTransfer, apply: (id: string, version: unknown) => applyRelease(id, version), listHub, listHubPage, detail: (id: string) => source.detail(id), installFromHub, hubTransfers }
+  return { snapshot, startCheck, updateTransfer, apply: applyRelease, listHub, listHubPage, detail: (id: string) => source.detail(id), installFromHub, hubTransfers }
 }
 
 export function adapterUpdateErrorMessage(error: unknown) {

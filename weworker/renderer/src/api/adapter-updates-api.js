@@ -26,11 +26,11 @@ export function checkAdapterUpdates() {
   return request('/check', { method: 'POST' })
 }
 
-export function applyAdapterUpdate(id, version) {
+export function applyAdapterUpdate(id, version, sourceChange) {
   return request(`/${encodeURIComponent(id)}/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ version }),
+    body: JSON.stringify({ version, sourceChange }),
   })
 }
 
