@@ -28,17 +28,21 @@ vi.mock('../http-runner.js', () => ({ runHttpTool: vi.fn(async () => ({ exitCode
 
 const resources = [];
 afterEach(async () => {
-  for (const { bridge, root } of resources.splice(0)) {
+  for (const { bridge, root, workerExits } of resources.splice(0)) {
     bridge.stopAdapterStateWatcher();
     for (const ws of bridge._wss.clients) ws.terminate();
     await new Promise(resolve => bridge._wss.close(resolve));
+    // The approval snapshot is visible before the worker appends its final trace.
+    await Promise.all(workerExits);
     fs.rmSync(root, { recursive: true, force: true });
   }
   vi.restoreAllMocks();
 });
 async function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-routing-'));
-  const bridge = new WebSocketBridge({ workspaceDir: root, port: 0 }); resources.push({ root, bridge });
+  const bridge = new WebSocketBridge({ workspaceDir: root, port: 0 });
+  const workerExits = [];
+  resources.push({ root, bridge, workerExits });
   await new Promise(resolve => bridge._wss.on('listening', resolve));
   const url = `ws://127.0.0.1:${bridge._wss.address().port}`;
   const call = (ns, cmd, args = {}, profile) => callLocalCommand(ns, cmd, args, { url, profile });
@@ -69,7 +73,7 @@ async function setup() {
     const result = new Promise(resolve => ws.on('message', data => { const message = JSON.parse(String(data)); if (message.id === id) { resolve(message); ws.close(); } }));
     ws.send(JSON.stringify({ ...msg, id })); return result;
   }
-  return { root, bridge, url, call, peer, rpc };
+  return { root, bridge, url, call, peer, rpc, workerExits };
 }
 
 it('rejects scoped cookie requests on v1 peers before dispatch and pins v2 requests to the capable peer', async () => {
@@ -207,11 +211,18 @@ it('rejects duplicate hello without replacement and runs Toolkit with zero or mu
 });
 
 it('pins child-worker extension calls and events to their starting context and caller', async () => {
-  const { bridge, call, peer } = await setup(); const a = await peer(), b = await peer();
+  const { bridge, call, peer, workerExits } = await setup(); const a = await peer(), b = await peer();
   const owners = [a, b].map(() => ({ readyState: 1, send: vi.fn() }));
   const controllers = [];
   const started = await Promise.all([a, b].map((p, index) => bridge._runInProfile({ browserProfile: p.contextId }, owners[index], async () => {
     const controller = bridge._generationWorkers; controllers.push(controller);
+    // Capture close at spawn: a finished IPC message removes the active session before close.
+    const fork = controller.forkProcess;
+    controller.forkProcess = (...args) => {
+      const child = fork(...args);
+      workerExits.push(new Promise(resolve => child.once('close', resolve)));
+      return child;
+    };
     controller.workerScript = path.join(import.meta.dirname, 'fixtures/generation-worker-fixture.js');
     controller.reportDir = path.join(controller.store.rootDir, 'reports');
     return controller.start({ siteKey: 'example.com', goal: 'Read public example', input: { fixtureMode: 'extension' } });

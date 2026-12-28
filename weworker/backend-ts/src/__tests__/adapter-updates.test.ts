@@ -53,6 +53,32 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }) })
 
+it('keeps the selected root archive byte-for-byte through validation and Passport handoff', async () => {
+  const input = await feed().download()
+  const original = Buffer.from(input)
+  const { createAdapterHubPublisher } = await import('../adapter-hub-publisher.js')
+  const request = vi.fn<typeof fetch>()
+  const publisher = createAdapterHubPublisher(service, request)
+  const pending = publisher.preview(input)
+  input.fill(0) // caller cannot change the preview while the ZIP is being validated
+  const preview = await pending
+  const staged = publisher.takeSessionPackage(preview.upload_id)
+  expect(staged.bytes.equals(original)).toBe(true)
+  expect(staged.sha256).toBe('sha256:' + createHash('sha256').update(original).digest('hex'))
+  expect(() => publisher.takeSessionPackage(preview.upload_id)).toThrow()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('still rejects unvalidated files and missing commands in a root archive', async () => {
+  const extra = files('1.0.0')
+  extra.set('unexpected.txt', 'fixture')
+  const missing = files('1.0.0')
+  missing.delete('extension/commands/list.js')
+  for (const pkg of [extra, missing]) {
+    await expect(prepareAdapterPublishPackage(await feed(pkg).download())).rejects.toThrow()
+  }
+})
+
 it('previews a wrapped ZIP and an installed Adapter as the same publishable package', async () => {
   const pkg = files('1.0.0')
   const wrapped = new Map([...pkg].map(([name, data]) => [`fixture/${name}`, data]))

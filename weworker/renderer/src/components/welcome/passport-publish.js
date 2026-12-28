@@ -2,6 +2,17 @@
 // acknowledges a decision. Either can settle first, but neither alone is success.
 const CANCELED = '已取消发布。'
 const LOST = '发布确认未被接受。请检查 AdapterHub 中的版本后重新选择 Adapter。'
+const publishErrors = new Map([
+  ['VERSION_CONFLICT', 'AdapterHub 已有相同版本，但包内容不同。请核对原包；如需发布修改，请递增版本号。'],
+  ['DOWNGRADE_BLOCKED', 'AdapterHub 已有更新版本，不允许降级。请检查版本号。'],
+  ['LOGIN_REQUIRED', 'AdapterHub 登录已失效，请重新登录后再选择 Adapter。'],
+  ['FORBIDDEN', '当前账号没有发布此 Adapter 的权限，请联系归属人或管理员。'],
+  ['UNSUPPORTED_ICON', '当前 AdapterHub 不支持包根目录的图标（icon.png 或 icon.svg）。请使用兼容包或联系管理员升级。'],
+  ['UNSUPPORTED_GUIDANCE', '当前 AdapterHub 不支持包根目录的 guidance.md。请使用兼容包或联系管理员升级。'],
+  ['INVALID_PACKAGE', 'AdapterHub 拒绝了此包，请检查包结构及兼容性。'],
+  ['PREFLIGHT_FAILED', '发布预检未通过，未上传文件。请检查账号权限及版本后重新选择 Adapter。'],
+  ['NOT_SENT', '未能完成发布准备，未上传文件。请检查网络并重新选择 Adapter。'],
+])
 
 export class ConfirmationError extends Error {}
 
@@ -66,7 +77,14 @@ export async function publishConfirmedHubPreview(api, preview, signal, showRevie
     started = true
     const publish = async () => {
       let uploaded
-      try { uploaded = await api.publishAdapterHubWithSession(id) } catch (failure) {
+      try {
+        uploaded = await api.publishAdapterHubWithSession(id)
+        if (uploaded?.ok === false) {
+          const message = publishErrors.get(uploaded.code)
+          if (message) throw new ConfirmationError(message)
+          throw new Error('Unknown Passport failure')
+        }
+      } catch (failure) {
         // In particular, a declined publish can be canceled before its ack arrives.
         if (ack) await ack
         throw failure

@@ -6,8 +6,20 @@ const PARTITION = 'persist:weworker-adapterhub-passport'
 const CANCELED = '已取消发布。'
 const BUSY = '请先完成当前 AdapterHub 操作。'
 const CONFIG = 'AdapterHub 登录配置无效。'
-class PassportError extends Error {}
-const fail = message => { throw new PassportError(message) }
+class PassportError extends Error {
+  constructor(message, code) { super(message); this.code = code }
+}
+const fail = (message, code) => { throw new PassportError(message, code) }
+
+// Electron drops custom fields on rejected invokes. Only send fixed codes across
+// IPC, never a raw Hub response, login URL or exception message.
+export async function publishForRenderer(publisher, id) {
+  try { return await publisher.run(id) }
+  catch (error) {
+    if (error instanceof PassportError && error.code) return { ok: false, code: error.code }
+    throw error
+  }
+}
 
 // Only build configuration supplies the two allowlists. An HTTP Hub/Passport
 // URL by itself does NOT opt a public deployment into cleartext credentials.
@@ -121,9 +133,18 @@ export function createHubPassport({ BrowserWindow, session, base, loginOrigins =
       signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
     })
     if (!response.ok || response.redirected) {
-      if (response.status === 401) fail('AdapterHub 登录已失效。')
-      if (response.status === 403) fail('当前账号没有发布权限。')
-      if (response.status === 409) fail('版本冲突，请检查后重试。')
+      if (response.status === 401) fail('AdapterHub 登录已失效。', 'LOGIN_REQUIRED')
+      if (response.status === 403) fail('当前账号没有发布权限。', 'FORBIDDEN')
+      if (response.status === 409) fail('版本冲突，请检查后重试。', 'VERSION_CONFLICT')
+      if (response.status === 400 && path === 'adapters' && !response.redirected) {
+        const data = await response.json().catch(() => null)
+        const message = data?.error?.message
+        if (message === 'Unexpected package root entry: guidance.md') fail('不支持发布说明文件。', 'UNSUPPORTED_GUIDANCE')
+        if (message === 'Unexpected package root entry: icon.png' || message === 'Unexpected package root entry: icon.svg') {
+          fail('不支持图标文件。', 'UNSUPPORTED_ICON')
+        }
+        fail('AdapterHub 拒绝了此包。', 'INVALID_PACKAGE')
+      }
       fail('AdapterHub 请求未成功。')
     }
     return response.json()
@@ -199,9 +220,14 @@ export function createHubPassport({ BrowserWindow, session, base, loginOrigins =
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [meta] }),
       })
       const item = preflight?.items?.[0]
-      if (!item || preflight.authorized !== true || preflight.items.length !== 1 || item.name !== name ||
-          item.version !== version || item.canManage !== true || !['publishable', 'duplicate'].includes(item.status)) {
-        fail('发布预检未通过，请检查账号权限及版本。')
+      if (!Array.isArray(preflight?.items) || preflight.items.length !== 1 || item?.name !== name || item.version !== version) {
+        fail('发布预检返回信息不匹配。', 'PREFLIGHT_FAILED')
+      }
+      if (item.status === 'forbidden') fail('当前账号没有发布权限。', 'FORBIDDEN')
+      if (item.status === 'conflict') fail('发布预检发现同版本包内容不同。', 'VERSION_CONFLICT')
+      if (item.status === 'downgrade-blocked') fail('发布预检不允许降级。', 'DOWNGRADE_BLOCKED')
+      if (preflight.authorized !== true || item.canManage !== true || !['publishable', 'duplicate'].includes(item.status)) {
+        fail('发布预检未通过，请检查账号权限及版本。', 'PREFLIGHT_FAILED')
       }
       signal.throwIfAborted()
       if (await untilAborted(confirm({ userid }, { name, version }, signal, uploadId), signal) !== true) fail(CANCELED)
@@ -222,7 +248,8 @@ export function createHubPassport({ BrowserWindow, session, base, loginOrigins =
     } catch (error) {
       if (signal.aborted) throw signal.reason
       if (error instanceof PassportError) throw error
-      fail(flow.dispatched ? '无法确认发布结果，请在 AdapterHub 查看。' : 'AdapterHub 操作未完成，请重试。')
+      if (!flow.dispatched) fail('AdapterHub 操作未完成，请重试。', 'NOT_SENT')
+      fail('无法确认发布结果，请在 AdapterHub 查看。')
     } finally {
       owner.removeListener('closed', cancelFlow)
       contents.removeListener('destroyed', cancelFlow)

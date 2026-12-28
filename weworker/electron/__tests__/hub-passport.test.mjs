@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { createHubPassport, readPackagedHubPassportProfile, readSessionPackage } from '../hub-passport.js'
+import { createHubPassport, publishForRenderer, readPackagedHubPassportProfile, readSessionPackage } from '../hub-passport.js'
 
 const base = 'https://hub.example.com/adapterhub'
 const passport = 'https://login.example.com'
@@ -251,6 +251,39 @@ test('refused or mismatched preflight, invalid package and wrong digest fail bef
     const f = fixture({ config: { takePackage: () => ({ ...pkg, ...changes }) } })
     await assert.rejects(f.run('id'), /发布包/); assert.equal(f.calls.length, 1)
   }
+})
+
+test('preflight rejection returns only a controlled code without confirming or sending bytes', async () => {
+  for (const [status, code] of [['conflict', 'VERSION_CONFLICT'], ['forbidden', 'FORBIDDEN'],
+    ['downgrade-blocked', 'DOWNGRADE_BLOCKED'], ['invalid', 'PREFLIGHT_FAILED']]) {
+    const item = { ...meta, status, canManage: status !== 'forbidden', reason: 'private diagnostic' }
+    const f = fixture({ respond: url => asJSON(url.endsWith('preflight') ? { authorized: false, items: [item] } : user) })
+    assert.deepEqual(await publishForRenderer(f, 'id'), { ok: false, code })
+    assert.equal(f.confirmations.length, 0)
+    assert.equal(f.calls.length, 2)
+    assert.equal(f.refreshes, 0)
+  }
+})
+
+test('Hub package errors use allowlisted codes, never raw server text or retries', async () => {
+  for (const [file, code] of [['icon.png', 'UNSUPPORTED_ICON'], ['icon.svg', 'UNSUPPORTED_ICON'],
+    ['guidance.md', 'UNSUPPORTED_GUIDANCE'], ['icon.png private diagnostic', 'INVALID_PACKAGE']]) {
+    const f = fixture({ respond: url => url === api + 'adapters'
+      ? Response.json({ error: { code: 'INVALID_PACKAGE', message: `Unexpected package root entry: ${file}` } }, { status: 400 })
+      : asJSON(url.endsWith('preflight') ? ready : user) })
+    assert.deepEqual(await publishForRenderer(f, 'id'), { ok: false, code })
+    assert.equal(f.calls.length, 4)
+    assert.equal(f.refreshes, 0)
+  }
+})
+
+test('a lost receipt after dispatch remains uncertain and is not retried', async () => {
+  const f = fixture({ respond: url => {
+    if (url === api + 'adapters') throw new Error('private diagnostic')
+    return asJSON(url.endsWith('preflight') ? ready : user)
+  } })
+  await assert.rejects(publishForRenderer(f, 'id'), /无法确认发布结果/)
+  assert.equal(f.calls.length, 4)
 })
 
 test('preflight duplicate is confirmed and refreshed without retransmitting the package', async () => {

@@ -116,6 +116,39 @@ test('desktop confirm sends only the staged ID, waits for explicit confirmation 
   assert.deepEqual(requests, [])
 })
 
+for (const [code, message] of [
+  ['VERSION_CONFLICT', /相同版本.*包内容不同/], ['PREFLIGHT_FAILED', /预检未通过/],
+  ['LOGIN_REQUIRED', /登录已失效/], ['FORBIDDEN', /没有发布此 Adapter 的权限/],
+  ['UNSUPPORTED_ICON', /icon\.png/], ['UNSUPPORTED_GUIDANCE', /guidance\.md/],
+  ['INVALID_PACKAGE', /拒绝了此包/], ['unexpected', /无法确认 Passport 发布结果/],
+]) {
+  test(`Passport ${code} shows a safe diagnostic rather than a receipt`, async () => {
+    await render()
+    await click('下一步')
+    if (code.startsWith('UNSUPPORTED_') || code === 'INVALID_PACKAGE') {
+      await act(async () => listener(challenge))
+      await click('确认发布')
+    }
+    await act(async () => pending.resolve({ ok: false, code, message: 'private diagnostic' }))
+    assert.match(document.querySelector('[role="alert"]').textContent, message)
+    assert.doesNotMatch(document.body.textContent, /private diagnostic|上传成功/)
+    assert.equal(published.mock.callCount(), 0)
+    assert.equal(button('确认发布'), undefined)
+    assert.deepEqual(requests, [])
+  })
+}
+
+test('Passport duplicate refreshes the catalog and reports an existing version', async () => {
+  await render()
+  await click('下一步')
+  await act(async () => listener(challenge))
+  await click('确认发布')
+  await act(async () => pending.resolve({ ...receipt, duplicate: true }))
+  assert.match(document.querySelector('[role="status"]').textContent, /该版本已存在：demo 1\.2\.0/)
+  assert.equal(published.mock.callCount(), 1)
+  assert.deepEqual(requests, [])
+})
+
 for (const [label, settle] of [
   ['failure', () => pending.reject(new Error('private diagnostic'))],
   ['Passport login canceled', () => pending.reject(new Error('已取消发布。'))],
