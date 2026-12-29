@@ -559,7 +559,7 @@ export class ExplorationService {
       if (signal.aborted) return;
       await this.checkTab(run);
       if (signal.aborted) return;
-      const found = extractExplorationEvidence(capture, run.origin, run.allowedOrigins || []);
+      const found = extractExplorationEvidence(capture, run.origin, run.allowedOrigins || [], { browserCapture: true });
       run.candidates = [...new Map([...run.candidates, ...found].map(item => [item.id, item])).values()].slice(-100);
       this.update(run, 'evidence_ready', found.length ? 'Structural evidence collected; calling agent may select APIs.' : 'No usable evidence from permitted origins; interact with the page and collect again.');
     });
@@ -574,7 +574,13 @@ export class ExplorationService {
     if (run.mode === 'http' && (!proposedPlan?.tools?.length || proposedPlan.tools.some(tool => !['PUBLIC_API', 'AUTH_API'].includes(tool?.strategy) || tool.sourcePageId))) throw fail('HTTP_PLAN_REQUIRED', 'Host tasks require an explicit PUBLIC_API/AUTH_API plan bound to actual HTTP evidence.');
     if (repair && (!proposedPlan || typeof proposedPlan !== 'object')) throw fail('INVALID_PLAN', 'Repair requires an explicit plan naming existing command IDs and current source indexes.');
     const candidates = run.candidates.filter(item => analyzeApiCandidate(item).eligible);
-    if (!candidates.length && !proposedPlan?.tools?.some(tool => tool?.sourcePageId || tool?.risk === 'write')) throw fail('NO_READ_EVIDENCE', 'Collect a successful read query or observe a page source before generating.');
+    if (!candidates.length && !proposedPlan?.tools?.some(tool => tool?.sourcePageId || tool?.risk === 'write')) {
+      const reasons = [...new Set(run.candidates.flatMap(item => analyzeApiCandidate(item).reasons))];
+      throw fail('NO_READ_EVIDENCE', `No eligible read API (${reasons.join(', ') || 'no captures'}). Inspect exploration.analyze before retrying. Collect fresh evidence or bind an observed page via sourcePageId.`);
+    }
+    if (!proposedPlan && candidates.length && candidates.every(item => item.method === 'POST')) {
+      throw fail('STRATEGY_PLAN_REQUIRED', 'POST queries require an explicit plan with sourceApiIndexes and a readReason.');
+    }
     if (!proposedPlan && candidates.length && candidates.every(item => new URL(item.url).pathname.includes(':id'))) throw fail('PATH_PLAN_REQUIRED', 'Dynamic endpoints need an explicit plan with pathParameters and authored verification cases.');
     if (!proposedPlan && (run.pageSources?.length || !candidates.some(item => analyzeApiCandidate(item).verdict === 'likely_data'))) throw fail('STRATEGY_PLAN_REQUIRED', 'Use exploration.analyze and choose an explicit plan when page alternatives exist or target API data is uncertain.');
     // Keep original evidence indexes stable for agent-authored plans.

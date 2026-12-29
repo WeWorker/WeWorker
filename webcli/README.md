@@ -2,6 +2,8 @@
 
 连接 AI 工具与网站 Adapter 的统一命令行入口。
 
+浏览器探索可将已成功返回 JSON 的 `queryItems`、`getItemRatio` 等驼峰命名 POST 作为候选。先用 `exploration.analyze` 核对 `eligible` 和 `reasons`，确认只读语义后在生成计划中指定 `sourceApiIndexes` 和 `readReason`。旧任务可在页面重新查询后执行 `exploration.collect` 更新证据。此规则不授权 HTTP 探索主动发送未知 POST。
+
 静态验证与历史证据使用 `adapter verify`；legacy/Toolkit 用 `--runtime` 明确选择，固定 Git 子包用 `adapter source` 审阅后显式安装。普通验证不执行工具、不产生真实写，完整契约见 [U01 验证与诊断](../docs/opencli_u01_verification.md)。
 
 上传前加密检测、解密复查及 PowerShell URL 参数传递见 [上传准备说明](../docs/upload-preparation.md)。

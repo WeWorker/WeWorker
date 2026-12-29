@@ -345,6 +345,51 @@ it('shares tab leases with browser commands and holds cancellation leases until 
   finish(capture); await f.service.jobs.get(retry.data.taskId);
 });
 
+it('recovers a captured camelCase POST with fresh evidence and requires an authored read plan', async () => {
+  const f = setup(); const original = f.requestExtension.getMockImplementation();
+  const entry = { url: 'https://example.com/api/queryItemGroups', method: 'POST', status: 200,
+    requestBody: '{"group":"example"}', responsePreview: '{"items":[{"id":1}]}' };
+  f.requestExtension.mockImplementation(message => {
+    if (message.type === 'exploration_capture_passive') return { entries: [{ ...entry, requestBody: '{"op":"unknown"}' }] };
+    if (message.type === 'browser_network') return { entries: [entry,
+      { ...entry, url: 'https://example.com/api/getItemRatio', requestBody: 'group=example' }] };
+    return original(message);
+  });
+  const taskId = await start(f.service);
+  const call = (action, args) => f.service.execute(action, { taskId, ...args });
+  expect((await call('generate')).error).toMatchObject({ code: 'NO_READ_EVIDENCE',
+    message: expect.stringContaining('read_semantics_not_established') });
+  await call('collect'); await f.service.jobs.get(taskId);
+  expect((await call('analyze')).data.candidates.map(item => item.eligible)).toEqual([true, true]);
+  expect((await call('generate')).error.code).toBe('STRATEGY_PLAN_REQUIRED');
+  const tools = [0, 1].map(i => ({ name: 'lookup_' + i, risk: 'read', sourceApiKind: 'list', sourceApiIndexes: [i] }));
+  expect((await call('generate', { plan: { tools } })).error.code).toBe('INVALID_PLAN');
+  for (const tool of tools) tool.readReason = 'Read observed group data without changes.';
+  expect((await call('generate', { plan: { tools } })).data.toolNames).toHaveLength(2);
+});
+
+it('limits new query hints to successful browser reads with an unambiguous terminal action', () => {
+  const origin = 'https://example.org';
+  const risk = (action, extra = {}, browserCapture = true) => extractExplorationEvidence({ entries: [{
+    url: origin + '/' + action, method: 'POST', status: 200, requestBody: '{}', responsePreview: '{"items":[]}', ...extra,
+  }] }, origin, [], { browserCapture })[0].risk.level;
+  for (const verb of ['query', 'get', 'list', 'search', 'find', 'fetch', 'read']) {
+    expect(risk(verb + 'Items')).toBe('read');
+  }
+  for (const action of ['sendStatusNotification', 'changePageSettings', 'runJob', 'getAndSetValue',
+    'queryItemsAndSendMessage', 'getItems/runJob', 'telemetry/queryItems', 'queryItems?operation=delete']) {
+    expect(risk(action), action).not.toBe('read');
+  }
+  expect(risk('updateGuideTime')).toBe('write');
+  expect(risk('queryItems', {}, false)).toBe('unknown');
+  for (const extra of [{ status: 403 }, { responsePreview: '<html>' }, { requestBodyTruncated: true },
+    { requestBody: 'action=delete' }, { requestBody: '{"op":"delete"}' }, { requestBody: '{"_method":"PATCH"}' },
+    { requestBody: '{"params":{"action":"send"}}' }, { requestBody: 'params%5Bop%5D=send' },
+    { requestBody: '{"query":"mutation { removeItem }"}' }]) {
+    expect(risk('queryItems', extra), JSON.stringify(extra)).not.toBe('read');
+  }
+});
+
 it('generates more than two authored queries with JSON/form POST and rejects mutation or unresolved GraphQL', async () => {
   const f = setup(); const original = f.requestExtension.getMockImplementation();
   f.requestExtension.mockImplementation(message => message.type === 'exploration_capture_passive' ? { entries: [
