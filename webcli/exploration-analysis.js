@@ -38,8 +38,11 @@ export function analyzeApiCandidate(candidate, index) {
   const executable = candidate.method === 'GET' || (candidate.method === 'POST' && ['json', 'form'].includes(candidate.requestEvidence?.bodyKind));
   if (!executable) reasons.push('request_method_or_body_not_supported');
   const eligible = ['likely_data', 'maybe_data'].includes(verdict) && candidate.risk?.level === 'read' && executable;
+  const draftOnly = candidate.postReviewRequired === true && candidate.method === 'POST'
+    && candidate.risk?.level === 'unknown' && executable && ['likely_data', 'maybe_data'].includes(verdict);
   return { id: candidate.id, sourceApiIndex: index, url: candidate.url, method: candidate.method, status: candidate.status,
     verdict, reasons, samplePaths: paths, eligible, strategy: null,
+    ...(draftOnly ? { draftOnly, requiresConfirmation: true, requestKeys: candidate.requestEvidence.bodyKeys } : {}),
     ...(eligible ? { strategyCandidates: ['PUBLIC_API', 'COOKIE_API', 'AUTH_API', 'EXTENSION_API', 'PAGE_FETCH'], needsExecutionAssessment: true } : {}),
     ...(candidate.risk?.level === 'write' ? { writeEligible: ['POST', 'PUT', 'PATCH', 'DELETE'].includes(candidate.method)
       && (candidate.declared === true || (candidate.status >= 200 && candidate.status < 300)), declaredOnly: candidate.declared === true } : {}),
@@ -86,7 +89,11 @@ export function analyzeExploration(run, capabilities = []) {
   if (hasBlocked) nextActions.push({ action: 'inspect_access', automaticFallback: false, reason: 'Observed 401/403 is not evidence that DOM or another endpoint is authorized; inspect the intended source and current session.' });
   if (!auth && pages.some(item => item.available)) nextActions.push({ action: run.draft ? 'exploration.draft-read' : 'exploration.generate', reason: 'Observed DOM/state or query sources are available. Choose the source matching the target and document its limitations.' });
   if (!auth && candidates.some(item => item.eligible)) nextActions.push({ action: run.draft ? 'exploration.draft-read' : 'exploration.generate', reason: 'Inspect candidate fields and authored verification cases. Browser traffic alone does not prove a public or official API contract.' });
-  if (!pages.length && !candidates.some(item => item.eligible || item.writeEligible)) nextActions.push(run.mode === 'http'
+  if (!auth && !run.draft && candidates.some(item => item.draftOnly)) nextActions.push({
+    action: 'exploration.generate', automaticFallback: false,
+    reason: 'Assess the initiating page action, request fields and response structure. Only propose a read with a specific readReason if no side effect is expected. Obtain explicit user confirmation before validation.'
+  });
+  if (!pages.length && !candidates.some(item => item.eligible || item.writeEligible || item.draftOnly)) nextActions.push(run.mode === 'http'
     ? { action: 'exploration.request', reason: 'Choose a documented or known read endpoint and collect an actual HTTP response; declarations alone cannot be generated.' }
     : { action: 'browser.state', reason: 'No supported data source is established. Inspect visible content or public page state, then observe it.' });
   const selected = (run.plan?.tools || []).map(tool => ({ name: tool.name, strategy: tool.strategy || 'PAGE_FETCH',

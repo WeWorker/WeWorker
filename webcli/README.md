@@ -2,6 +2,8 @@
 
 连接 AI 工具与网站 Adapter 的统一命令行入口。
 
+浏览器探索中，成功返回 JSON 的未知 POST（如 `/menu/tree`）可能标为 `draftOnly`。用 `exploration.analyze` 核对触发操作与字段，明确只读依据 `readReason` 后可生成草稿。填写测试用例，核对 `exploration.draft-read` 的 `postReview` 和代码，向用户说明参数和风险。经用户同意后用当前 `postReviewId` 和 `confirmed=true` 执行 `exploration.validate`，每次验证需重新确认。旧任务在页面重新查询后用 `exploration.collect` 更新证据。HTTP 探索主动请求限制不变。
+
 静态验证与历史证据使用 `adapter verify`；legacy/Toolkit 用 `--runtime` 明确选择，固定 Git 子包用 `adapter source` 审阅后显式安装。普通验证不执行工具、不产生真实写，完整契约见 [U01 验证与诊断](../docs/opencli_u01_verification.md)。
 
 上传前加密检测、解密复查及 PowerShell URL 参数传递见 [上传准备说明](../docs/upload-preparation.md)。
