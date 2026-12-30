@@ -25,14 +25,20 @@ function dispatchBranch(condition: string): string {
 describe.each([
   // The legacy profile-query branch is retired; retired-profile-route.test.ts
   // asserts it is no longer wired into server.ts.
-  ['deterministic query', 'message?.trim()'],
-  ['website exploration', 'exploration?.dispatch'],
-])('desktop %s dispatch', (_name, condition) => {
+  ['deterministic query', 'message?.trim()', false],
+  ['embedded deterministic query', 'message?.trim()', true],
+  ['website exploration', 'exploration?.dispatch', false],
+] as const)('desktop %s dispatch', (_name, condition, embedded) => {
   it.each((['ask', 'workspace', 'full'] as const).flatMap(mode =>
     [false, true].flatMap(webcliRouteEnabled => [false, true].map(generation => ({ mode, webcliRouteEnabled, generation }))),
   ))('respects $mode with WebCLI routing=$webcliRouteEnabled, generation=$generation', async ({ mode, webcliRouteEnabled, generation }) => {
     const dispatch = vi.fn(async () => true)
+    const tracked = vi.fn()
+    const createDesktopTrackedDispatch = vi.fn(() => tracked)
+    const desktopReadRoute = vi.fn(() => ({ cancelled: () => false }))
     const context = vm.createContext({
+      desktopEmbedded: async () => embedded, desktopRead: undefined,
+      desktopReadRoute, createDesktopTrackedDispatch,
       desktopPermission: resolveDesktopChatPermission(mode), dedicatedAgent: null,
       settings: { webcli_route_enabled: webcliRouteEnabled },
       // 生产派生的夹具镜像：webcliRouteEnabled && !dedicatedAgent(null) && !retryCompaction(false) && full|workspace
@@ -60,5 +66,12 @@ describe.each([
     // query/exploration dispatch has no operation confirmation callback.
     const skip = generation || mode === 'ask' || (condition === 'exploration?.dispatch' && webcliRouteEnabled)
     expect(dispatch).toHaveBeenCalledTimes(skip ? 0 : 1)
+    expect(desktopReadRoute).toHaveBeenCalledTimes(embedded && !skip ? 1 : 0)
+    expect(createDesktopTrackedDispatch).toHaveBeenCalledTimes(embedded && !skip && webcliRouteEnabled ? 1 : 0)
+    if (embedded && !skip) {
+      expect(desktopReadRoute).toHaveBeenCalledWith(context.abortController.signal, webcliRouteEnabled ? tracked : undefined)
+      if (webcliRouteEnabled) expect(createDesktopTrackedDispatch).toHaveBeenCalledWith(
+        context.workId, context.turnId, context.abortController.signal, true)
+    }
   })
 })
