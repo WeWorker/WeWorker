@@ -49,6 +49,8 @@ if (-not $prepared.ok) { throw '准备失败，先处理歧义或版本冲突' }
 
 ## 相关 API 候选必须先核查
 
+若 exploration.analyze 返回 draftOnly，结合触发请求的页面操作、参数、响应结构核对是否只查询。遇到写操作走写入流程，无法排除副作用时先向用户说明风险。可为拟议的查询填写具体 readReason、绑定单一 sourceApiIndexes 并生成草稿。编写验证用例后用 exploration.draft-read 读取 postReview，核对实际代码，向用户展示接口、用途、脱敏参数、执行次数及潜在影响。只有用户明确同意本次调用后才可将 postReviewId 和 confirmed=true 传给 exploration.validate。修改或重试需重新审阅确认，不自动重放，不确定结果时先核查效果。安装另行确认。
+
 对本次需要开发的操作，只要捕获的请求或响应结构可能覆盖目标，就进入 API 核查；不要求 input.json 已有回放结果。结构观察是进入验证的输入，不能直接作为交付证明，也不能因“尚未验证”而跳过验证。已有可复用命令满足需求、用户明确指定页面实现时可直接按该选择继续；本轮新写的页面草稿跑通不属于已有能力复用。
 
 1. 先读取 `webcli skills read webcli-api-exploration` 和 `webcli call exploration.help`，选择明确的 profile/tabId，按下述流程 import，再 analyze/evidence。核查候选参数、鉴权来源、组织/项目上下文和业务返回；需要补证据时在当前授权范围内观察页面或网站公开请求封装，不猜测凭据，不要求用户另开一轮探索才能继续。

@@ -62,6 +62,22 @@ const diagnosticHints = {
   TOOL_TIMEOUT: ['transport', 'Inspect runtime availability and request timing; do not repeatedly change output assertions.'],
 };
 
+function postReview(run) {
+  // Bind to the generated snapshot, independent of later network captures.
+  return (run.plan?.tools || []).flatMap(tool => {
+    if (tool.sourcePageId || tool.risk !== 'read') return [];
+    const source = run.memory?.listApiCandidates?.[tool.sourceApiIndexes?.[0]];
+    if (!source?.postReviewRequired) return [];
+    const name = run.siteKey + '.' + tool.name.replace(/_/g, '-');
+    return [{ name, method: source.method, url: source.url, readReason: tool.readReason,
+      cases: clone(run.verification?.[name] || []) }];
+  });
+}
+
+function postReviewId(run, draftHash) {
+  return hash(canonical({ taskId: run.taskId, sequence: run.sequence, draftHash, requests: postReview(run) }));
+}
+
 /** Owned by the existing Bridge. No desktop Backend, Python, or model credentials. */
 export class ExplorationService {
   constructor({ rootDir, paths, mode = 'browser', readOnly = false, requestExtension, capabilities = () => ({ connected: false, capabilities: [] }),
@@ -476,7 +492,12 @@ export class ExplorationService {
       return { file, hash: hash(args.content) };
     }
     if (command === 'draft-read') {
-      if (args.file === undefined) return { files: run.draftFiles, draftHash: explorationDraftHash(run), helperContract, revision: (run.revisions?.length || 0) + 1, ...(run.repairScope ? { editableFiles: run.editableFiles } : {}) };
+      if (args.file === undefined) {
+        const draftHash = explorationDraftHash(run), requests = postReview(run);
+        return { files: run.draftFiles, draftHash, helperContract, revision: (run.revisions?.length || 0) + 1,
+          ...(requests.length ? { postReview: requests, postReviewId: postReviewId(run, draftHash) } : {}),
+          ...(run.repairScope ? { editableFiles: run.editableFiles } : {}) };
+      }
       const file = textArg(args.file, 'file', 200);
       if (!run.draftFiles.includes(file)) throw fail('INVALID_ARGUMENT', 'File is not in this draft.');
       const content = fs.readFileSync(assertManagedFile(run.draft.adapterDir, file));
@@ -494,7 +515,7 @@ export class ExplorationService {
       this.update(run, 'draft', 'Draft edited; validate again.');
       return { file, hash: hash(args.content) };
     }
-    if (command === 'validate') return this.validate(run);
+    if (command === 'validate') return this.validate(run, args);
     if (command === 'review') {
       this.assertValidated(run);
       run.review = describeGeneratedInstall(run.draft, { paths: this.paths });
@@ -559,7 +580,7 @@ export class ExplorationService {
       if (signal.aborted) return;
       await this.checkTab(run);
       if (signal.aborted) return;
-      const found = extractExplorationEvidence(capture, run.origin, run.allowedOrigins || []);
+      const found = extractExplorationEvidence(capture, run.origin, run.allowedOrigins || [], { browserCapture: true });
       run.candidates = [...new Map([...run.candidates, ...found].map(item => [item.id, item])).values()].slice(-100);
       this.update(run, 'evidence_ready', found.length ? 'Structural evidence collected; calling agent may select APIs.' : 'No usable evidence from permitted origins; interact with the page and collect again.');
     });
@@ -573,8 +594,17 @@ export class ExplorationService {
     }
     if (run.mode === 'http' && (!proposedPlan?.tools?.length || proposedPlan.tools.some(tool => !['PUBLIC_API', 'AUTH_API'].includes(tool?.strategy) || tool.sourcePageId))) throw fail('HTTP_PLAN_REQUIRED', 'Host tasks require an explicit PUBLIC_API/AUTH_API plan bound to actual HTTP evidence.');
     if (repair && (!proposedPlan || typeof proposedPlan !== 'object')) throw fail('INVALID_PLAN', 'Repair requires an explicit plan naming existing command IDs and current source indexes.');
-    const candidates = run.candidates.filter(item => analyzeApiCandidate(item).eligible);
-    if (!candidates.length && !proposedPlan?.tools?.some(tool => tool?.sourcePageId || tool?.risk === 'write')) throw fail('NO_READ_EVIDENCE', 'Collect a successful read query or observe a page source before generating.');
+    const candidates = run.candidates.filter(item => {
+      const analysis = analyzeApiCandidate(item);
+      return analysis.eligible || (run.mode !== 'http' && analysis.draftOnly);
+    });
+    if (!candidates.length && !proposedPlan?.tools?.some(tool => tool?.sourcePageId || tool?.risk === 'write')) {
+      const reasons = [...new Set(run.candidates.flatMap(item => analyzeApiCandidate(item).reasons))];
+      throw fail('NO_READ_EVIDENCE', `No eligible read API (${reasons.join(', ') || 'no captures'}). Inspect exploration.analyze before retrying. Collect fresh evidence or bind an observed page via sourcePageId.`);
+    }
+    if (!proposedPlan && candidates.length && candidates.every(item => item.method === 'POST')) {
+      throw fail('STRATEGY_PLAN_REQUIRED', 'POST queries require an explicit plan with sourceApiIndexes and a readReason.');
+    }
     if (!proposedPlan && candidates.length && candidates.every(item => new URL(item.url).pathname.includes(':id'))) throw fail('PATH_PLAN_REQUIRED', 'Dynamic endpoints need an explicit plan with pathParameters and authored verification cases.');
     if (!proposedPlan && (run.pageSources?.length || !candidates.some(item => analyzeApiCandidate(item).verdict === 'likely_data'))) throw fail('STRATEGY_PLAN_REQUIRED', 'Use exploration.analyze and choose an explicit plan when page alternatives exist or target API data is uncertain.');
     // Keep original evidence indexes stable for agent-authored plans.
@@ -595,6 +625,11 @@ export class ExplorationService {
         continue;
       }
       const candidate = run.candidates[tool.sourceApiIndexes?.[0]];
+      if (Array.isArray(tool.sourceApiIndexes) && tool.sourceApiIndexes.some(index => run.candidates[index]?.postReviewRequired)
+        && (tool.sourceApiIndexes.length !== 1 || tool.risk !== 'read')) {
+        throw fail('INVALID_PLAN', 'Bind one observed POST per proposed read.');
+      }
+      if (candidate?.postReviewRequired && !Array.isArray(tool.sourceApiIndexes)) throw fail('INVALID_PLAN', 'Expected an array of API indexes.');
       if (tool.risk === 'write') {
         if (tool.sourceApiKind !== 'action' || (!isHttpStrategy(tool.strategy) && !['PAGE_FETCH', 'UI_SELECTOR'].includes(tool.strategy)) || tool.sourceApiIndexes?.length !== 1 || !candidate || candidate.risk?.level !== 'write'
           || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(candidate.method)
@@ -706,7 +741,17 @@ export class ExplorationService {
     return pkg;
   }
 
-  validate(run) {
+  validate(run, args = {}) {
+    const pending = postReview(run);
+    const reviewedHash = pending.length ? explorationDraftHash(run) : null;
+    if (pending.length) {
+      for (const { name, cases } of pending) {
+        if (!cases.length) throw fail('VERIFICATION_REQUIRED', 'Author explicit cases for ' + name + ' before reviewing POST execution.');
+      }
+      if (args.confirmed !== true && args.confirmed !== 'true') throw fail('CONFIRMATION_REQUIRED',
+        'Unresolved POST. Read draft-read and verification-read, show the user the endpoints, reasons, arguments and possible effects. Only after their explicit consent pass confirmed=true and postReviewId from draft-read.');
+      if (args.postReviewId !== postReviewId(run, reviewedHash)) throw fail('STALE_DRAFT', 'Review the current draft and verification cases again before confirming.');
+    }
     for (const tool of run.plan?.tools || []) {
       const source = run.pageSources?.find(item => item.id === tool.sourcePageId)?.source;
       if (source?.mode === 'workflow') {
@@ -780,6 +825,7 @@ export class ExplorationService {
         }
       }
       const readDraft = { ...run.draft, toolNames: run.draft.toolNames.filter(name => !writes.includes(name)) };
+      if (reviewedHash && reviewedHash !== explorationDraftHash(run)) throw fail('STALE_DRAFT', 'POST draft changed before validation.');
       const runtime = readDraft.toolNames.length ? await this.runtimeValidator({ run: this.facade(run), draft: readDraft, signal, plan: run.plan, memory: run.memory, validation: run.validation, verification: run.verification })
         : { passed: true, executionSummary: { attempted: 0, passed: 0, failed: 0, skipped: 0 } };
       if (signal.aborted) return;

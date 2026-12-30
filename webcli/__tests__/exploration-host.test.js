@@ -125,6 +125,7 @@ it('rejects writes, unresolved POST and credential query inputs before dispatch;
     { url: f.origin + '/delete', method: 'GET' }, { url: f.origin + '/list', method: 'DELETE' },
     { url: f.origin + '/items', method: 'POST', json: { id: '007' } }, { url: f.origin + '/list?operation=delete' },
     { url: f.origin + '/search', method: 'POST', json: { action: 'delete' } },
+    { url: f.origin + '/queryItems', method: 'POST', json: { page: 1 } },
     { url: f.origin + '/graphql', method: 'POST', json: { query: 'mutation { removeItem { id } }' } },
   ]) expect((await f.call('request', { request, reason: 'Example read request' })).error.code).toBe('READ_ONLY_REQUIRED');
   expect((await f.call('request', { request: { url: f.origin + '/list?token=example-placeholder' }, reason: 'Example' })).error.code).toBe('CREDENTIAL_INPUT_DENIED');

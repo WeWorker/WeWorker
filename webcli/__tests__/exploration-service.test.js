@@ -345,6 +345,73 @@ it('shares tab leases with browser commands and holds cancellation leases until 
   finish(capture); await f.service.jobs.get(retry.data.taskId);
 });
 
+it('drafts observed POSTs after recollection and gates execution on current cases and user consent', async () => {
+  const f = setup(); const original = f.requestExtension.getMockImplementation();
+  const entry = { url: 'https://example.com/api/queryItemGroups', method: 'POST', status: 200,
+    requestBody: '{"group":"example"}', responsePreview: '{"items":[{"id":1}]}' };
+  f.requestExtension.mockImplementation(message => {
+    if (message.type === 'exploration_capture_passive') return { entries: [{ ...entry, requestBody: '{"op":"unknown"}' }] };
+    if (message.type === 'browser_network') return { entries: [entry,
+      { ...entry, url: 'https://example.com/menu/tree', requestBody: 'group=example' }] };
+    return original(message);
+  });
+  const taskId = await start(f.service);
+  const call = (action, args) => f.service.execute(action, { taskId, ...args });
+  expect((await call('generate')).error).toMatchObject({ code: 'NO_READ_EVIDENCE',
+    message: expect.stringContaining('read_semantics_not_established') });
+  await call('collect'); await f.service.jobs.get(taskId);
+  const analysis = (await call('analyze')).data;
+  expect(analysis.candidates).toHaveLength(2);
+  for (const candidate of analysis.candidates) expect(candidate).toMatchObject({ eligible: false, draftOnly: true, requiresConfirmation: true });
+  expect((await call('generate')).error.code).toBe('STRATEGY_PLAN_REQUIRED');
+  const tools = [0, 1].map(i => ({ name: 'lookup_' + i, risk: 'read', sourceApiKind: 'list', sourceApiIndexes: [i] }));
+  expect((await call('generate', { plan: { tools } })).error.code).toBe('INVALID_PLAN');
+  for (const tool of tools) tool.readReason = 'Read observed group data without changes.';
+  const mixed = { ...tools[0], sourceApiIndexes: [0, 1] };
+  expect((await call('generate', { plan: { tools: [mixed] } })).error.code).toBe('INVALID_PLAN');
+  const generated = await call('generate', { plan: { tools } });
+  expect(generated.data.toolNames).toHaveLength(2);
+  const old = (await call('draft-read')).data.postReviewId;
+  expect((await call('validate')).error.code).toBe('VERIFICATION_REQUIRED');
+  for (const tool of generated.data.toolNames) {
+    const expectedHash = (await call('verification-read', { tool })).data.hash;
+    expect((await call('verification-write', { tool, expectedHash, cases: [
+      { id: 'group', args: { group: 'example' }, expect: { requiredPaths: ['data.items'] } },
+    ] })).ok).toBe(true);
+  }
+  const { postReviewId, postReview } = (await call('draft-read')).data;
+  expect(postReview[1]).toMatchObject({ url: 'https://example.com/menu/tree', cases: [{ args: { group: 'example' } }] });
+  expect(postReviewId).not.toBe(old);
+  expect((await call('validate', { postReviewId })).error.code).toBe('CONFIRMATION_REQUIRED');
+  expect((await call('validate', { confirmed: true, postReviewId: old })).error.code).toBe('STALE_DRAFT');
+  expect(f.runtimeValidator).not.toHaveBeenCalled();
+  f.runtimeValidator.mockResolvedValueOnce({ passed: true, executionSummary: { attempted: 2, passed: 2, failed: 0, skipped: 0 } });
+  expect((await call('validate', { confirmed: true, postReviewId })).ok).toBe(true);
+  await f.service.jobs.get(taskId);
+  expect(f.runtimeValidator).toHaveBeenCalledTimes(1);
+  expect((await call('get')).data.status).toBe('review_ready');
+  expect((await call('validate', { confirmed: true, postReviewId })).error.code).toBe('STALE_DRAFT');
+});
+
+it('keeps unknown POSTs out of automatic reads and excludes mutations from drafting', () => {
+  const origin = 'https://example.org';
+  const risk = (action, extra = {}, browserCapture = true) => extractExplorationEvidence({ entries: [{
+    url: origin + '/' + action, method: 'POST', status: 200, requestBody: '{}', responsePreview: '{"items":[]}', ...extra,
+  }] }, origin, [], { browserCapture })[0];
+  for (const action of ['queryItems', 'getItems', 'menu/tree', 'user/profile', 'order/history', 'product/catalog', 'execute']) {
+    expect(risk(action), action).toMatchObject({ risk: { level: 'unknown' }, postReviewRequired: true });
+  }
+  for (const action of ['updateSettings', 'sendStatusNotification', 'getAndSetValue', 'changePageSettings',
+    'queryItems?operation=delete', 'telemetry/events']) expect(risk(action).postReviewRequired, action).toBeUndefined();
+  expect(risk('queryItems', {}, false).postReviewRequired).toBeUndefined();
+  for (const extra of [{ status: 403 }, { responsePreview: '<html>' }, { requestBodyTruncated: true },
+    { requestBody: 'action=delete' }, { requestBody: '{"op":"delete"}' }, { requestBody: '{"_method":"PATCH"}' },
+    { requestBody: '{"params":{"action":"send"}}' }, { requestBody: 'params%5Bop%5D=send' },
+    { requestBody: '{"query":"mutation { removeItem }"}' }]) {
+    expect(risk('queryItems', extra).postReviewRequired, JSON.stringify(extra)).toBeUndefined();
+  }
+});
+
 it('generates more than two authored queries with JSON/form POST and rejects mutation or unresolved GraphQL', async () => {
   const f = setup(); const original = f.requestExtension.getMockImplementation();
   f.requestExtension.mockImplementation(message => message.type === 'exploration_capture_passive' ? { entries: [

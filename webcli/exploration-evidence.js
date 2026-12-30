@@ -57,7 +57,40 @@ function requestSemantics(entry, pathname) {
   return { kind: 'http', operation: 'unknown' };
 }
 
-export function extractExplorationEvidence(capture, origin, allowedOrigins = []) {
+const operationKey = /(?:^|[.\[])(?:action|operation|op|_?method|mutation|command)(?:\]|$)/i;
+
+function hasOperationSelector(value, depth = 0) {
+  if (!value || typeof value !== 'object') return false;
+  return depth > 8 || Object.keys(value).some(key => operationKey.test(key) || hasOperationSelector(value[key], depth + 1));
+}
+
+// Only use this hint for a completed browser capture. Host preflight also calls
+// this extractor with a synthetic 200 response before sending a request.
+function reviewablePost(candidate, raw, entry) {
+  if (candidate.method !== 'POST' || candidate.risk.level !== 'unknown'
+    || candidate.risk.evidence.includes('system_or_telemetry_signal')
+    || candidate.requestSemantics.kind !== 'http'
+    || !(candidate.status >= 200 && candidate.status < 300)
+    || candidate.responseEvidence.bodyKind !== 'json'
+    || !['json', 'form'].includes(candidate.requestEvidence.bodyKind)) return false;
+
+  // Block side effects even when a compound path contains a query verb.
+  const words = decodeURIComponent(raw.pathname).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^a-z]+/i);
+  if (words.some(word => /^(send|set|change|reset|mark|grant|revoke|assign|dispatch|trigger|upload|enable|disable|sync|start|stop|lock|unlock|increment|decrement|consume|clear|push|toggle|reserve|pay|redeem|claim|bind|unbind|update|delete|create|submit|save|remove|approve|reject|cancel|publish)$/i.test(word))) return false;
+  // The stored shape omits values and can be truncated. Inspect the original
+  // request before redaction and never infer a read for an RPC selector.
+  if ([...raw.searchParams.keys()].some(key => operationKey.test(key))) return false;
+  const body = entry.requestBodyPreview ?? entry.requestBody;
+  if (typeof body === 'string' && candidate.requestEvidence.bodyKind === 'form') {
+    return ![...new URLSearchParams(body).keys()].some(key => operationKey.test(key));
+  }
+  let value;
+  try { value = typeof body === 'string' ? JSON.parse(body) : body; }
+  catch { return false; }
+  return value && typeof value === 'object' && !hasOperationSelector(value);
+}
+
+export function extractExplorationEvidence(capture, origin, allowedOrigins = [], { browserCapture = false } = {}) {
   const entries = [...(capture.initialNetwork?.entries || []), ...(capture.network?.entries || []), ...(capture.networkDelta?.entries || []), ...(capture.entries || [])];
   const candidates = new Map();
   for (const entry of entries.slice(0, 300)) {
@@ -79,6 +112,10 @@ export function extractExplorationEvidence(capture, origin, allowedOrigins = [])
       else if (semantics.kind === 'graphql' && candidate.risk.level !== 'write') candidate.risk = semantics.operation === 'query'
         ? { level: 'read', confidence: 0.92, evidence: ['observed_graphql_query'] }
         : { level: 'unknown', confidence: 0.2, evidence: ['unresolved_graphql_operation'] };
+      else if (browserCapture && reviewablePost(candidate, raw, entry)) {
+        // Capture permits drafting only. Never upgrade unknown to read.
+        candidate.postReviewRequired = true;
+      }
       candidate.responseHints = { listPath: listPath(responseEvidence.bodyShape) };
       candidate.id = createHash('sha256').update(`${method} ${url}`).digest('hex').slice(0, 16);
       candidates.set(candidate.id, candidate);
