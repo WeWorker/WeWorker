@@ -10,7 +10,7 @@ import { fail } from './browser-session.js'
 // that state as a read of it would.
 const refused = { HOST_DEVICE_REVOKED: 'revoked', HOST_DEVICE_DISABLED: 'disabled' }
 
-export function deviceLogin(driver, dialog, openConsent, onStatus) {
+export function deviceLogin(driver, dialog, openConsent, onStatus, onConsentEnd) {
   if (!driver) return null
   const renewable = state => ['none', 'expired', 'revoked'].includes(state)
   const expired = code => code === 'HOST_DEVICE_EXPIRED' || code === 'HOST_DEVICE_REVOKED'
@@ -23,12 +23,16 @@ export function deviceLogin(driver, dialog, openConsent, onStatus) {
   // the authorization back, which no state read accompanies. A read that
   // cannot be made proves nothing.
   let lapse = ''
+  // On a fresh desktop use the same passive status as Settings before the
+  // first ticket. A later lapse or logout restores this check. No ticket is cached.
+  let checkFirst = driver.checkInitialStatus === true
   const tell = (state, asked) => {
+    if (driver.checkInitialStatus) checkFirst = state !== 'active'
     const first = ends(state) && lapse !== state
     if (state !== 'unavailable') lapse = ends(state) ? state : ''
     onStatus?.(state, asked, first)
   }
-  const proved = () => { lapse = '' }
+  const proved = () => { lapse = ''; checkFirst = false }
   let checking
   let pending
   let controller
@@ -53,6 +57,7 @@ export function deviceLogin(driver, dialog, openConsent, onStatus) {
     } catch { return { state: 'unavailable' } }
   }
   const cancel = () => {
+    checkFirst = driver.checkInitialStatus === true
     generation++
     controller?.abort()
   }
@@ -105,7 +110,12 @@ export function deviceLogin(driver, dialog, openConsent, onStatus) {
           if (signal.aborted) fail('HOST_DEVICE_CANCELLED', '已取消连接。')
           throw error
         } finally { drawer?.close() }
-      })().finally(() => { pending = controller = undefined })
+      })().finally(() => {
+        pending = controller = undefined
+        // Settings must re-read the issuer, including after a chat-owned flow.
+        // A closing window cannot invalidate an accepted authorization.
+        try { onConsentEnd?.() } catch {}
+      })
     }
     // One cancelled query must not dismiss another query's consent page.
     const shared = pending
@@ -158,7 +168,7 @@ export function deviceLogin(driver, dialog, openConsent, onStatus) {
     let credential
     // An opt-in driver validates the grant with the issuer on every open.
     // Never cache a credential or bypass an in-flight consent or recovery.
-    const direct = driver.verifiesGrantOnOpen === true && !pending && !checking && !exiting
+    const direct = driver.verifiesGrantOnOpen === true && !checkFirst && !pending && !checking && !exiting
       && !attempt.renewed && !attempt.prompted
     try { credential = await acquire(!direct) } catch (error) {
       // Authorization may expire between status and ticket/identity lookup.

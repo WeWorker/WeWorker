@@ -152,6 +152,8 @@ import { isFollowUpMessage } from './api-query-router/gates.js'
 import { tryRoutedTurn } from './routed-turn.js'
 import { tryContextualQuickReply } from './contextual-quick-reply.js'
 import { beginDesktopTurn, clearDesktopDisplay, commitDeliveredDisplay, createDesktopTrackedDispatch, currentDesktopContextId, currentDesktopDisplay, discardDesktopTurn, forgetDesktopContext, recordWebcliReceipt } from './desktop-webcli-context.js'
+import { desktopEmbedded } from './desktop-host.js'
+import { desktopReadRoute } from './desktop-read-route.js'
 import type { DirectRouteOutcome } from './webcli-route.js'
 import { prepareModelRuntime } from './anthropic-endpoint-relay.js'
 import { ensureRuntimeSkillsDir } from './runtime-skills-dir.js'
@@ -3831,8 +3833,30 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   let directRoute: DirectRouteOutcome = { status: 'skipped', reason: dedicatedAgent ? 'dedicated_agent'
     : retryCompaction === true ? 'retry_compaction'
     : desktopPermission.channelPermissionMode === 'ask' ? 'ask_permission' : 'no_text' }
+  let desktopRead: ReturnType<typeof desktopReadRoute> | undefined
+  const stopDesktopRead = () => {
+    if (!desktopRead || (!desktopRead.cancelled() && !abortController.signal.aborted)) return false
+    discardDesktopTurn(workId, turnId)
+    if (!abortController.signal.aborted) {
+      const text = '已取消 OA 授权，本次查询已停止。'
+      store.appendMessage(workId, 'assistant', [{ type: 'text', text }])
+      send({ type: 'turn_start', turnId, workId })
+      send({ type: 'text_delta', content: text })
+      send({ type: 'turn_end', turnId, workId })
+      broadcastSSE({ type: 'works_changed', workId })
+    }
+    finished = true
+    res.off('close', onClose)
+    res.end()
+    return true
+  }
   if (!generationWork && !screenshotUrl && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()) {
+    if (await desktopEmbedded().catch(() => false)) {
+      desktopRead = desktopReadRoute(abortController.signal, contextualEnabled
+        ? createDesktopTrackedDispatch(workId, turnId, abortController.signal) : undefined)
+    }
     const routed = await tryRoutedTurn({
+      desktopRead,
       message,
       // A hint is never authority: the compiled server-side template must reconstruct
       // this exact user-visible message, then normal read-only tool gates still apply.
@@ -3853,6 +3877,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
         : {}),
     })
     directRoute = routed.directRoute ?? { status: 'miss' }
+    if (!routed.handled && stopDesktopRead()) return
     if (routed.handled) {
       discardDesktopTurn(workId, turnId)
       finished = true
@@ -3884,8 +3909,9 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
       const began = Date.now()
       const answer = await localFastRoutes.execute(match.route, {
         workId, isReserved: fastRouteReserved,
-        ...(contextualEnabled ? { dispatch: createDesktopTrackedDispatch(workId, turnId, abortController.signal) } : {}),
+        ...(desktopRead?.local ?? (contextualEnabled ? { dispatch: createDesktopTrackedDispatch(workId, turnId, abortController.signal) } : {})),
       })
+      if (stopDesktopRead()) return
       if (answer && !abortController.signal.aborted) {
         const totalMs = Date.now() - chatStartTime
         const timing = { totalMs, llmMs: 0, execMs: Date.now() - began, steps: 1,

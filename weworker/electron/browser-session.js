@@ -20,23 +20,36 @@ export function bindSession(session, accountId, persistent) {
     profile.webRequest.onBeforeRequest((details, callback) => {
       const owner = owners.get(details.webContents)
       let cancel = false
+      let redirectURL
       try {
         const parsed = new URL(details.url)
         if (['mainFrame', 'subFrame'].includes(details.resourceType)) {
           if (!owner) cancel = true
-          else owner(parsed.href, details.resourceType === 'mainFrame')
+          else redirectURL = owner(parsed.href, details.resourceType === 'mainFrame', details.method)
         } else if (!['https:', 'http:', 'wss:', 'ws:', 'data:', 'blob:'].includes(parsed.protocol)) cancel = true
         else if (owner?.resource && !['data:', 'blob:'].includes(parsed.protocol)) owner.resource(parsed.href, details.method)
       } catch { cancel = true }
-      callback({ cancel })
+      callback(redirectURL ? { redirectURL } : { cancel })
     })
   }
   return profile
 }
 
-export function guardWebsite(contents, validate, onViolation, resource) {
-  const owner = (url, top) => {
-    try { validate(url, top) } catch (error) {
+export function guardWebsite(contents, validate, onViolation, resource, secureLogin) {
+  // Navigation events run before the request method is known. Only the
+  // session can redirect a GET, before any plaintext request leaves it.
+  const check = (url, top, mayRedirect) => {
+    if (top && mayRedirect && secureLogin && url.startsWith('http:')) {
+      const secure = secureLogin(url)
+      if (secure) {
+        validate(secure, true)
+        return secure
+      }
+    }
+    validate(url, top)
+  }
+  const owner = (url, top, method) => {
+    try { return check(url, top, method === 'GET') } catch (error) {
       if (top) onViolation(error)
       throw error
     }
@@ -46,7 +59,7 @@ export function guardWebsite(contents, validate, onViolation, resource) {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-attach-webview', event => event.preventDefault())
   const guard = (event, url, _inPlace, mainFrame) => {
-    try { validate(url, mainFrame !== false) } catch (error) {
+    try { check(url, mainFrame !== false, true) } catch (error) {
       event.preventDefault()
       if (mainFrame !== false) onViolation(error)
     }

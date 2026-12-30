@@ -216,6 +216,32 @@ test('a foreground read opens the settings drawer on first use, expiry and logou
   }
 })
 
+test('first chat read waits for consent, refreshes settings on close and reuses the grant', async () => {
+  const {driver, calls} = fixture()
+  let state = 'none', approve, refreshed
+  driver.verifiesGrantOnOpen = driver.checkInitialStatus = true
+  driver.status = async () => state
+  driver.authorize = async (_, show) => {
+    show('https://example.org/', ['https://example.org'])
+    await new Promise(resolve => { approve = resolve })
+    state = 'active'
+  }
+  const device = deviceLogin(driver, null, () => ({
+    load() { calls.push('shown') }, close() { calls.push('closed') },
+  }), undefined, () => { refreshed = device.status() })
+  const bind = () => device.bind({name:'example.org'}, {runner:'background',write:false},
+    new AbortController().signal, () => true)
+  const pending = bind()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ['fingerprint','shown'])
+  assert.deepEqual(await device.status(), {state:'waiting'})
+  approve()
+  assert.equal(await (await pending)(), 'verified')
+  assert.deepEqual(await refreshed, {state:'active'})
+  assert.equal(await (await bind())(), 'verified')
+  assert.deepEqual(calls, ['fingerprint','shown','closed','ticket','ticket'])
+})
+
 test('issuer-verified reads open a fresh grant per task and still honor logout and recovery', async () => {
   const { driver, bind, device, calls } = fixture('active', 0)
   driver.verifiesGrantOnOpen = true

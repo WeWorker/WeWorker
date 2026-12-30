@@ -54,6 +54,7 @@ export interface RoutedTurnResult {
 }
 
 export interface RoutedTurnInput {
+  desktopRead?: ReturnType<typeof import('./desktop-read-route.js').desktopReadRoute>
   /** 本轮用户输入原文（定时任务是 `prompt_template`，渠道是最后一条 user 消息）。 */
   message: string
   /** Untrusted card hint; only the server-side compiled template and tool gates may admit it. */
@@ -153,7 +154,7 @@ export async function tryRoutedTurn(input: RoutedTurnInput): Promise<RoutedTurnR
   let handled = false
   try {
     // 桌面多轮关联：派发仍走同一 Runner，只是附带 --new-context/--context 并旁路接收回执。
-    const trackedDispatch = input.webcliContext?.enabled
+    const trackedDispatch = input.webcliContext?.enabled && !input.desktopRead
       ? createDesktopTrackedDispatch(input.workId, turnId, input.webcliContext.signal)
       : undefined
     handled = await tryIntelligentQueryRoute(
@@ -172,7 +173,9 @@ export async function tryRoutedTurn(input: RoutedTurnInput): Promise<RoutedTurnR
         // 非持久化调用方：给一个空实现顶掉默认落库，由调用方写自己那份（带各自的
         // timing 口径与 external-write 标记），否则同一条回复会被写两次。
         ...(input.persist ? {} : { persistAssistantMessage: () => {} }),
-        ...(trackedDispatch ? { desktopResultDispatch: trackedDispatch, desktopResultFormat: text => numberDesktopResult(input.workId, turnId, text) } : {}),
+        ...(trackedDispatch ? { desktopResultDispatch: trackedDispatch } : {}),
+        ...(input.webcliContext?.enabled ? { desktopResultFormat: text => numberDesktopResult(input.workId, turnId, text) } : {}),
+        ...input.desktopRead?.deps,
       },
     )
   } catch (error) {

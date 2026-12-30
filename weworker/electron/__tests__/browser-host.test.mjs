@@ -177,6 +177,12 @@ test('a drawer and background task share only the selected site partition, inclu
   assert.equal(first.allowsNavigation(new URL('https://api.example.com/')), false)
   assert.equal(first.allowsNavigation(new URL('https://example.com:8443/')), false)
   assert.equal(first.allowsNavigation(new URL('http://login.example.org/')), false)
+  assert.equal(first.secureLogin(new URL('http://login.example.org/path?x=a%2Fb#step')), 'https://login.example.org/path?x=a%2Fb#step')
+  for (const url of ['http://login.example.org:8080/', 'http://login.example.org:443/',
+    'http://login.example.org.evil.example/', 'http://other.example.org/', 'http://example.com/',
+    'http://user@login.example.org/', 'https://login.example.org/']) {
+    assert.equal(first.secureLogin(new URL(url)), undefined)
+  }
   assert.match(first.session.partition, /^persist:website-/)
   const lease = await read()
   assert.ok(lease.id)

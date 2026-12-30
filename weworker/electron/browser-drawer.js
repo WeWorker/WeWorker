@@ -212,7 +212,8 @@ export function createBrowserDrawer(electron, win, builtinSites, bindDrawer) {
     guardWebsite(page, (value, top) => {
       const url = drawerUrl(value)
       if (top && binding && !binding.allowsNavigation(url)) invalid()
-    }, () => entry.error(binding ? '链接不属于此网站或其登录页，请从地址栏打开。' : blocked))
+    }, () => entry.error(binding ? '链接不属于此网站或其登录页，请从地址栏打开。' : blocked),
+      undefined, value => binding?.secureLogin?.(drawerUrl(value)))
     page.on('did-start-navigation', (_event, _url, inPlace, top) => {
       if (!top || inPlace) return
       entry.message = ''

@@ -225,7 +225,8 @@ export async function createDesktopBrowserService({
     for (const began of asked) if (began && renew(began, before, first)) began.authorization = authorization + 1
     authorization++
   }
-  const device = deviceLogin(identity, electron?.dialog, openConsent, authorizationRead)
+  const device = deviceLogin(identity, electron?.dialog, openConsent, authorizationRead,
+    () => notify({ status: 'device_changed' }))
   // What an operation that uses the device authorization began with: the
   // authorization, the choices the user had made among the accounts of its
   // site, the site as the catalog listed it, and the account of the site it
@@ -457,7 +458,8 @@ export async function createDesktopBrowserService({
     const site = matches[0]
     const name = site.name
     const { loginUrl } = loginScope(site)
-    const loginHosts = [new URL(loginUrl).origin, ...(site.auth.login_hosts || [])]
+    const loginOrigin = new URL(loginUrl).origin
+    const loginHosts = [loginOrigin, ...(site.auth.login_hosts || [])]
     if (busy(name)) fail('HOST_BUSY', '该网站仍有任务在运行。')
     // The page the drawer shows may be bound again; a second page of the site may not.
     if (drawers.has(name) && drawers.get(name) !== current) fail('HOST_BUSY', '该网站已打开。')
@@ -472,6 +474,12 @@ export async function createDesktopBrowserService({
         allowsNavigation(url) {
           if (this.matches(url)) return true
           try { sdk.scopedBrowserUrl(url.href, loginHosts); return true } catch { return false }
+        },
+        secureLogin(url) {
+          if (url.protocol !== 'http:' || url.port || url.username || url.password) return
+          const target = new URL(url.href)
+          target.protocol = 'https:'
+          if (target.origin === loginOrigin && !this.allowsNavigation(url)) return target.href
         },
         // A page bound as a temporary browse is bound again whenever an address
         // the device identity may sign the site in on is entered once more. The

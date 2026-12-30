@@ -4,6 +4,59 @@ import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createBrowserDrawer, drawerSites, drawerUrl } from '../browser-drawer.js'
+import { bindSession } from '../browser-session.js'
+
+test('a bound drawer intercepts a legacy login GET before sending it and rechecks its HTTPS target', () => {
+  const views = [], states = []
+  let beforeRequest
+  const session = { fromPartition: () => ({
+    setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+    webRequest: { onBeforeRequest(handler) { beforeRequest = handler } },
+  }) }
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { send: (_, state) => states.push(state) }),
+    isDestroyed: () => false, contentView: { addChildView: view => views.push(view), removeChildView() {} },
+  })
+  const electron = { session, WebContentsView: class {
+    webContents = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false, close() {}, async loadURL() {}, setWindowOpenHandler() {},
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    })
+    setVisible() {}
+  } }
+  const login = 'http://login.example.org/start?q=example#part'
+  const secure = login.replace('http:', 'https:')
+  let permitted = true
+  const drawer = createBrowserDrawer(electron, win, () => new Map(), () => ({
+    session: bindSession(session, ['test'], false), close() {},
+    secureLogin: url => url.href === login ? secure : undefined,
+    allowsNavigation: url => permitted && url.href === secure,
+  }))
+  const id = randomUUID()
+  drawer.command({ id, sessionId: '', action: 'open' })
+  drawer.command({ id, sessionId: '', action: 'navigate', value: 'https://example.org/' })
+  const page = views.at(-1).webContents
+  const request = (url, method = 'GET', resourceType = 'mainFrame') => {
+    const answers = []
+    beforeRequest({ webContents: page, url, method, resourceType }, answer => answers.push(answer))
+    assert.equal(answers.length, 1)
+    return answers[0]
+  }
+  for (const event of ['will-navigate', 'will-redirect']) {
+    page.emit(event, { preventDefault: () => assert.fail('upgradeable') }, login, false, true)
+  }
+  assert.deepEqual(request(login), { redirectURL: secure })
+  assert.deepEqual(request(secure), { cancel: false })
+  assert.deepEqual(request(login, 'GET', 'subFrame'), { cancel: false })
+  assert.equal(states.at(-1).message, '')
+  assert.deepEqual(request(login, 'POST'), { cancel: true })
+  assert.deepEqual(request('http://other.example/'), { cancel: true })
+  assert.deepEqual(request('http://login.example.org:8080/'), { cancel: true })
+  permitted = false
+  assert.deepEqual(request(login), { cancel: true })
+  assert.match(states.at(-1).message, /链接不属于/)
+  drawer.close()
+})
 
 test('manual navigation accepts HTTP, HTTPS, intranet host names, IP literals and non-default ports', () => {
   for (const url of ['http://example.com/', 'https://localhost:8443/', 'http://[::1]:8123/',
