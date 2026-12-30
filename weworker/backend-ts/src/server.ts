@@ -3853,7 +3853,7 @@ async function handleChatRequest(req: express.Request<{ id: string }>, res: expr
   if (!generationWork && !screenshotUrl && !dedicatedAgent && desktopPermission.channelPermissionMode !== 'ask' && retryCompaction !== true && message?.trim()) {
     if (await desktopEmbedded().catch(() => false)) {
       desktopRead = desktopReadRoute(abortController.signal, contextualEnabled
-        ? createDesktopTrackedDispatch(workId, turnId, abortController.signal) : undefined)
+        ? createDesktopTrackedDispatch(workId, turnId, abortController.signal, true) : undefined)
     }
     const routed = await tryRoutedTurn({
       desktopRead,

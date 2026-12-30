@@ -271,10 +271,11 @@ export function discardDesktopTurn(workId: string, turnId: string): void {
  * 桌面直调的关联派发器：同一 Runner，附带 --new-context/--context 并旁路接收回执。
  * 仅普通桌面聊天使用；返回签名与 RouteDispatchFn 兼容。
  */
-export function createDesktopTrackedDispatch(workId: string, turnId: string, signal?: AbortSignal): (tool: string, argsJson: string, callerWorkId: string) => Promise<string> {
+export function createDesktopTrackedDispatch(workId: string, turnId: string, signal?: AbortSignal, requireEmbedded = false): (tool: string, argsJson: string, callerWorkId: string) => Promise<string> {
   return async (tool, argsJson, callerWorkId) => runWebcliCallEx(tool, argsJson, callerWorkId, {
     timeoutMs: resolveDispatchTimeoutMs(),
     signal,
+    requireEmbedded,
     context: currentDesktopContextId(workId) ? { contextId: currentDesktopContextId(workId)! } : { newContext: true },
     onReceipt: receipt => recordWebcliReceipt(workId, turnId, receipt),
   })
