@@ -198,7 +198,16 @@ export function deviceLogin(driver, dialog, openConsent, onStatus, onConsentEnd)
         throw error
       }
     }
-    return { ...credential, ...(credential.establish && { establish: step(credential.establish) }), verify: step(credential.verify) }
+    // A deployment can narrow the requests and results of a background
+    // session. Apply the same lifetime checks as for its identity proof.
+    const read = credential.read && step(credential.read)
+    return {
+      ...credential, ...(credential.establish && { establish: step(credential.establish) }), verify: step(credential.verify),
+      ...(read && { async read(...args) {
+        if (attempt.failure) fail(attempt.failure, '查询已停止。')
+        return read(...args)
+      } }),
+    }
   }
   // The provider's session for the site alone, without any command. Asking
   // for it issues no ticket: it tells whether the deployment lets the device
@@ -211,6 +220,8 @@ export function deviceLogin(driver, dialog, openConsent, onStatus, onConsentEnd)
     status, cancel, connect, logout,
     waiting: () => Boolean(pending),
     independent: site => driver.independent(site),
+    preferDirect: (site, grant) => grant.write === false && grant.runner === 'background'
+      && driver.preferDirect?.(site, grant) === true,
     offers: (site, grant) => typeof driver.browserSession === 'function' && !!driver.browserSession(site, grant),
     // Whether the site may share the device identity at all. The site's own
     // policy answers, never the command that happens to ask.

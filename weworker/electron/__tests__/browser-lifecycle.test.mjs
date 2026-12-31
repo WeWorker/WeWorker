@@ -217,6 +217,34 @@ async function lifecycleHost(f, { deviceBrowser = true, identity = f.identity, c
     site: async (name = 'example.com') => (await host.siteAuth('status', {})).sites.find(row => row.name === name) }
 }
 
+test('only an explicit reviewed preference selects direct reads before an offered session', async t => {
+  for (const scenario of ['direct', 'denied', 'missing', 'manual', 'default']) {
+    const f = lifecycleFixture()
+    if (scenario !== 'missing') f.direct.push('example.com.read')
+    if (scenario !== 'default') f.identity.preferDirect = () => true
+    if (scenario === 'manual') {
+      const accounts = websiteAccounts(f.stateDir, 'public')
+      assert.ok(accounts.verify('example.com', accounts.pending('example.com'), 'manual'))
+    }
+    if (scenario === 'denied') f.identity.open = async () => {
+      f.audited++
+      throw Object.assign(Error(), { code: 'HOST_ACCESS_DENIED' })
+    }
+    const { host, read, release } = await lifecycleHost(f)
+    t.after(() => host.close())
+    const lease = await read()
+    const error = { denied: 'HOST_ACCESS_DENIED', missing: 'HOST_SCOPE_DENIED' }[scenario]
+    assert.equal(lease.error?.code, error, scenario)
+    assert.equal(f.audited, Number(['direct', 'denied'].includes(scenario)), scenario)
+    assert.equal(f.entered, Number(scenario === 'default'), scenario)
+    if (!error) {
+      assert.equal(lease.deviceRead === true, scenario !== 'manual')
+      await release(lease)
+    }
+    assert.equal(host.tasks().length, 0)
+  }
+})
+
 test('R3 refresh refused: nothing unverified reaches the shared session, and a later verified refresh recovers silently', async t => {
   const f = lifecycleFixture()
   const { host, read, release, site, open } = await lifecycleHost(f)

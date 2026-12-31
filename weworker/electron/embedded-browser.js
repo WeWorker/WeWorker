@@ -230,10 +230,18 @@ export class EmbeddedTask {
     if (this.official && (action !== 'cookies_get' || payload.url !== this.official.origin + '/')) {
       fail('HOST_SCOPE_DENIED', '此工具只能核实指定网站身份。')
     }
-    if (this.deviceRead) {
+    if (this.deviceRead || this.deviceSession?.read) {
       if (action === 'cookies_get') return { cookies: [] }
       if (action !== 'backend_fetch') fail('HOST_SCOPE_DENIED', 'Unsupported operation.')
-      return this.deviceRead(this.scope(payload.url, grant.origins), { ...(payload.options ?? payload), signal: this.signal })
+      const url = this.scope(payload.url, grant.origins)
+      const options = { ...(payload.options ?? payload), signal: this.signal }
+      if (this.deviceRead) return this.deviceRead(url, options)
+      // The provider can restrict this request, never select a different
+      // target or supply session credentials. Chromium still owns transport.
+      return this.deviceSession.read(url, options, () => {
+        this.admit()
+        return sessionFetch(this.session, payload, this.scope, grant, this.signal)
+      })
     }
     if (action === 'backend_fetch' || (action === 'browser_fetch' && !this.contents)) return sessionFetch(this.session, payload, this.scope, grant, this.signal)
     if (action === 'cookies_get') {
@@ -312,7 +320,7 @@ export class EmbeddedTask {
     this.admit()
     if (this.official && (message.operation !== 'adapter.helper' || !this.isCurrent())) fail('HOST_SCOPE_DENIED', '此工具仅支持后台读取。')
     const dispatch = async () => {
-      if (this.deviceRead && message.operation !== 'adapter.helper') {
+      if ((this.deviceRead || this.deviceSession?.read) && message.operation !== 'adapter.helper') {
         if (message.operation === 'adapter.fetch') return this.helper('backend_fetch', message, grant)
         fail('HOST_SCOPE_DENIED', 'Unsupported operation.')
       }

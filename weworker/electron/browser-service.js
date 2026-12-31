@@ -840,8 +840,11 @@ export async function createDesktopBrowserService({
           grant.accountId = pendingDevice(manifest.name)
           delete grant.accountLabel
         }
+        // A reviewed background read may explicitly prefer the provider's
+        // direct transport. This is still controlled by the desktop host.
+        const direct = device.preferDirect(manifest, grant)
         // Only an opt-in host lets Chromium carry the device login state.
-        if (deviceBrowser) task.deviceSession = await device.browser(manifest, grant, requestSignal, same, attempt, began)
+        if (deviceBrowser && !direct) task.deviceSession = await device.browser(manifest, grant, requestSignal, same, attempt, began)
         if (task.deviceSession) {
           // The candidate is verified in a partition of this task's own.
           task.isolate()
@@ -849,6 +852,7 @@ export async function createDesktopBrowserService({
           task.deviceCurrent = current
         } else {
           task.deviceRead = await device.bind(manifest, grant, requestSignal, same, attempt, began)
+          if (direct && !task.deviceRead) fail('HOST_SCOPE_DENIED', '该请求不在授权范围内。')
           if (task.deviceRead) {
             task.deviceAttempt = attempt
             task.deviceCurrent = current

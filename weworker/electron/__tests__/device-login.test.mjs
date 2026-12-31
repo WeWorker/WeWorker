@@ -388,6 +388,31 @@ test('a browser session issues one login state per task, renews an expired grant
   }
 })
 
+test('a reviewed session read stops at expiry and cannot dispatch after its binding changes', async () => {
+  const { device, driver } = fixture('active')
+  let current = true, sent = 0
+  driver.browserSession = () => ({ async open() {
+    return { verify: async () => 'subject', async read(url, options, send) {
+      sent++
+      return send()
+    } }
+  } })
+  const open = attempt => device.browser({}, { runner: 'background', write: false },
+    new AbortController().signal, () => current, attempt)
+  const attempt = {}
+  const session = await open(attempt)
+  const run = code => session.read(null, {}, () => { throw Object.assign(Error(), { code }) })
+  await assert.rejects(run('HOST_ACCESS_DENIED'), { code: 'HOST_ACCESS_DENIED' })
+  assert.equal(attempt.failure, undefined)
+  await assert.rejects(run('HOST_DEVICE_EXPIRED'), { code: 'HOST_DEVICE_EXPIRED' })
+  assert.equal(attempt.failure, 'HOST_DEVICE_EXPIRED')
+  await assert.rejects(run('UNEXPECTED'), { code: 'HOST_DEVICE_EXPIRED' })
+  const next = await open({})
+  current = false
+  await assert.rejects(next.read(null, {}, () => 'unexpected'), { code: 'HOST_BINDING_CHANGED' })
+  assert.equal(sent, 2)
+})
+
 test('a shared session is rechecked through its own partition and only confirmed revocation ends managed accounts', async () => {
   const { calls, driver } = fixture('active')
   let state = 'active', revoked = false

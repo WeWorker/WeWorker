@@ -556,6 +556,27 @@ test('an opt-in device browser session seeds one partition, verifies through Chr
   assert.equal(host.tasks().length, 0)
 })
 
+test('a scoped session restricts both fetch entry points and never falls through on denial', async () => {
+  const grant = { ...invocation(), runner: 'background', write: false }
+  const task = new EmbeddedTask({ grant, scope: sdk.scopedBrowserUrl })
+  const signal = new AbortController().signal
+  let sent = 0
+  task._session = { async fetch() { sent++; return new Response('unfiltered') } }
+  task.deviceSession = { async read(url, options, send) {
+    if (url.pathname !== '/read') throw Object.assign(Error(), scopeDenied)
+    return { body: (await send()).status }
+  } }
+  const run = message => task.invoke(message, grant, signal)
+  for (const request of [url => ({ operation: 'adapter.fetch', url }),
+    url => ({ operation: 'adapter.helper', action: 'backend_fetch', payload: { url } })]) {
+    await assert.rejects(run(request('https://example.com/other')), scopeDenied)
+    assert.deepEqual(await run(request('https://example.com/read')), { body: 200 })
+  }
+  await assert.rejects(run({ operation: 'adapter.helper', action: 'browser_fetch' }), scopeDenied)
+  await assert.rejects(run({ operation: 'adapter.page' }), scopeDenied)
+  assert.equal(sent, 2)
+})
+
 function sharedFixture({ origin = 'https://example.com', match = ['example.com'], strict = false } = {}) {
   const site = { name: 'example.com', profile: 'public', digest: 'b'.repeat(64), commands: [{ id: 'read' }, { id: 'write', safety: 'write' }],
     match, auth: { login_url: origin + '/login' } }
